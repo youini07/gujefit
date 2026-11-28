@@ -1,0 +1,99 @@
+import { useEffect, useState } from 'react';
+import { QRCodeSVG } from 'qrcode.react';
+import { Smartphone, Copy, Check, ExternalLink, X } from 'lucide-react';
+import { apiFetch } from '../lib/api';
+
+interface QrPairingModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+}
+
+export function QrPairingModal({ isOpen, onClose }: QrPairingModalProps) {
+  const [mobileUrl, setMobileUrl] = useState('');
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setCopied(false);
+    const origin = window.location.origin;
+    setMobileUrl(`${origin}/m`);
+
+    apiFetch<{ mobileUrl: string }>('/api/auth/qr-token', {
+      method: 'POST',
+      body: JSON.stringify({ clientOrigin: origin }),
+    })
+      .then((res) => {
+        if (res.mobileUrl) setMobileUrl(res.mobileUrl);
+      })
+      .catch(() => {});
+  }, [isOpen]);
+
+  if (!isOpen) return null;
+
+  const handleCopy = () => {
+    navigator.clipboard.writeText(mobileUrl);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+      onClick={onClose}
+    >
+      <div
+        className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 text-center relative"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <button
+          type="button"
+          onClick={onClose}
+          className="absolute top-4 right-4 p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+        >
+          <X className="w-5 h-5" />
+        </button>
+
+        <div className="w-12 h-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center mx-auto mb-3 shadow-md shadow-emerald-600/25">
+          <Smartphone className="w-6 h-6" />
+        </div>
+        <h3 className="text-lg font-extrabold text-slate-900">스마트폰 전용 웹앱 연결 (QR)</h3>
+        <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+          스마트폰 기본 카메라로 아래 QR을 비추면 별도 로그인 없이
+          <br />
+          <strong>카메라 촬영 등록 + 모든 오픈마켓 원클릭 복사 웹앱</strong>이 열립니다.
+        </p>
+
+        <div className="my-5 p-5 rounded-2xl bg-slate-50 border border-slate-200 inline-flex items-center justify-center">
+          {mobileUrl && <QRCodeSVG value={mobileUrl} size={196} level="M" includeMargin />}
+        </div>
+
+        <div className="text-left bg-emerald-50/70 border border-emerald-200 rounded-2xl p-3.5 text-xs text-emerald-950 space-y-1 mb-4">
+          <div className="font-bold">💡 스마트폰 웹앱에서 할 수 있는 일</div>
+          <div>• 의류 연속 촬영 시 클라우드에 자동 저장 & AI 상품 설명 완성</div>
+          <div>• 당근 · 번개장터 · 중고나라 · 후르츠 · 차란 · 인스타 1초 원클릭 복사</div>
+          <div>• 사진첩 첫 줄 순서 맞춤 일괄 저장 & AI 모델 착샷 생성</div>
+        </div>
+
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="flex-1 py-2.5 px-3 rounded-xl border border-slate-300 hover:bg-slate-50 text-xs font-bold text-slate-700 flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            {copied ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+            <span>{copied ? '링크 복사됨' : '접속 링크 복사'}</span>
+          </button>
+          <a
+            href="/m"
+            target="_blank"
+            rel="noreferrer"
+            className="flex-1 py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+          >
+            <ExternalLink className="w-4 h-4" />
+            <span>모바일 화면 열기</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  );
+}

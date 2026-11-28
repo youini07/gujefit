@@ -1,0 +1,1169 @@
+import fs from 'fs';
+import path from 'path';
+import bcrypt from 'bcryptjs';
+import { hasPostgresConfig, queryPg } from './pool.js';
+import { initPostgresSchema } from './schema.js';
+import {
+  INITIAL_FREE_ANALYSIS_CREDITS,
+  INITIAL_FREE_FITTING_CREDITS,
+  type ArchivedFittingModel,
+  type ExternalPlatformKey,
+  type PlatformConnectionConfig,
+  type ProductImageItem,
+  type ProductItem,
+  type ShippingOrderItem,
+  type UserProfile,
+} from '../../../shared/types.js';
+
+/**
+ * [server/src/db/store.ts]
+ * PostgreSQL(프로덕션) & 로컬 JSON 영구 DB(무설정 개발용) 듀얼 데이터 저장소
+ *
+ * 왜 듀얼 어댑터 구조로 작성했는가:
+ * 1) Railway 배포 시에는 DATABASE_URL만 넣으면 100% PostgreSQL(트랜잭션·인덱스 완비)로 동작합니다.
+ * 2) 로컬 PC에서 PostgreSQL을 별도 설치하지 않은 상태에서도 `npm run dev` 즉시 회원가입·AI분석·엑셀출력·배송관리가
+ *    완벽히 구동되고 재시작 시에도 데이터가 보존되도록 `data/gujefit_local_db.json` 폴백을 지원합니다.
+ */
+
+export interface StoredUserRecord extends UserProfile {
+  passwordHash: string;
+}
+
+export interface CreditLogRecord {
+  id: number;
+  userId: number;
+  creditType: 'analysis' | 'fitting';
+  delta: number;
+  balanceAfter: number;
+  reason: string;
+  createdAt: string;
+}
+
+export interface TokenUsageRecord {
+  id: number;
+  userId: number;
+  username: string;
+  feature: string;
+  modelName: string;
+  inputTokens: number;
+  outputTokens: number;
+  createdAt: string;
+}
+
+interface LocalDbFileShape {
+  seq: {
+    user: number;
+    product: number;
+    order: number;
+    archive: number;
+    creditLog: number;
+    tokenLog: number;
+  };
+  users: StoredUserRecord[];
+  creditLogs: CreditLogRecord[];
+  products: ProductItem[];
+  orders: ShippingOrderItem[];
+  platformConnections: Array<{ userId: number } & PlatformConnectionConfig>;
+  modelArchives: ArchivedFittingModel[];
+  tokenLogs: TokenUsageRecord[];
+}
+
+// 고객별 카탈로그 변경 타임스탬프 (Railway Egress 80% 절감용 조건부 폴링 기준값)
+const catalogUpdatedMap = new Map<number, number>();
+export function markUserCatalogUpdated(userId: number): void {
+  catalogUpdatedMap.set(userId, Date.now());
+}
+export function getUserCatalogUpdatedAt(userId: number): number {
+  return catalogUpdatedMap.get(userId) || 1;
+}
+
+const LOCAL_DB_DIR = path.resolve(process.cwd(), 'data');
+const LOCAL_DB_PATH = path.join(LOCAL_DB_DIR, 'gujefit_local_db.json');
+
+let localDbMemory: LocalDbFileShape | null = null;
+
+function ensureLocalDbLoaded(): LocalDbFileShape {
+  if (localDbMemory) return localDbMemory;
+  if (!fs.existsSync(LOCAL_DB_DIR)) {
+    fs.mkdirSync(LOCAL_DB_DIR, { recursive: true });
+  }
+  if (fs.existsSync(LOCAL_DB_PATH)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(LOCAL_DB_PATH, 'utf8')) as LocalDbFileShape;
+      localDbMemory = parsed;
+      return localDbMemory;
+    } catch (err) {
+      console.warn('[LocalDB] 기존 파일 파싱 경고, 초기 구조를 복구합니다:', err);
+    }
+  }
+
+  const adminPwHash = bcrypt.hashSync(process.env.ADMIN_PASSWORD || 'admin1234!', 10);
+  const nowIso = new Date().toISOString();
+  localDbMemory = {
+    seq: { user: 1, product: 0, order: 0, archive: 0, creditLog: 0, tokenLog: 0 },
+    users: [
+      {
+        id: 1,
+        username: (process.env.ADMIN_USERNAME || 'admin').trim(),
+        email: (process.env.ADMIN_EMAIL || 'admin@gujefit.com').trim(),
+        passwordHash: adminPwHash,
+        shopName: '구제핏 마스터 스토어',
+        role: 'admin',
+        planTier: 'pro',
+        analysisCredits: 99999,
+        fittingCredits: 99999,
+        totalAnalyzedCount: 0,
+        totalFittingCount: 0,
+        gujeroVendorId: '',
+        gujeroDiscountPercent: 0,
+        customAnalysisPrompt: '',
+        customCodeRule: '',
+        marketFooterText: '',
+        isSuspended: false,
+        createdAt: nowIso,
+      },
+    ],
+    creditLogs: [],
+    products: [],
+    orders: [],
+    platformConnections: [],
+    modelArchives: [],
+    tokenLogs: [],
+  };
+  persistLocalDb();
+  return localDbMemory;
+}
+
+function persistLocalDb(): void {
+  if (!localDbMemory) return;
+  if (!fs.existsSync(LOCAL_DB_DIR)) {
+    fs.mkdirSync(LOCAL_DB_DIR, { recursive: true });
+  }
+  const tmpPath = `${LOCAL_DB_PATH}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(localDbMemory, null, 2), 'utf8');
+  fs.renameSync(tmpPath, LOCAL_DB_PATH);
+}
+
+function mapPgRowToUser(row: any): StoredUserRecord {
+  return {
+    id: Number(row.id),
+    username: String(row.username || ''),
+    email: String(row.email || ''),
+    passwordHash: String(row.password_hash || ''),
+    shopName: String(row.shop_name || ''),
+    role: row.role === 'admin' ? 'admin' : 'user',
+    planTier: (row.plan_tier as any) || 'free',
+    analysisCredits: Number(row.analysis_credits ?? 0),
+    fittingCredits: Number(row.fitting_credits ?? 0),
+    totalAnalyzedCount: Number(row.total_analyzed_count ?? 0),
+    totalFittingCount: Number(row.total_fitting_count ?? 0),
+    gujeroVendorId: String(row.gujero_vendor_id || ''),
+    gujeroDiscountPercent: Number(row.gujero_discount_percent ?? 0),
+    customAnalysisPrompt: String(row.custom_analysis_prompt || ''),
+    customCodeRule: String(row.custom_code_rule || ''),
+    marketFooterText: String(row.market_footer_text || ''),
+    isSuspended: Boolean(row.is_suspended),
+    createdAt: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString(),
+  };
+}
+
+export function stripUserSecret(u: StoredUserRecord): UserProfile {
+  const { passwordHash: _pw, ...publicProfile } = u;
+  return publicProfile;
+}
+
+function mapPgRowToProduct(row: any): ProductItem {
+  let images: ProductImageItem[] = [];
+  try {
+    images = JSON.parse(String(row.images_json || '[]'));
+    if (!Array.isArray(images)) images = [];
+  } catch {
+    images = [];
+  }
+  return {
+    id: Number(row.id),
+    userId: Number(row.user_id),
+    username: String(row.username || ''),
+    productCode: String(row.product_code || ''),
+    seqNum: Number(row.seq_num || 1),
+    analysisStatus: (row.analysis_status as any) || 'done',
+    analysisError: String(row.analysis_error || ''),
+    status: (row.status as any) || 'onsale',
+    gender: String(row.gender || '남성'),
+    targetGroup: (row.target_group as any) || (String(row.gender || '').includes('여') ? '여성' : '남성'),
+    color: String(row.color || ''),
+    material: String(row.material || ''),
+    brand: String(row.brand || ''),
+    authenticity: String(row.authenticity || '정가품모름'),
+    category: String(row.category || ''),
+    productName: String(row.product_name || ''),
+    size: String(row.size || ''),
+    realSize: String(row.real_size || ''),
+    condition: String(row.condition || '사용감 적음'),
+    defect: String(row.defect || ''),
+    originalPrice: Number(row.original_price || 0),
+    salePrice: Number(row.sale_price || 0),
+    shortDescription: String(row.short_description || ''),
+    marketDescription: String(row.market_description || ''),
+    snsCaption: String(row.sns_caption || ''),
+    hashtags: String(row.hashtags || ''),
+    style: String(row.style || ''),
+    season: String(row.season || 'sl'),
+    nameEN: String(row.name_en || ''),
+    nameTH: String(row.name_th || ''),
+    descEN: String(row.desc_en || ''),
+    descTH: String(row.desc_th || ''),
+    images,
+    thumbnailUrl: String(row.thumbnail_url || images[0]?.url || ''),
+    gujeroStatus: (row.gujero_status as any) || '',
+    naverProductNo: String(row.naver_product_no || ''),
+    cafe24ProductNo: String(row.cafe24_product_no || ''),
+    bunjangExportedAt: String(row.bunjang_exported_at || ''),
+    createdAt: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString(),
+    updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : new Date().toISOString(),
+  };
+}
+
+function mapPgRowToOrder(row: any): ShippingOrderItem {
+  return {
+    id: Number(row.id),
+    userId: Number(row.user_id),
+    productId: Number(row.product_id),
+    productCode: String(row.product_code || ''),
+    productName: String(row.product_name || ''),
+    thumbnailUrl: String(row.thumbnail_url || ''),
+    salePlatform: String(row.sale_platform || '번개장터'),
+    soldPrice: Number(row.sold_price || 0),
+    buyerName: String(row.buyer_name || ''),
+    buyerNickname: String(row.buyer_nickname || ''),
+    buyerPhone: String(row.buyer_phone || ''),
+    buyerZonecode: String(row.buyer_zonecode || ''),
+    buyerAddress: String(row.buyer_address || ''),
+    buyerAddressDetail: String(row.buyer_address_detail || ''),
+    buyerMemo: String(row.buyer_memo || ''),
+    courierProvider: (row.courier_provider as any) || 'CJ',
+    trackingNumber: String(row.tracking_number || ''),
+    shippingStatus: row.shipping_status === 'shipped' ? 'shipped' : 'pending',
+    soldAt: row.sold_at ? new Date(row.sold_at).toISOString() : new Date().toISOString(),
+    shippedAt: row.shipped_at ? new Date(row.shipped_at).toISOString() : '',
+  };
+}
+
+export const dbStore = {
+  async init(): Promise<void> {
+    if (hasPostgresConfig) {
+      await initPostgresSchema();
+      console.log('✅ [DB] PostgreSQL 프로덕션 모드로 초기화되었습니다.');
+    } else {
+      ensureLocalDbLoaded();
+      console.log(`✅ [DB] 로컬 영구 파일 모드(${LOCAL_DB_PATH})로 초기화되었습니다.`);
+    }
+  },
+
+  // ==================== USERS & CREDITS ====================
+  async findUserByLogin(loginIdOrEmail: string): Promise<StoredUserRecord | null> {
+    const clean = loginIdOrEmail.trim().toLowerCase();
+    if (!clean) return null;
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        'SELECT * FROM users WHERE LOWER(username) = $1 OR LOWER(email) = $1 LIMIT 1',
+        [clean]
+      );
+      return res.rows[0] ? mapPgRowToUser(res.rows[0]) : null;
+    }
+    const db = ensureLocalDbLoaded();
+    return (
+      db.users.find(
+        (u) => u.username.toLowerCase() === clean || u.email.toLowerCase() === clean
+      ) || null
+    );
+  },
+
+  async findUserById(userId: number): Promise<StoredUserRecord | null> {
+    if (hasPostgresConfig) {
+      const res = await queryPg('SELECT * FROM users WHERE id = $1 LIMIT 1', [userId]);
+      return res.rows[0] ? mapPgRowToUser(res.rows[0]) : null;
+    }
+    const db = ensureLocalDbLoaded();
+    return db.users.find((u) => u.id === userId) || null;
+  },
+
+  async createUser(params: {
+    username: string;
+    email: string;
+    passwordHash: string;
+    shopName: string;
+  }): Promise<UserProfile> {
+    const username = params.username.trim();
+    const email = params.email.trim().toLowerCase();
+    const shopName = params.shopName.trim() || `${username} 빈티지샵`;
+
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        `INSERT INTO users (username, email, password_hash, shop_name, role, plan_tier, analysis_credits, fitting_credits, gujero_vendor_id)
+         VALUES ($1, $2, $3, $4, 'user', 'free', $5, $6, $1)
+         RETURNING *`,
+        [
+          username,
+          email,
+          params.passwordHash,
+          shopName,
+          INITIAL_FREE_ANALYSIS_CREDITS,
+          INITIAL_FREE_FITTING_CREDITS,
+        ]
+      );
+      const created = mapPgRowToUser(res.rows[0]);
+      await queryPg(
+        `INSERT INTO credit_logs (user_id, credit_type, delta, balance_after, reason)
+         VALUES ($1, 'analysis', $2, $2, '신규 가입 무료 체험 지급'),
+                ($1, 'fitting', $3, $3, '신규 가입 무료 착샷 지급')`,
+        [created.id, INITIAL_FREE_ANALYSIS_CREDITS, INITIAL_FREE_FITTING_CREDITS]
+      );
+      return stripUserSecret(created);
+    }
+
+    const db = ensureLocalDbLoaded();
+    if (db.users.some((u) => u.username.toLowerCase() === username.toLowerCase())) {
+      throw new Error('이미 사용 중인 아이디입니다.');
+    }
+    if (db.users.some((u) => u.email.toLowerCase() === email)) {
+      throw new Error('이미 가입된 이메일 주소입니다.');
+    }
+    const newId = ++db.seq.user;
+    const nowIso = new Date().toISOString();
+    const rec: StoredUserRecord = {
+      id: newId,
+      username,
+      email,
+      passwordHash: params.passwordHash,
+      shopName,
+      role: 'user',
+      planTier: 'free',
+      analysisCredits: INITIAL_FREE_ANALYSIS_CREDITS,
+      fittingCredits: INITIAL_FREE_FITTING_CREDITS,
+      totalAnalyzedCount: 0,
+      totalFittingCount: 0,
+      gujeroVendorId: username,
+      gujeroDiscountPercent: 0,
+      customAnalysisPrompt: '',
+      customCodeRule: '',
+      marketFooterText: '',
+      isSuspended: false,
+      createdAt: nowIso,
+    };
+    db.users.push(rec);
+    db.creditLogs.push(
+      {
+        id: ++db.seq.creditLog,
+        userId: newId,
+        creditType: 'analysis',
+        delta: INITIAL_FREE_ANALYSIS_CREDITS,
+        balanceAfter: INITIAL_FREE_ANALYSIS_CREDITS,
+        reason: '신규 가입 무료 체험 지급',
+        createdAt: nowIso,
+      },
+      {
+        id: ++db.seq.creditLog,
+        userId: newId,
+        creditType: 'fitting',
+        delta: INITIAL_FREE_FITTING_CREDITS,
+        balanceAfter: INITIAL_FREE_FITTING_CREDITS,
+        reason: '신규 가입 무료 착샷 지급',
+        createdAt: nowIso,
+      }
+    );
+    persistLocalDb();
+    return stripUserSecret(rec);
+  },
+
+  async updateUserSettings(
+    userId: number,
+    patch: Partial<{
+      shopName: string;
+      gujeroVendorId: string;
+      gujeroDiscountPercent: number;
+      customAnalysisPrompt: string;
+      customCodeRule: string;
+      marketFooterText: string;
+      planTier: 'free' | 'starter' | 'pro';
+      isSuspended: boolean;
+    }>
+  ): Promise<UserProfile | null> {
+    if (hasPostgresConfig) {
+      const current = await this.findUserById(userId);
+      if (!current) return null;
+      const merged = { ...current, ...patch };
+      const res = await queryPg(
+        `UPDATE users SET
+           shop_name = $1,
+           gujero_vendor_id = $2,
+           gujero_discount_percent = $3,
+           custom_analysis_prompt = $4,
+           custom_code_rule = $5,
+           market_footer_text = $6,
+           plan_tier = $7,
+           is_suspended = $8
+         WHERE id = $9 RETURNING *`,
+        [
+          merged.shopName,
+          merged.gujeroVendorId,
+          Math.max(0, Math.min(90, Math.round(Number(merged.gujeroDiscountPercent) || 0))),
+          merged.customAnalysisPrompt,
+          merged.customCodeRule,
+          merged.marketFooterText,
+          merged.planTier,
+          Boolean(merged.isSuspended),
+          userId,
+        ]
+      );
+      return res.rows[0] ? stripUserSecret(mapPgRowToUser(res.rows[0])) : null;
+    }
+
+    const db = ensureLocalDbLoaded();
+    const target = db.users.find((u) => u.id === userId);
+    if (!target) return null;
+    if (patch.shopName !== undefined) target.shopName = patch.shopName;
+    if (patch.gujeroVendorId !== undefined) target.gujeroVendorId = patch.gujeroVendorId;
+    if (patch.gujeroDiscountPercent !== undefined) {
+      target.gujeroDiscountPercent = Math.max(
+        0,
+        Math.min(90, Math.round(Number(patch.gujeroDiscountPercent) || 0))
+      );
+    }
+    if (patch.customAnalysisPrompt !== undefined) {
+      target.customAnalysisPrompt = patch.customAnalysisPrompt;
+    }
+    if (patch.customCodeRule !== undefined) target.customCodeRule = patch.customCodeRule;
+    if (patch.marketFooterText !== undefined) target.marketFooterText = patch.marketFooterText;
+    if (patch.planTier !== undefined) target.planTier = patch.planTier;
+    if (patch.isSuspended !== undefined) target.isSuspended = patch.isSuspended;
+    persistLocalDb();
+    return stripUserSecret(target);
+  },
+
+  /**
+   * 크레딧 차감·환불·충전 원자적 처리
+   * - delta가 음수일 때 잔액이 부족하면 에러를 던져 초과 차감을 원천 방지합니다.
+   */
+  async adjustCredits(params: {
+    userId: number;
+    creditType: 'analysis' | 'fitting';
+    delta: number;
+    reason: string;
+    incrementUsage?: boolean;
+  }): Promise<{ analysisCredits: number; fittingCredits: number }> {
+    const { userId, creditType, delta, reason, incrementUsage } = params;
+
+    if (hasPostgresConfig) {
+      const col = creditType === 'analysis' ? 'analysis_credits' : 'fitting_credits';
+      const usageCol = creditType === 'analysis' ? 'total_analyzed_count' : 'total_fitting_count';
+      const user = await this.findUserById(userId);
+      if (!user) throw new Error('사용자를 찾을 수 없습니다.');
+
+      if (user.role !== 'admin') {
+        const currentBal = creditType === 'analysis' ? user.analysisCredits : user.fittingCredits;
+        if (delta < 0 && currentBal + delta < 0) {
+          throw new Error(
+            creditType === 'analysis'
+              ? '잔여 AI 상품분석 크레딧이 부족합니다. 상단 플랜/충전 안내를 확인해 주세요.'
+              : '잔여 AI 모델착샷 크레딧이 부족합니다. 상단 플랜/충전 안내를 확인해 주세요.'
+          );
+        }
+      }
+
+      const effectiveDelta = user.role === 'admin' && delta < 0 ? 0 : delta;
+      const usageInc = incrementUsage ? 1 : 0;
+      const res = await queryPg(
+        `UPDATE users
+         SET ${col} = GREATEST(0, ${col} + $1),
+             ${usageCol} = ${usageCol} + $2
+         WHERE id = $3
+         RETURNING analysis_credits, fitting_credits`,
+        [effectiveDelta, usageInc, userId]
+      );
+      const updated = res.rows[0];
+      const balAfter =
+        creditType === 'analysis'
+          ? Number(updated.analysis_credits)
+          : Number(updated.fitting_credits);
+      await queryPg(
+        `INSERT INTO credit_logs (user_id, credit_type, delta, balance_after, reason)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [userId, creditType, effectiveDelta, balAfter, reason]
+      );
+      return {
+        analysisCredits: Number(updated.analysis_credits),
+        fittingCredits: Number(updated.fitting_credits),
+      };
+    }
+
+    const db = ensureLocalDbLoaded();
+    const user = db.users.find((u) => u.id === userId);
+    if (!user) throw new Error('사용자를 찾을 수 없습니다.');
+
+    if (user.role !== 'admin') {
+      const currentBal = creditType === 'analysis' ? user.analysisCredits : user.fittingCredits;
+      if (delta < 0 && currentBal + delta < 0) {
+        throw new Error(
+          creditType === 'analysis'
+            ? '잔여 AI 상품분석 크레딧이 부족합니다.'
+            : '잔여 AI 모델착샷 크레딧이 부족합니다.'
+        );
+      }
+    }
+
+    const effectiveDelta = user.role === 'admin' && delta < 0 ? 0 : delta;
+    if (creditType === 'analysis') {
+      user.analysisCredits = Math.max(0, user.analysisCredits + effectiveDelta);
+      if (incrementUsage) user.totalAnalyzedCount += 1;
+    } else {
+      user.fittingCredits = Math.max(0, user.fittingCredits + effectiveDelta);
+      if (incrementUsage) user.totalFittingCount += 1;
+    }
+    const balanceAfter =
+      creditType === 'analysis' ? user.analysisCredits : user.fittingCredits;
+    db.creditLogs.push({
+      id: ++db.seq.creditLog,
+      userId,
+      creditType,
+      delta: effectiveDelta,
+      balanceAfter,
+      reason,
+      createdAt: new Date().toISOString(),
+    });
+    persistLocalDb();
+    return {
+      analysisCredits: user.analysisCredits,
+      fittingCredits: user.fittingCredits,
+    };
+  },
+
+  async listAllUsers(): Promise<UserProfile[]> {
+    if (hasPostgresConfig) {
+      const res = await queryPg('SELECT * FROM users ORDER BY id DESC');
+      return res.rows.map((r) => stripUserSecret(mapPgRowToUser(r)));
+    }
+    const db = ensureLocalDbLoaded();
+    return [...db.users].sort((a, b) => b.id - a.id).map(stripUserSecret);
+  },
+
+  // ==================== PRODUCTS ====================
+  async createDraftProduct(params: {
+    userId: number;
+    username: string;
+    images: ProductImageItem[];
+    realSize: string;
+    condition: string;
+    defect: string;
+    authenticity: string;
+    salePrice: number;
+    manualCodePrefix?: string;
+  }): Promise<ProductItem> {
+    const nowIso = new Date().toISOString();
+
+    if (hasPostgresConfig) {
+      const seqRes = await queryPg(
+        'SELECT COALESCE(MAX(seq_num), 0) AS max_seq FROM products WHERE user_id = $1',
+        [params.userId]
+      );
+      const nextSeq = Number(seqRes.rows[0]?.max_seq || 0) + 1;
+      const tempCode = params.manualCodePrefix
+        ? `${params.manualCodePrefix}-${String(nextSeq).padStart(4, '0')}`
+        : String(nextSeq);
+      const thumb = params.images[0]?.url || '';
+      const ins = await queryPg(
+        `INSERT INTO products (
+           user_id, username, product_code, seq_num, analysis_status, status,
+           product_name, real_size, condition, defect, authenticity, sale_price,
+           images_json, thumbnail_url
+         ) VALUES ($1,$2,$3,$4,'analyzing','onsale',$5,$6,$7,$8,$9,$10,$11,$12)
+         RETURNING *`,
+        [
+          params.userId,
+          params.username,
+          tempCode,
+          nextSeq,
+          `✨ AI 분석 대기 중... (#${tempCode})`,
+          params.realSize,
+          params.condition || '사용감 적음',
+          params.defect,
+          params.authenticity || '정가품모름',
+          params.salePrice || 0,
+          JSON.stringify(params.images),
+          thumb,
+        ]
+      );
+      markUserCatalogUpdated(params.userId);
+      return mapPgRowToProduct(ins.rows[0]);
+    }
+
+    const db = ensureLocalDbLoaded();
+    const userProducts = db.products.filter((p) => p.userId === params.userId);
+    const maxSeq = userProducts.reduce((acc, p) => Math.max(acc, p.seqNum || 0), 0);
+    const nextSeq = maxSeq + 1;
+    const tempCode = params.manualCodePrefix
+      ? `${params.manualCodePrefix}-${String(nextSeq).padStart(4, '0')}`
+      : String(nextSeq);
+
+    const draft: ProductItem = {
+      id: ++db.seq.product,
+      userId: params.userId,
+      username: params.username,
+      productCode: tempCode,
+      seqNum: nextSeq,
+      analysisStatus: 'analyzing',
+      analysisError: '',
+      status: 'onsale',
+      gender: '남성',
+      targetGroup: '남성',
+      color: '',
+      material: '',
+      brand: '',
+      authenticity: params.authenticity || '정가품모름',
+      category: '',
+      productName: `✨ AI 분석 대기 중... (#${tempCode})`,
+      size: '',
+      realSize: params.realSize || '',
+      condition: params.condition || '사용감 적음',
+      defect: params.defect || '',
+      originalPrice: 0,
+      salePrice: params.salePrice || 0,
+      shortDescription: '',
+      marketDescription: '',
+      snsCaption: '',
+      hashtags: '',
+      style: '',
+      season: 'sl',
+      nameEN: '',
+      nameTH: '',
+      descEN: '',
+      descTH: '',
+      images: params.images,
+      thumbnailUrl: params.images[0]?.url || '',
+      gujeroStatus: '',
+      naverProductNo: '',
+      cafe24ProductNo: '',
+      bunjangExportedAt: '',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    db.products.push(draft);
+    persistLocalDb();
+    markUserCatalogUpdated(params.userId);
+    return draft;
+  },
+
+  async getProductById(userId: number, productId: number): Promise<ProductItem | null> {
+    if (hasPostgresConfig) {
+      const res = await queryPg('SELECT * FROM products WHERE id = $1 AND user_id = $2 LIMIT 1', [
+        productId,
+        userId,
+      ]);
+      return res.rows[0] ? mapPgRowToProduct(res.rows[0]) : null;
+    }
+    const db = ensureLocalDbLoaded();
+    return db.products.find((p) => p.id === productId && p.userId === userId) || null;
+  },
+
+  async listProducts(userId: number): Promise<ProductItem[]> {
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        'SELECT * FROM products WHERE user_id = $1 ORDER BY seq_num DESC, id DESC',
+        [userId]
+      );
+      return res.rows.map(mapPgRowToProduct);
+    }
+    const db = ensureLocalDbLoaded();
+    return db.products
+      .filter((p) => p.userId === userId)
+      .sort((a, b) => b.seqNum - a.seqNum || b.id - a.id);
+  },
+
+  async updateProduct(
+    userId: number,
+    productId: number,
+    patch: Partial<Omit<ProductItem, 'id' | 'userId' | 'username' | 'createdAt'>>
+  ): Promise<ProductItem | null> {
+    const existing = await this.getProductById(userId, productId);
+    if (!existing) return null;
+
+    const merged: ProductItem = {
+      ...existing,
+      ...patch,
+      thumbnailUrl:
+        patch.thumbnailUrl !== undefined
+          ? patch.thumbnailUrl
+          : patch.images
+          ? patch.images[0]?.url || existing.thumbnailUrl
+          : existing.thumbnailUrl,
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        `UPDATE products SET
+           product_code = $1,
+           analysis_status = $2,
+           analysis_error = $3,
+           status = $4,
+           gender = $5,
+           brand = $6,
+           authenticity = $7,
+           category = $8,
+           product_name = $9,
+           size = $10,
+           real_size = $11,
+           condition = $12,
+           defect = $13,
+           original_price = $14,
+           sale_price = $15,
+           short_description = $16,
+           market_description = $17,
+           sns_caption = $18,
+           hashtags = $19,
+           style = $20,
+           season = $21,
+           name_en = $22,
+           name_th = $23,
+           desc_en = $24,
+           desc_th = $25,
+           images_json = $26,
+           thumbnail_url = $27,
+           gujero_status = $28,
+           naver_product_no = $29,
+           cafe24_product_no = $30,
+           bunjang_exported_at = $31,
+           target_group = $32,
+           color = $33,
+           material = $34,
+           updated_at = CURRENT_TIMESTAMP
+         WHERE id = $35 AND user_id = $36
+         RETURNING *`,
+        [
+          merged.productCode,
+          merged.analysisStatus,
+          merged.analysisError || '',
+          merged.status,
+          merged.gender,
+          merged.brand,
+          merged.authenticity,
+          merged.category,
+          merged.productName,
+          merged.size,
+          merged.realSize,
+          merged.condition,
+          merged.defect,
+          merged.originalPrice,
+          merged.salePrice,
+          merged.shortDescription,
+          merged.marketDescription,
+          merged.snsCaption,
+          merged.hashtags,
+          merged.style,
+          merged.season,
+          merged.nameEN,
+          merged.nameTH,
+          merged.descEN,
+          merged.descTH,
+          JSON.stringify(merged.images),
+          merged.thumbnailUrl,
+          merged.gujeroStatus,
+          merged.naverProductNo,
+          merged.cafe24ProductNo,
+          merged.bunjangExportedAt,
+          merged.targetGroup || '남성',
+          merged.color || '',
+          merged.material || '',
+          productId,
+          userId,
+        ]
+      );
+      markUserCatalogUpdated(userId);
+      return res.rows[0] ? mapPgRowToProduct(res.rows[0]) : null;
+    }
+
+    const db = ensureLocalDbLoaded();
+    const idx = db.products.findIndex((p) => p.id === productId && p.userId === userId);
+    if (idx === -1) return null;
+    db.products[idx] = merged;
+    persistLocalDb();
+    markUserCatalogUpdated(userId);
+    return merged;
+  },
+
+  async deleteProducts(userId: number, productIds: number[]): Promise<number> {
+    if (!productIds.length) return 0;
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        'DELETE FROM products WHERE user_id = $1 AND id = ANY($2::int[])',
+        [userId, productIds]
+      );
+      markUserCatalogUpdated(userId);
+      return res.rowCount || 0;
+    }
+    const db = ensureLocalDbLoaded();
+    const idSet = new Set(productIds);
+    const before = db.products.length;
+    db.products = db.products.filter((p) => !(p.userId === userId && idSet.has(p.id)));
+    persistLocalDb();
+    markUserCatalogUpdated(userId);
+    return before - db.products.length;
+  },
+
+  // ==================== SHIPPING ORDERS ====================
+  async ensureShippingOrderForSoldProduct(
+    userId: number,
+    product: ProductItem,
+    salePlatform: string = '번개장터'
+  ): Promise<ShippingOrderItem> {
+    if (hasPostgresConfig) {
+      const existing = await queryPg(
+        'SELECT * FROM orders_shipping WHERE user_id = $1 AND product_id = $2 LIMIT 1',
+        [userId, product.id]
+      );
+      if (existing.rows[0]) {
+        const upd = await queryPg(
+          `UPDATE orders_shipping SET product_code = $1, product_name = $2, thumbnail_url = $3, sold_price = $4
+           WHERE id = $5 RETURNING *`,
+          [
+            product.productCode,
+            product.productName,
+            product.thumbnailUrl,
+            product.salePrice,
+            existing.rows[0].id,
+          ]
+        );
+        return mapPgRowToOrder(upd.rows[0]);
+      }
+      const ins = await queryPg(
+        `INSERT INTO orders_shipping (
+           user_id, product_id, product_code, product_name, thumbnail_url, sale_platform, sold_price
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+        [
+          userId,
+          product.id,
+          product.productCode,
+          product.productName,
+          product.thumbnailUrl,
+          salePlatform,
+          product.salePrice,
+        ]
+      );
+      return mapPgRowToOrder(ins.rows[0]);
+    }
+
+    const db = ensureLocalDbLoaded();
+    const existing = db.orders.find((o) => o.userId === userId && o.productId === product.id);
+    if (existing) {
+      existing.productCode = product.productCode;
+      existing.productName = product.productName;
+      existing.thumbnailUrl = product.thumbnailUrl;
+      existing.soldPrice = product.salePrice;
+      persistLocalDb();
+      return existing;
+    }
+    const created: ShippingOrderItem = {
+      id: ++db.seq.order,
+      userId,
+      productId: product.id,
+      productCode: product.productCode,
+      productName: product.productName,
+      thumbnailUrl: product.thumbnailUrl,
+      salePlatform,
+      soldPrice: product.salePrice,
+      buyerName: '',
+      buyerNickname: '',
+      buyerPhone: '',
+      buyerZonecode: '',
+      buyerAddress: '',
+      buyerAddressDetail: '',
+      buyerMemo: '',
+      courierProvider: 'CJ',
+      trackingNumber: '',
+      shippingStatus: 'pending',
+      soldAt: new Date().toISOString(),
+      shippedAt: '',
+    };
+    db.orders.push(created);
+    persistLocalDb();
+    return created;
+  },
+
+  async listShippingOrders(userId: number): Promise<ShippingOrderItem[]> {
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        'SELECT * FROM orders_shipping WHERE user_id = $1 ORDER BY sold_at DESC, id DESC',
+        [userId]
+      );
+      return res.rows.map(mapPgRowToOrder);
+    }
+    const db = ensureLocalDbLoaded();
+    return db.orders
+      .filter((o) => o.userId === userId)
+      .sort((a, b) => b.id - a.id);
+  },
+
+  async updateShippingOrder(
+    userId: number,
+    orderId: number,
+    patch: Partial<ShippingOrderItem>
+  ): Promise<ShippingOrderItem | null> {
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        'SELECT * FROM orders_shipping WHERE id = $1 AND user_id = $2 LIMIT 1',
+        [orderId, userId]
+      );
+      if (!res.rows[0]) return null;
+      const cur = mapPgRowToOrder(res.rows[0]);
+      const next = { ...cur, ...patch };
+      if (patch.trackingNumber !== undefined && patch.trackingNumber.trim() && !patch.shippingStatus) {
+        next.shippingStatus = 'shipped';
+      }
+      const shippedTs =
+        next.shippingStatus === 'shipped'
+          ? cur.shippedAt || new Date().toISOString()
+          : null;
+      const upd = await queryPg(
+        `UPDATE orders_shipping SET
+           sale_platform = $1, sold_price = $2, buyer_name = $3, buyer_nickname = $4,
+           buyer_phone = $5, buyer_zonecode = $6, buyer_address = $7, buyer_address_detail = $8,
+           buyer_memo = $9, courier_provider = $10, tracking_number = $11, shipping_status = $12,
+           shipped_at = $13
+         WHERE id = $14 AND user_id = $15 RETURNING *`,
+        [
+          next.salePlatform,
+          next.soldPrice,
+          next.buyerName,
+          next.buyerNickname,
+          next.buyerPhone,
+          next.buyerZonecode,
+          next.buyerAddress,
+          next.buyerAddressDetail,
+          next.buyerMemo,
+          next.courierProvider,
+          next.trackingNumber,
+          next.shippingStatus,
+          shippedTs,
+          orderId,
+          userId,
+        ]
+      );
+      return upd.rows[0] ? mapPgRowToOrder(upd.rows[0]) : null;
+    }
+
+    const db = ensureLocalDbLoaded();
+    const target = db.orders.find((o) => o.id === orderId && o.userId === userId);
+    if (!target) return null;
+    Object.assign(target, patch);
+    if (patch.trackingNumber !== undefined && patch.trackingNumber.trim() && !patch.shippingStatus) {
+      target.shippingStatus = 'shipped';
+    }
+    if (target.shippingStatus === 'shipped' && !target.shippedAt) {
+      target.shippedAt = new Date().toISOString();
+    }
+    persistLocalDb();
+    return target;
+  },
+
+  async removeShippingOrderByProduct(userId: number, productId: number): Promise<void> {
+    if (hasPostgresConfig) {
+      await queryPg('DELETE FROM orders_shipping WHERE user_id = $1 AND product_id = $2', [
+        userId,
+        productId,
+      ]);
+      return;
+    }
+    const db = ensureLocalDbLoaded();
+    db.orders = db.orders.filter((o) => !(o.userId === userId && o.productId === productId));
+    persistLocalDb();
+  },
+
+  // ==================== PLATFORM CONNECTIONS ====================
+  async getPlatformConnections(userId: number): Promise<PlatformConnectionConfig[]> {
+    const defaults: PlatformConnectionConfig[] = [
+      { platform: 'gujero', isEnabled: true, status: 'connected', credentials: {} },
+      { platform: 'naver_smartstore', isEnabled: false, status: 'ready_for_api', credentials: {} },
+      { platform: 'cafe24', isEnabled: false, status: 'ready_for_api', credentials: {} },
+      { platform: 'bunjang', isEnabled: true, status: 'connected', credentials: {} },
+    ];
+
+    if (hasPostgresConfig) {
+      const res = await queryPg('SELECT * FROM platform_connections WHERE user_id = $1', [userId]);
+      const byKey = new Map<string, PlatformConnectionConfig>();
+      for (const r of res.rows) {
+        let creds = {};
+        try {
+          creds = JSON.parse(String(r.credentials_json || '{}'));
+        } catch {}
+        byKey.set(String(r.platform), {
+          platform: r.platform as ExternalPlatformKey,
+          isEnabled: Boolean(r.is_enabled),
+          status: (r.status as any) || 'ready_for_api',
+          credentials: creds,
+          lastSyncedAt: r.last_synced_at ? new Date(r.last_synced_at).toISOString() : undefined,
+        });
+      }
+      return defaults.map((d) => byKey.get(d.platform) || d);
+    }
+
+    const db = ensureLocalDbLoaded();
+    return defaults.map((d) => {
+      const found = db.platformConnections.find(
+        (c) => c.userId === userId && c.platform === d.platform
+      );
+      if (!found) return d;
+      const { userId: _u, ...rest } = found;
+      return rest;
+    });
+  },
+
+  async savePlatformConnection(
+    userId: number,
+    config: PlatformConnectionConfig
+  ): Promise<PlatformConnectionConfig> {
+    if (hasPostgresConfig) {
+      await queryPg(
+        `INSERT INTO platform_connections (user_id, platform, is_enabled, status, credentials_json, last_synced_at)
+         VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP)
+         ON CONFLICT (user_id, platform) DO UPDATE SET
+           is_enabled = EXCLUDED.is_enabled,
+           status = EXCLUDED.status,
+           credentials_json = EXCLUDED.credentials_json,
+           last_synced_at = CURRENT_TIMESTAMP`,
+        [
+          userId,
+          config.platform,
+          config.isEnabled,
+          config.status,
+          JSON.stringify(config.credentials || {}),
+        ]
+      );
+      return config;
+    }
+
+    const db = ensureLocalDbLoaded();
+    const idx = db.platformConnections.findIndex(
+      (c) => c.userId === userId && c.platform === config.platform
+    );
+    const entry = { userId, ...config, lastSyncedAt: new Date().toISOString() };
+    if (idx >= 0) db.platformConnections[idx] = entry;
+    else db.platformConnections.push(entry);
+    persistLocalDb();
+    return config;
+  },
+
+  // ==================== AI MODEL ARCHIVES & TOKEN USAGE ====================
+  async listModelArchives(userId: number): Promise<ArchivedFittingModel[]> {
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        'SELECT * FROM ai_model_archives WHERE user_id = $1 ORDER BY id DESC',
+        [userId]
+      );
+      return res.rows.map((r) => ({
+        id: Number(r.id),
+        userId: Number(r.user_id),
+        label: String(r.label || ''),
+        gender: String(r.gender || '남성'),
+        heightCm: Number(r.height_cm || 176),
+        bodyType: String(r.body_type || 'level_2'),
+        imageUrl: String(r.image_url || ''),
+        createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
+      }));
+    }
+    const db = ensureLocalDbLoaded();
+    return db.modelArchives
+      .filter((a) => a.userId === userId)
+      .sort((a, b) => b.id - a.id);
+  },
+
+  async createModelArchive(params: Omit<ArchivedFittingModel, 'id' | 'createdAt'>): Promise<ArchivedFittingModel> {
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        `INSERT INTO ai_model_archives (user_id, label, gender, height_cm, body_type, image_url)
+         VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
+        [
+          params.userId,
+          params.label,
+          params.gender,
+          params.heightCm,
+          params.bodyType,
+          params.imageUrl,
+        ]
+      );
+      const r = res.rows[0];
+      return {
+        id: Number(r.id),
+        userId: Number(r.user_id),
+        label: String(r.label),
+        gender: String(r.gender),
+        heightCm: Number(r.height_cm),
+        bodyType: String(r.body_type),
+        imageUrl: String(r.image_url),
+        createdAt: new Date(r.created_at).toISOString(),
+      };
+    }
+    const db = ensureLocalDbLoaded();
+    const rec: ArchivedFittingModel = {
+      ...params,
+      id: ++db.seq.archive,
+      createdAt: new Date().toISOString(),
+    };
+    db.modelArchives.push(rec);
+    persistLocalDb();
+    return rec;
+  },
+
+  async deleteModelArchive(userId: number, archiveId: number): Promise<void> {
+    if (hasPostgresConfig) {
+      await queryPg('DELETE FROM ai_model_archives WHERE id = $1 AND user_id = $2', [
+        archiveId,
+        userId,
+      ]);
+      return;
+    }
+    const db = ensureLocalDbLoaded();
+    db.modelArchives = db.modelArchives.filter(
+      (a) => !(a.id === archiveId && a.userId === userId)
+    );
+    persistLocalDb();
+  },
+
+  async recordTokenUsage(params: {
+    userId: number;
+    username: string;
+    feature: string;
+    modelName: string;
+    inputTokens: number;
+    outputTokens: number;
+  }): Promise<void> {
+    try {
+      if (hasPostgresConfig) {
+        await queryPg(
+          `INSERT INTO ai_token_usage (user_id, username, feature, model_name, input_tokens, output_tokens)
+           VALUES ($1,$2,$3,$4,$5,$6)`,
+          [
+            params.userId,
+            params.username,
+            params.feature,
+            params.modelName,
+            params.inputTokens,
+            params.outputTokens,
+          ]
+        );
+        return;
+      }
+      const db = ensureLocalDbLoaded();
+      db.tokenLogs.push({
+        id: ++db.seq.tokenLog,
+        ...params,
+        createdAt: new Date().toISOString(),
+      });
+      if (db.tokenLogs.length > 2000) {
+        db.tokenLogs.splice(0, db.tokenLogs.length - 2000);
+      }
+      persistLocalDb();
+    } catch (err) {
+      console.warn('[TokenTracker] 기록 생략:', err);
+    }
+  },
+};

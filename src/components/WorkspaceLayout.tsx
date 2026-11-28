@@ -1,0 +1,187 @@
+import React from 'react';
+import {
+  Package,
+  Share2,
+  Truck,
+  Settings,
+  Shield,
+  QrCode,
+  Plus,
+  LogOut,
+  Sparkles,
+  Smartphone,
+} from 'lucide-react';
+import { BRAND_NAME, type UserProfile } from '../../shared/types';
+
+export type StudioMenuKey = 'products' | 'channels' | 'shipping' | 'settings' | 'admin';
+
+interface WorkspaceLayoutProps {
+  user: UserProfile;
+  activeMenu: StudioMenuKey;
+  analyzingCount: number;
+  pendingShippingCount: number;
+  onSelectMenu: (menu: StudioMenuKey) => void;
+  onOpenUploadModal: () => void;
+  onOpenQrModal: () => void;
+  onLogout: () => void;
+  children: React.ReactNode;
+}
+
+export function WorkspaceLayout({
+  user,
+  activeMenu,
+  analyzingCount,
+  pendingShippingCount,
+  onSelectMenu,
+  onOpenUploadModal,
+  onOpenQrModal,
+  onLogout,
+  children,
+}: WorkspaceLayoutProps) {
+  const navItems: Array<{
+    key: StudioMenuKey;
+    label: string;
+    icon: React.ReactNode;
+    badge?: number;
+  }> = [
+    {
+      key: 'products',
+      label: '내 상품 워크스페이스',
+      icon: <Package className="w-4 h-4" />,
+      badge: analyzingCount > 0 ? analyzingCount : undefined,
+    },
+    {
+      key: 'channels',
+      label: '채널 연동 · 엑셀 출력',
+      icon: <Share2 className="w-4 h-4" />,
+    },
+    {
+      key: 'shipping',
+      label: '주문 · 배송 · 택배양식',
+      icon: <Truck className="w-4 h-4" />,
+      badge: pendingShippingCount > 0 ? pendingShippingCount : undefined,
+    },
+    {
+      key: 'settings',
+      label: '상점 · AI 맞춤설정',
+      icon: <Settings className="w-4 h-4" />,
+    },
+  ];
+
+  if (user.role === 'admin') {
+    navItems.push({
+      key: 'admin',
+      label: '관리자 회원·크레딧',
+      icon: <Shield className="w-4 h-4" />,
+    });
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row">
+      {/* 좌측 사이드바 */}
+      <aside className="w-full lg:w-64 bg-white border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col shrink-0">
+        <div className="px-5 py-4 flex items-center justify-between border-b border-slate-100">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-black text-sm shadow-xs">
+              G
+            </div>
+            <div>
+              <div className="font-extrabold text-sm text-slate-900">{BRAND_NAME}</div>
+              <div className="text-[11px] text-slate-500 truncate max-w-[140px]">
+                {user.shopName || user.username}
+              </div>
+            </div>
+          </div>
+          <a
+            href="/m"
+            className="lg:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-bold"
+          >
+            <Smartphone className="w-3.5 h-3.5" />
+            <span>모바일앱</span>
+          </a>
+        </div>
+
+        <div className="p-3.5">
+          <button
+            type="button"
+            onClick={onOpenUploadModal}
+            className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-sm shadow-emerald-600/20 transition cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>새 상품 AI 등록</span>
+          </button>
+        </div>
+
+        <nav className="px-3 flex lg:flex-col gap-1 overflow-x-auto pb-2 lg:pb-0 lg:flex-1">
+          {navItems.map((item) => {
+            const active = activeMenu === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => onSelectMenu(item.key)}
+                className={`flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-semibold whitespace-nowrap transition cursor-pointer ${
+                  active
+                    ? 'bg-emerald-50 text-emerald-700 font-bold'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  {item.icon}
+                  <span>{item.label}</span>
+                </span>
+                {item.badge !== undefined && (
+                  <span className="px-2 py-0.5 text-[11px] font-extrabold rounded-full bg-emerald-600 text-white">
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* 하단 크레딧 요약 & 스마트폰 QR 버튼 */}
+        <div className="hidden lg:block p-4 border-t border-slate-100 space-y-3">
+          <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-slate-500 font-medium flex items-center gap-1">
+                <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
+                AI 분석 잔여
+              </span>
+              <span className="font-extrabold text-slate-900">
+                {user.role === 'admin' ? '무제한' : `${user.analysisCredits.toLocaleString()}회`}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-slate-500 font-medium">🕺 AI 모델착샷</span>
+              <span className="font-extrabold text-slate-900">
+                {user.role === 'admin' ? '무제한' : `${user.fittingCredits.toLocaleString()}회`}
+              </span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onOpenQrModal}
+            className="w-full py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer"
+          >
+            <QrCode className="w-4 h-4 text-emerald-400" />
+            <span>내 스마트폰 QR 연결</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onLogout}
+            className="w-full py-2 px-3 rounded-xl text-slate-500 hover:text-slate-800 hover:bg-slate-100 text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>로그아웃 ({user.username})</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* 우측 본문 */}
+      <main className="flex-1 min-w-0 p-4 lg:p-8 max-w-[1600px] w-full mx-auto">{children}</main>
+    </div>
+  );
+}

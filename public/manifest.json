@@ -1,0 +1,10 @@
+{
+  "name": "구제핏 모바일 스튜디오",
+  "short_name": "구제핏",
+  "description": "스마트폰 촬영 AI 상품등록 · 모델착샷 · 모든 오픈마켓 원클릭 업로드",
+  "start_url": "/m",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#059669",
+  "orientation": "portrait"
+}
