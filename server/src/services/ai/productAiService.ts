@@ -446,10 +446,12 @@ export async function analyzeProductOnServer(params: {
     },
   ];
 
+  // 최신 Gemini 3.8 Flash를 1순위로 강제 사용하고(구버전 환경변수에 덮어씌워지지 않도록 보장), 일시적 오류 시 단계별 폴백
   const modelCandidates = [
+    'gemini-3.8-flash',
+    'gemini-3.6-flash',
     process.env.GEMINI_MODEL,
     'gemini-2.5-flash',
-    'gemini-2.0-flash',
   ].filter((v, idx, arr): v is string => Boolean(v) && arr.indexOf(v) === idx);
 
   const imageParts = params.images.slice(0, 10).map((img) => ({
@@ -481,12 +483,16 @@ export async function analyzeProductOnServer(params: {
 첨부된 의류 사진들을 바탕으로 다음 정보를 추출하거나 생성하세요.
 ${defectPrompt}${footerTranslationBlock}
 
-0. 성별(Gender) 및 상품군(TargetGroup): 정면 핏과 라벨을 통합해 Gender는 '남성' 또는 '여성'으로, TargetGroup은 '여성', '남성', '유니섹스', '키즈' 중 하나로 판별하세요. 제품명에는 성별을 넣지 마세요.
+0. 성별(Gender) 및 상품군(TargetGroup): 정면 제품 사진 전체 핏과 목 뒤 메인라벨, 케어라벨 정보를 통합해서 남성용인지 여성용인지 판별하세요. (참고: 대한민국 기준 남자M=95, 여자M=90, 남자L=100).
+   **[중요] 애매하거나 모호하면 Gender는 무조건 '남성'으로 판별하고, 확실한 여성 제품(스커트, 원피스, 여성컷 라벨 90 사이즈 표기 등)만 '여성'으로 판별하세요!**
+   TargetGroup은 '여성', '남성', '유니섹스', '키즈' 중 하나로 판별하세요. 판별된 성별은 반드시 JSON의 Gender/TargetGroup 필드에만 기입하고, 제품명(Name)에는 절대 포함하지 마세요.
 0-1. 색상(Color) 및 소재(Material): 의류의 대표 색상을 한국어('블랙', '아이보리', '네이비/화이트' 등)로 작성하고, 첨부된 케어라벨/소재택 사진의 글자(綿/Cotton=면, Polyester=폴리에스터, Nylon=나일론, Wool=울/모 등)를 정밀 판독해 '면 100%' 형태로 기입하세요.
-1. 제품명(Name, Name_EN, Name_TH): '핵심키워드 표기사이즈' 양식으로 작성하세요 (예: "나이키 스포츠 바람막이 100L"). 사진에 없는 숫자 사이즈를 임의로 추측해서 적지 마세요.
-2. 브랜드(Brand): 라벨에서 추출, 모르면 'Unknown'.
-3. 사이즈(Size): 케어라벨/목탭 표기 사이즈 그대로 기입.
-4. 카테고리(Category): 반드시 아래 풀에서 가장 일치하는 항목을 '대분류 > 소분류' 형식으로 반환하세요. (트랙탑 -> 아우터 > 져지, 아노락/나일론자켓 -> 아우터 > 바람막이 / 윈드브레이커, 후드집업 -> 상의 > 후드티)
+1. 제품명(Name, Name_EN, Name_TH): 제품 사진과 라벨을 바탕으로 핵심키워드와 표기사이즈를 조합하여 한국어(Name), 영어(Name_EN), 태국어(Name_TH) 제품명을 모두 작성하세요. 양식: '핵심키워드 표기사이즈' (예: "나이키 스포츠 바람막이 100L"). 사이즈 정보는 맨 뒤에 기입하고 성별은 제품명에 넣지 마세요.
+   **[매우 중요] 사진 어디에도 '100', '105' 같은 숫자가 적혀있지 않다면, 절대 '105L'처럼 임의로 환산하거나 추측해서 적지 마세요.**
+2. 브랜드(Brand): 텍스트/라벨을 분석하여 브랜드명을 추출하세요. 모르면 'Unknown'.
+3. 사이즈(Size): 케어라벨이나 목 탭에 적힌 숫자사이즈나 영문사이즈를 '최우선'으로 찾아내서 그대로 표기하세요.
+4. 카테고리(Category): 반드시 아래 카테고리 풀에서 가장 일치하는 항목을 '대분류 > 소분류' 형식으로 반환하세요.
+   **[특수 분류 규칙] 아디다스, 나이키 등 스포츠 브랜드의 '트랙탑'은 '아우터 > 져지', 바스락거리는 나일론 자켓 및 '아노락'은 '아우터 > 바람막이 / 윈드브레이커', 지퍼가 달린 '후드집업'은 '상의 > 후드티'로 분류.**
 <상세 카테고리 키워드 풀>
 ${allowedCategoriesText}
 </상세 카테고리 키워드 풀>
@@ -507,14 +513,15 @@ ${REQUIRED_OUTPUT_FORMAT}`;
   if (trimmedCustom) {
     promptCandidates.push({
       label: '커스텀',
-      prompt: `${trimmedCustom}\n${defectPrompt}${footerTranslationBlock}\n[카테고리 풀]\n${allowedCategoriesText}${customCodeBlock}\n${REQUIRED_OUTPUT_FORMAT}`,
+      prompt: `${trimmedCustom}\n${defectPrompt}${footerTranslationBlock}\n[카테고리 선택 규칙] Category는 반드시 아래 카테고리 풀에서 가장 일치하는 항목을 '대분류 > 소분류' 형식으로 반환하세요. (트랙탑 -> 아우터 > 져지, 나일론 자켓/아노락 -> 아우터 > 바람막이 / 윈드브레이커, 후드집업 -> 상의 > 후드티)\n[카테고리 풀]\n${allowedCategoriesText}${customCodeBlock}\n${REQUIRED_OUTPUT_FORMAT}`,
     });
   }
   promptCandidates.push({ label: '기본', prompt: defaultSystemPrompt });
 
   let lastError: any = null;
+  const maxRetries = Math.max(3, modelCandidates.length);
   for (const { label, prompt } of promptCandidates) {
-    for (let retry = 0; retry < 3; retry++) {
+    for (let retry = 0; retry < maxRetries; retry++) {
       const modelName = modelCandidates[Math.min(retry, modelCandidates.length - 1)];
       try {
         const model = genAI.getGenerativeModel({ model: modelName, safetySettings });
@@ -564,8 +571,8 @@ ${REQUIRED_OUTPUT_FORMAT}`;
         return { success: true, data: parsed as RawAiProductResult, usedModel: modelName };
       } catch (err: any) {
         lastError = err;
-        console.warn(`[AI 분석 재시도] ${label}/${modelName} #${retry + 1} 오류:`, err?.message);
-        if (retry < 2) {
+        console.warn(`[AI 분석 재시도] ${label}/${modelName} #${retry + 1}/${maxRetries} 오류:`, err?.message);
+        if (retry < maxRetries - 1) {
           await new Promise((r) => setTimeout(r, 1200 * (retry + 1)));
         }
       }
@@ -707,10 +714,12 @@ export async function aiGroupPhotosOnServer(
   }
 
   const genAI = new GoogleGenerativeAI(masterApiKey);
+  // 최신 Gemini 3.8 Flash를 1순위로 강제 사용하고(구버전 환경변수에 덮어씌워지지 않도록 보장), 일시적 오류 시 단계별 폴백
   const modelCandidates = [
+    'gemini-3.8-flash',
+    'gemini-3.6-flash',
     process.env.GEMINI_MODEL,
     'gemini-2.5-flash',
-    'gemini-2.0-flash',
   ].filter((v, idx, arr): v is string => Boolean(v) && arr.indexOf(v) === idx);
 
   const runChunk = async (

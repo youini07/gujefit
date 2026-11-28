@@ -59,6 +59,8 @@ fittingRouter.post('/generate', requireAuth, async (req: AuthenticatedRequest, r
           productName: product.productName,
           category: product.category,
           brand: product.brand,
+          marketDescription: product.marketDescription,
+          style: product.style,
         },
         userId,
         username,
@@ -83,6 +85,7 @@ fittingRouter.post('/generate', requireAuth, async (req: AuthenticatedRequest, r
         imageUrl: uploaded.url,
         appliedBgLabel: genRes.appliedBgLabel,
         appliedFitSummary: genRes.appliedFitSummary,
+        modelUsed: genRes.modelUsed,
         fittingCredits: updatedUser?.fittingCredits ?? 0,
       });
     } catch (genErr: any) {

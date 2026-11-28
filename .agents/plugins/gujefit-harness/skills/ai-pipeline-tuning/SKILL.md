@@ -6,8 +6,12 @@ description: >-
 
 # 🤖 구제핏 AI 비전 & 이미지 파이프라인 매뉴얼 (`ai-pipeline-tuning`)
 
-## 1. Gemini 상품분석 출력 스키마 불변 계약 (`productAiService.ts`)
+## 1. Gemini 상품분석 모델 체인 및 출력 스키마 불변 계약 (`productAiService.ts`)
+- **최신 프로덕션 모델 폴백 체인** (단종된 `gemini-2.0-flash` 사용 금지):
+  - 상품분석(`analyzeProductOnServer`) & 대량 사진 AI 그룹핑(`aiGroupPhotosOnServer`): `gemini-3.8-flash` → `gemini-3.6-flash` → `process.env.GEMINI_MODEL` → `gemini-2.5-flash`.
+  - 가상 모델 착샷(`bandadminAiFittingCore.ts` / `aiFittingEngine.ts`): 이미지 생성 `process.env.GEMINI_IMAGE_MODEL` → `gemini-nano-banana-2.1` → `gemini-2.5-flash-image` (`thinkingBudget: 0` 우선 적용), 상의/개폐 사전 판별(`verifyGarmentImageIsTopOnly`)은 `gemini-3.8-flash` 사용.
 - 필수 반환 JSON 키: `Gender`, `TargetGroup`(`여성`|`남성`|`유니섹스`|`키즈`), `Color`, `Material`(케어라벨 혼용률 최우선 판독), `Name`, `Name_EN`, `Name_TH`, `Brand`, `Category`(42종 표준 풀), `Size`, `Market_Description_KR`, `Description_EN`, `Description_TH`, `Hashtags`, `SNS`, `OriginalPrice`, `Defect_KR`, `MainImageIndex`, `CodePrefix`.
+- **성별·특수 카테고리 판별 규칙**: 대한민국 기준 남자M=95, 여자M=90, 애매하면 `Gender`는 무조건 `'남성'`, 확실한 여성 제품만 `'여성'`. 특수 카테고리: `트랙탑 -> 아우터 > 져지`, `아노락/나일론자켓 -> 아우터 > 바람막이 / 윈드브레이커`, `후드집업 -> 상의 > 후드티`.
 - **신장/체형 추천 문장 완전 차단**: `stripHeightRecommendationSentences()` 정규식을 우회하는 착용 키(`165~175cm 추천` 등) 문구가 절대 남지 않아야 합니다.
 - **하단 안내문 중복 방지**: `stripRepeatedFooterAndNotices()`를 통해 재분석·재저장 시에도 `[구매전 필독]` 문구가 2번 이상 중첩되지 않아야 합니다.
 
