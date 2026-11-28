@@ -249,7 +249,12 @@ export function ChannelExportPage({
               type="file"
               accept=".xlsx,.xls"
               className="hidden"
-              onChange={(e) => void handleUploadCustomTemplate(e.target.files?.[0])}
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => {
+                const picked = e.target.files?.[0];
+                e.target.value = '';
+                void handleUploadCustomTemplate(picked);
+              }}
             />
             <button
               type="button"

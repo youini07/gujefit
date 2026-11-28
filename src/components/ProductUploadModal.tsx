@@ -378,7 +378,12 @@ export function ProductUploadModal({
   return (
     <div
       className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
-      onClick={resetAndClose}
+      onClick={(e) => {
+        // 오직 어두운 바깥 배경 자체를 직접 클릭했을 때만 닫히도록 강제 (자식 인풋 버블링 차단)
+        if (e.target === e.currentTarget) {
+          resetAndClose();
+        }
+      }}
       onDragOver={(e) => {
         e.preventDefault();
         if (!draggedSource) setIsDragOver(true);
@@ -393,55 +398,57 @@ export function ProductUploadModal({
         );
       }}
     >
-      {/* 숨겨진 파일 인풋들 (반드시 Array.from 스냅샷을 먼저 확보한 뒤 e.target.value 초기화!) */}
-      <input
-        ref={multiFileInputRef}
-        type="file"
-        accept="image/*,.heic,.heif,.jfif,.webp,.avif"
-        multiple
-        className="hidden"
-        onChange={(e) => {
-          const picked = Array.from(e.target.files || []);
-          e.target.value = '';
-          void handleLoadFilesIntoGrouping(picked, 'replace');
-        }}
-      />
-      <input
-        ref={folderInputRef}
-        type="file"
-        multiple
-        {...({ webkitdirectory: '', directory: '' } as any)}
-        className="hidden"
-        onChange={(e) => {
-          const picked = Array.from(e.target.files || []);
-          e.target.value = '';
-          void handleLoadFilesIntoGrouping(picked, 'replace');
-        }}
-      />
-      <input
-        ref={moreProductsInputRef}
-        type="file"
-        accept="image/*,.heic,.heif,.jfif,.webp,.avif"
-        multiple
-        className="hidden"
-        onChange={(e) => {
-          const picked = Array.from(e.target.files || []);
-          e.target.value = '';
-          void handleLoadFilesIntoGrouping(picked, 'append_groups');
-        }}
-      />
-      <input
-        ref={groupAppendInputRef}
-        type="file"
-        accept="image/*,.heic,.heif,.jfif,.webp,.avif"
-        multiple
-        className="hidden"
-        onChange={(e) => {
-          const picked = Array.from(e.target.files || []);
-          e.target.value = '';
-          void handleAppendPhotosToGroup(picked);
-        }}
-      />
+      {/* 그룹 내 개별 사진 추가용 인풋 (버블링 완전 격리) */}
+      <div onClick={(e) => e.stopPropagation()} className="sr-only">
+        <input
+          ref={multiFileInputRef}
+          type="file"
+          accept="image/*,.heic,.heif,.jfif,.webp,.avif"
+          multiple
+          onClick={(e) => e.stopPropagation()}
+          onChange={(e) => {
+            const picked = Array.from(e.target.files || []);
+            e.target.value = '';
+            void handleLoadFilesIntoGrouping(picked, 'replace');
+          }}
+        />
+        <input
+          ref={folderInputRef}
+          type="file"
+          multiple
+          {...({ webkitdirectory: '', directory: '' } as any)}
+          onClick={(e) => e.stopPropagation()}
+          onChange={(e) => {
+            const picked = Array.from(e.target.files || []);
+            e.target.value = '';
+            void handleLoadFilesIntoGrouping(picked, 'replace');
+          }}
+        />
+        <input
+          ref={moreProductsInputRef}
+          type="file"
+          accept="image/*,.heic,.heif,.jfif,.webp,.avif"
+          multiple
+          onClick={(e) => e.stopPropagation()}
+          onChange={(e) => {
+            const picked = Array.from(e.target.files || []);
+            e.target.value = '';
+            void handleLoadFilesIntoGrouping(picked, 'append_groups');
+          }}
+        />
+        <input
+          ref={groupAppendInputRef}
+          type="file"
+          accept="image/*,.heic,.heif,.jfif,.webp,.avif"
+          multiple
+          onClick={(e) => e.stopPropagation()}
+          onChange={(e) => {
+            const picked = Array.from(e.target.files || []);
+            e.target.value = '';
+            void handleAppendPhotosToGroup(picked);
+          }}
+        />
+      </div>
 
       {/* ==================== STEP 1: 필수 3종 사진 체크 가이드 모달 ==================== */}
       {step === 'checklist' ? (
@@ -516,14 +523,26 @@ export function ProductUploadModal({
             </div>
           </div>
 
-          {/* 업로드 진입 버튼 영역 */}
+          {/* 업로드 진입 버튼 영역 (브라우저 순정 <label> 직접 연결로 인풋 이벤트 유실 0% 보장) */}
           <div className="space-y-2.5">
-            <button
-              type="button"
-              disabled={isAnalyzingLocal}
-              onClick={() => multiFileInputRef.current?.click()}
-              className="w-full py-3.5 px-5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-70 text-white font-extrabold text-sm sm:text-base shadow-lg shadow-emerald-600/20 flex items-center justify-center gap-2 transition cursor-pointer"
+            <label
+              className={`w-full py-3.5 px-5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm sm:text-base shadow-lg shadow-emerald-600/20 flex items-center justify-center gap-2 transition ${
+                isAnalyzingLocal ? 'opacity-70 pointer-events-none' : 'cursor-pointer'
+              }`}
             >
+              <input
+                type="file"
+                accept="image/*,.heic,.heif,.jfif,.webp,.avif"
+                multiple
+                disabled={isAnalyzingLocal}
+                className="sr-only"
+                onClick={(e) => e.stopPropagation()}
+                onChange={(e) => {
+                  const picked = Array.from(e.target.files || []);
+                  e.target.value = '';
+                  void handleLoadFilesIntoGrouping(picked, 'replace');
+                }}
+              />
               {isAnalyzingLocal ? (
                 <>
                   <RefreshCw className="w-5 h-5 animate-spin" />
@@ -537,17 +556,29 @@ export function ProductUploadModal({
                   <span>네, 추가했어요 — 사진 대량 선택 (또는 여기에 드래그)</span>
                 </>
               )}
-            </button>
+            </label>
 
-            <button
-              type="button"
-              disabled={isAnalyzingLocal}
-              onClick={() => folderInputRef.current?.click()}
-              className="w-full py-2.5 px-4 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+            <label
+              className={`w-full py-2.5 px-4 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 font-bold text-xs flex items-center justify-center gap-1.5 ${
+                isAnalyzingLocal ? 'opacity-60 pointer-events-none' : 'cursor-pointer'
+              }`}
             >
+              <input
+                type="file"
+                multiple
+                disabled={isAnalyzingLocal}
+                {...({ webkitdirectory: '', directory: '' } as any)}
+                className="sr-only"
+                onClick={(e) => e.stopPropagation()}
+                onChange={(e) => {
+                  const picked = Array.from(e.target.files || []);
+                  e.target.value = '';
+                  void handleLoadFilesIntoGrouping(picked, 'replace');
+                }}
+              />
               <FolderOpen className="w-4 h-4 text-emerald-600" />
               <span>상품별로 정리된 상위 폴더 통째로 올리기</span>
-            </button>
+            </label>
           </div>
 
           {/* 하단 샘플 상품 체험 영역 */}
