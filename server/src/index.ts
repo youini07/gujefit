@@ -29,6 +29,8 @@ export async function createServerApp() {
   const app = express();
   // Railway 등 HTTPS 리버스 프록시 뒤에서 실제 클라이언트 프로토콜(https)을 정확히 인식하도록 설정
   app.set('trust proxy', 1);
+  // API 폴링(/api/products/sync-state 등)이 304 브라우저 캐시에 묶여 AI 완료 갱신이 지연되지 않도록 ETag 비활성화
+  app.set('etag', false);
 
   // 프로덕션 도메인 정규화: gujefit.com(www 없음) 접속 시 https://www.gujefit.com 으로 301 이동
   app.use((req, res, next) => {
@@ -40,6 +42,11 @@ export async function createServerApp() {
     if (rawHost === 'gujefit.com') {
       res.redirect(301, `https://www.gujefit.com${req.originalUrl}`);
       return;
+    }
+    if (req.path.startsWith('/api/')) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
     }
     next();
   });

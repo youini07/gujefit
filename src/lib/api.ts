@@ -31,6 +31,7 @@ export async function apiFetch<T = any>(
   }
 
   const res = await fetch(path, {
+    cache: 'no-store',
     ...options,
     headers,
   });

@@ -685,6 +685,7 @@ export function buildFormattedProductFields(
 /**
  * 대량 업로드 사진 썸네일 시퀀스를 Gemini Vision으로 분석하여
  * 같은 상품끼리 그룹 인덱스([[0,1,2], [3,4,5,6], ...])로 정밀 묶어주는 보조 함수 (크레딧 무과금)
+ * - 30장 초과 대량 사진도 슬라이딩 청크로 모두 처리하며, 모델 장애 시 자동 폴백합니다.
  */
 export async function aiGroupPhotosOnServer(
   thumbnails: Array<{ index: number; base64: string; mimeType?: string }>
@@ -705,29 +706,42 @@ export async function aiGroupPhotosOnServer(
     return { success: false, error: '분류할 이미지가 없습니다.' };
   }
 
-  try {
-    const genAI = new GoogleGenerativeAI(masterApiKey);
-    const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-2.5-flash' });
-    const limited = thumbnails.slice(0, 36);
+  const genAI = new GoogleGenerativeAI(masterApiKey);
+  const modelCandidates = [
+    process.env.GEMINI_MODEL,
+    'gemini-2.5-flash',
+    'gemini-2.0-flash',
+  ].filter((v, idx, arr): v is string => Boolean(v) && arr.indexOf(v) === idx);
+
+  const runChunk = async (
+    chunk: Array<{ index: number; base64: string; mimeType?: string }>
+  ): Promise<{
+    groups: number[][];
+    roles: Record<string, 'front' | 'back' | 'brand_tag' | 'care_label' | 'detail'>;
+  }> => {
+    const idxList = chunk.map((c) => c.index);
+    const minIdx = idxList[0];
+    const maxIdx = idxList[idxList.length - 1];
     const parts: any[] = [
-      `당신은 빈티지 의류 촬영 시퀀스 자동 분류 AI입니다.
-아래 순서대로 제공되는 0번부터 ${limited.length - 1}번까지의 의류 촬영 사진들을 보고,
-"같은 상품(한 벌의 옷)"에 속하는 사진 번호끼리 그룹으로 묶어주세요.
+      `당신은 빈티지·구제 의류 대량 촬영 사진 자동 분류 전문가 AI입니다.
+아래 순서대로 제공되는 이미지 #${minIdx}부터 #${maxIdx}까지의 사진들을 시각적으로 정밀 비교하여,
+"같은 상품(한 벌의 옷/잡화)"에 속하는 사진 번호끼리 그룹 배열로 묶어주세요.
 
-[핵심 분류 기준]
-1. 보통 판매자는 [의류 정면 전체샷(front) -> 후면/상세(back/detail) -> 브랜드 목택(brand_tag) -> 세탁/소재 케어라벨(care_label)] 순서로 한 상품을 촬영한 뒤 다음 상품의 정면 전체샷으로 넘어갑니다.
-2. 택/라벨 접사 사진 뒤에 새로운 옷의 전체샷이 나오면 반드시 새로운 그룹을 시작하세요.
-3. 라벨 사진이 없더라도 옷의 종류·색상·디자인이 바뀌면 새로운 그룹으로 분리하세요.
-4. 0번부터 ${limited.length - 1}번까지 모든 번호가 단 하나도 빠지거나 중복되지 않고 포함되어야 합니다.
+[핵심 분류 규칙]
+1. 판매자는 보통 한 상품을 [의류 정면 전체샷(front) -> 후면/디테일(back/detail) -> 브랜드 목택(brand_tag) -> 세탁/소재 케어라벨(care_label)] 순서로 2~6장 촬영한 뒤 다음 상품의 정면 전체샷으로 넘어갑니다.
+2. 목택(brand_tag)이나 케어라벨(care_label) 접사 사진 뒤에 새로운 옷의 전체샷이 등장하면 무조건 새로운 상품 그룹으로 분리하세요!
+3. 택/라벨 사진이 없더라도 옷의 색상, 로고, 패턴, 종류(예: 자켓 -> 티셔츠 -> 바지)가 달라지면 반드시 새로운 상품 그룹으로 분리하세요!
+4. 반대로 같은 옷의 앞면·뒷면·소매 디테일·목택·소재라벨은 배경이나 접사 배율이 달라도 반드시 하나의 그룹으로 묶으세요.
+5. 제공된 번호(${idxList.join(', ')})가 단 하나도 빠지거나 중복되지 않고 groups 배열 안에 순서대로 포함되어야 합니다.
 
-반드시 순수 JSON만 반환하세요:
+반드시 마크다운 백틱 없이 순수 JSON만 반환하세요:
 {
-  "groups": [[0, 1, 2], [3, 4, 5, 6]],
-  "roles": { "0": "front", "1": "brand_tag", "2": "care_label" }
+  "groups": [[${minIdx}, ${minIdx + 1}], [${minIdx + 2}]],
+  "roles": { "${minIdx}": "front", "${minIdx + 1}": "brand_tag" }
 }`,
     ];
 
-    for (const item of limited) {
+    for (const item of chunk) {
       parts.push(`이미지 #${item.index}:`);
       parts.push({
         inlineData: {
@@ -737,15 +751,78 @@ export async function aiGroupPhotosOnServer(
       });
     }
 
-    const res = await withTimeout(model.generateContent(parts), 35000, 'AI 그룹 자동분류');
-    const parsed = parseAiJsonResponse(res.response.text());
-    if (!Array.isArray(parsed?.groups)) {
-      throw new Error('AI 그룹 응답 형식이 올바르지 않습니다.');
+    let lastErr: any = null;
+    for (const modelName of modelCandidates) {
+      try {
+        const model = genAI.getGenerativeModel({ model: modelName });
+        const res = await withTimeout(
+          model.generateContent(parts),
+          35000,
+          `AI 그룹 자동분류(${modelName})`
+        );
+        const parsed = parseAiJsonResponse(res.response.text());
+        if (!Array.isArray(parsed?.groups) || parsed.groups.length === 0) {
+          throw new Error('AI 그룹 응답 형식이 비어 있습니다.');
+        }
+        return {
+          groups: parsed.groups.map((g: any[]) =>
+            (Array.isArray(g) ? g : []).map((n) => Number(n)).filter((n) => !Number.isNaN(n))
+          ),
+          roles: parsed.roles || {},
+        };
+      } catch (err: any) {
+        lastErr = err;
+      }
     }
+    throw lastErr || new Error('AI 그룹 분류 호출 실패');
+  };
+
+  try {
+    const capped = thumbnails.slice(0, 96);
+    const CHUNK_SIZE = 28;
+    const mergedGroups: number[][] = [];
+    const mergedRoles: Record<number, 'front' | 'back' | 'brand_tag' | 'care_label' | 'detail'> = {};
+
+    if (capped.length <= CHUNK_SIZE) {
+      const single = await runChunk(capped);
+      for (const [k, v] of Object.entries(single.roles)) {
+        mergedRoles[Number(k)] = v;
+      }
+      return { success: true, groups: single.groups, roles: mergedRoles };
+    }
+
+    // 28장 초과 시 1장 오버랩 슬라이딩 윈도우로 경계 상품이 쪼개지지 않게 병합
+    for (let start = 0; start < capped.length; start += CHUNK_SIZE - 1) {
+      const slice = capped.slice(start, start + CHUNK_SIZE);
+      if (slice.length === 0) break;
+      const res = await runChunk(slice);
+      for (const [k, v] of Object.entries(res.roles)) {
+        mergedRoles[Number(k)] = v;
+      }
+      for (const grp of res.groups) {
+        if (grp.length === 0) continue;
+        if (mergedGroups.length === 0) {
+          mergedGroups.push([...grp]);
+          continue;
+        }
+        const prevGrp = mergedGroups[mergedGroups.length - 1];
+        const overlapIdx = prevGrp[prevGrp.length - 1];
+        if (grp.includes(overlapIdx)) {
+          for (const id of grp) {
+            if (!prevGrp.includes(id)) prevGrp.push(id);
+          }
+        } else {
+          const fresh = grp.filter((id) => !mergedGroups.some((mg) => mg.includes(id)));
+          if (fresh.length > 0) mergedGroups.push(fresh);
+        }
+      }
+      if (start + CHUNK_SIZE >= capped.length) break;
+    }
+
     return {
       success: true,
-      groups: parsed.groups,
-      roles: parsed.roles || {},
+      groups: mergedGroups,
+      roles: mergedRoles,
     };
   } catch (err: any) {
     return { success: false, error: err?.message || 'AI 그룹 분류 중 오류가 발생했습니다.' };

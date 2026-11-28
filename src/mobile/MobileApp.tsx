@@ -10,7 +10,11 @@ import {
   Wand2,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { compressImageFileToDataUrl, removeBackgroundInBrowser } from '../lib/imageTools';
+import {
+  compressImageFileToDataUrl,
+  isSupportedImageFile,
+  removeBackgroundInBrowser,
+} from '../lib/imageTools';
 import { BRAND_NAME, type ProductItem, type ShippingOrderItem, type UserProfile } from '../../shared/types';
 import { UniversalQuickUploadModal } from './UniversalQuickUploadModal';
 import { AiFittingModal } from '../components/AiFittingModal';
@@ -50,11 +54,20 @@ export function MobileApp({
   const [quickUploadItem, setQuickUploadItem] = useState<ProductItem | null>(null);
   const [fittingItem, setFittingItem] = useState<ProductItem | null>(null);
 
-  const handleAddFiles = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    const picked = Array.from(files).slice(0, 10);
-    const compressed = await Promise.all(picked.map((f) => compressImageFileToDataUrl(f)));
-    setDraftPhotos((prev) => [...prev, ...compressed].slice(0, 10));
+  const handleAddFiles = async (pickedFiles: File[]) => {
+    const valid = pickedFiles.filter(isSupportedImageFile).slice(0, 10);
+    if (valid.length === 0) return;
+    const compressed: Array<{ dataUrl: string; base64: string; mimeType: string }> = [];
+    for (const f of valid) {
+      try {
+        compressed.push(await compressImageFileToDataUrl(f));
+      } catch (err: any) {
+        toast.error('사진 변환 실패', err?.message);
+      }
+    }
+    if (compressed.length > 0) {
+      setDraftPhotos((prev) => [...prev, ...compressed].slice(0, 10));
+    }
   };
 
   const handleMobileNukki = async () => {
@@ -176,15 +189,23 @@ export function MobileApp({
               accept="image/*"
               capture="environment"
               className="hidden"
-              onChange={(e) => void handleAddFiles(e.target.files)}
+              onChange={(e) => {
+                const picked = Array.from(e.target.files || []);
+                e.target.value = '';
+                void handleAddFiles(picked);
+              }}
             />
             <input
               ref={albumInputRef}
               type="file"
-              accept="image/*"
+              accept="image/*,.heic,.heif,.jfif,.webp"
               multiple
               className="hidden"
-              onChange={(e) => void handleAddFiles(e.target.files)}
+              onChange={(e) => {
+                const picked = Array.from(e.target.files || []);
+                e.target.value = '';
+                void handleAddFiles(picked);
+              }}
             />
           </div>
 

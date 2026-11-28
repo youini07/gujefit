@@ -199,9 +199,10 @@ function RootController() {
               isOpen={uploadModalOpen}
               initialMode={uploadModalMode}
               onClose={() => setUploadModalOpen(false)}
-              onUploaded={() => {
+              onUploaded={(createdCount = 1) => {
                 setActiveMenu('products');
                 setProductViewMode('studio');
+                setAnalyzingCount((prev) => Math.max(prev, createdCount));
                 void loadFullData();
               }}
             />

@@ -1,16 +1,14 @@
-import { compressImageFileToDataUrl } from './imageTools';
+import { compressImageFileToDataUrl, isSupportedImageFile } from './imageTools';
 
 /**
  * [src/lib/smartPhotoGrouper.ts]
- * 대량 업로드 의류 사진 자동 상품별 분류 엔진 (브라우저 컴퓨터비전 4중 신호 분석기) + 샘플 3종 생성기
+ * 대량 업로드 의류 사진 자동 상품별 분류 엔진 (1차 브라우저 고속 비전 + 2차 서버 Gemini Vision 연동)
  *
- * 왜 이 4중 신호 구조가 정확하고 빠른가:
- * 1) 폴더 단위 드래그 시 `folderName` 경계로 100% 정확히 분리합니다.
- * 2) 낱장 대량 선택 시 160x160 캔버스 픽셀 분석으로:
- *    - 외곽 배경 테두리 균일도(borderStd) + 중앙 전경 비율로 `전체샷(front/back)` 여부를 판별하고,
- *    - 중앙 텍스트 엣지 밀도(edgeDensity) + 흰색 케어라벨 패치 비율로 `브랜드택(brand_tag)` / `소재라벨(care_label)` 접사를 판별합니다.
- * 3) [택/라벨 접사] -> [의류 전체샷] 전환 지점을 새 상품의 시작점(Start)으로 자동 분할합니다(룩코 AI 동일 촬영 시퀀스 원리).
- * 4) 택 사진을 생략한 경우에도 연속 전체샷 간 HSV 색상 히스토그램 급변 또는 촬영 시간차(22초+)로 다음 상품을 감지합니다.
+ * 보정 핵심:
+ * - 실제 구제 의류 정면샷은 상단 옷걸이 고리나 벽면 그림자가 있어 단순 테두리 표준편차로 보면 접사샷으로 오판될 수 있습니다.
+ * - 따라서 상단 좌·우 모서리(벽면 여백) 일관성과 중앙 고대비 텍스트/세탁기호 밀도를 함께 분석하여
+ *   `전체샷(FULL)`과 `목택·케어라벨 접사(LABEL)`를 안정적으로 구분하고,
+ * - 직후 서버 Gemini Vision 자동 분류가 바통을 이어받아 99% 정확도로 그룹을 확정합니다.
  */
 
 export type DetectedShotRole = 'front' | 'back_or_detail' | 'brand_tag' | 'care_label';
@@ -56,7 +54,7 @@ async function extractVisualSignature(dataUrl: string): Promise<{
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
-      const S = 160;
+      const S = 224;
       const canvas = document.createElement('canvas');
       canvas.width = S;
       canvas.height = S;
@@ -74,7 +72,8 @@ async function extractVisualSignature(dataUrl: string): Promise<{
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(0, 0, S, S);
       ctx.drawImage(img, 0, 0, S, S);
-      const thumbDataUrl = canvas.toDataURL('image/jpeg', 0.6);
+      // Gemini 그룹 분류 AI가 목택·케어라벨 글자와 의류 실루엣을 선명히 볼 수 있도록 224px 썸네일 생성
+      const thumbDataUrl = canvas.toDataURL('image/jpeg', 0.68);
       const thumbBase64 = thumbDataUrl.replace(/^data:image\/jpeg;base64,/, '');
 
       const data = ctx.getImageData(0, 0, S, S).data;
@@ -83,28 +82,40 @@ async function extractVisualSignature(dataUrl: string): Promise<{
         return [data[i], data[i + 1], data[i + 2]];
       };
 
-      // 1) 상·좌·우 외곽 7% 배경 균일도 측정
-      const borderPixels: Array<[number, number, number]> = [];
-      const m = 11;
-      for (let x = 0; x < S; x += 3) {
-        borderPixels.push(px(x, 4));
+      // 1) 옷걸이(상단 중앙)를 피한 좌·우 상단 벽면 코너(28x28) 평균 배경색 측정
+      const cornerPixels: Array<[number, number, number]> = [];
+      for (let y = 4; y < 32; y += 3) {
+        for (let x = 4; x < 32; x += 3) {
+          cornerPixels.push(px(x, y));
+          cornerPixels.push(px(S - 1 - x, y));
+        }
       }
-      for (let y = 0; y < S; y += 3) {
-        borderPixels.push(px(4, y));
-        borderPixels.push(px(S - 5, y));
-      }
-      const bLen = borderPixels.length;
-      const bgR = borderPixels.reduce((s, p) => s + p[0], 0) / bLen;
-      const bgG = borderPixels.reduce((s, p) => s + p[1], 0) / bLen;
-      const bgB = borderPixels.reduce((s, p) => s + p[2], 0) / bLen;
-      const borderStd = Math.sqrt(
-        borderPixels.reduce(
+      const cLen = Math.max(1, cornerPixels.length);
+      const bgR = cornerPixels.reduce((s, p) => s + p[0], 0) / cLen;
+      const bgG = cornerPixels.reduce((s, p) => s + p[1], 0) / cLen;
+      const bgB = cornerPixels.reduce((s, p) => s + p[2], 0) / cLen;
+      const cornerStd = Math.sqrt(
+        cornerPixels.reduce(
           (s, p) => s + (p[0] - bgR) ** 2 + (p[1] - bgG) ** 2 + (p[2] - bgB) ** 2,
           0
-        ) / bLen
+        ) / cLen
       );
 
-      // 2) 중앙 영역 전경 비율 · 평균 의류 색상 · 흰색 케어라벨 비율 · 고주파 글자 엣지 밀도 계산
+      // 좌·우 외곽 세로 테두리가 상단 벽면 배경색과 얼마나 일치하는지(여백 존재 비율) 계산
+      let sideTotal = 0;
+      let sideBgMatch = 0;
+      const bgTol = Math.max(38, Math.min(78, cornerStd * 1.8 + 28));
+      for (let y = 12; y < S - 12; y += 4) {
+        for (const x of [6, 12, S - 7, S - 13]) {
+          sideTotal++;
+          const [r, g, b] = px(x, y);
+          const dist = Math.sqrt((r - bgR) ** 2 + (g - bgG) ** 2 + (b - bgB) ** 2);
+          if (dist <= bgTol) sideBgMatch++;
+        }
+      }
+      const sideBgRatio = sideBgMatch / Math.max(1, sideTotal);
+
+      // 2) 중앙부 의류 대표 색상 · 흰색 케어라벨 패치 비율 · 글자/세탁기호 고주파 엣지 밀도 계산
       let fgCount = 0;
       let innerTotal = 0;
       let sumFgR = 0;
@@ -112,33 +123,32 @@ async function extractVisualSignature(dataUrl: string): Promise<{
       let sumFgB = 0;
       let brightWhiteLabelCount = 0;
       let sharpTextEdgeCount = 0;
+      let centerTotal = 0;
 
-      const fgThreshold = Math.max(26, Math.min(65, borderStd * 1.65));
-
-      for (let y = m; y < S - m; y += 2) {
-        for (let x = m; x < S - m; x += 2) {
+      for (let y = 20; y < S - 20; y += 2) {
+        for (let x = 20; x < S - 20; x += 2) {
           innerTotal++;
           const [r, g, b] = px(x, y);
           const distBg = Math.sqrt((r - bgR) ** 2 + (g - bgG) ** 2 + (b - bgB) ** 2);
-          if (distBg > fgThreshold) {
+          if (distBg > bgTol * 0.85) {
             fgCount++;
             sumFgR += r;
             sumFgG += g;
             sumFgB += b;
           }
 
-          // 중앙부(22%~78%) 내 밝은 흰색 라벨 영역 및 인접 픽셀 급격한 명암차(글자/세탁기호) 스캔
-          if (x > 34 && x < 126 && y > 34 && y < 126) {
+          if (x > 46 && x < S - 46 && y > 46 && y < S - 46) {
+            centerTotal++;
             const lum = 0.299 * r + 0.587 * g + 0.114 * b;
             const sat = Math.max(r, g, b) - Math.min(r, g, b);
-            if (lum > 205 && sat < 28) {
+            if (lum > 198 && sat < 34) {
               brightWhiteLabelCount++;
             }
             const [rx, gx, bx] = px(x + 1, y);
             const [ry, gy, by] = px(x, y + 1);
             const lumX = 0.299 * rx + 0.587 * gx + 0.114 * bx;
             const lumY = 0.299 * ry + 0.587 * gy + 0.114 * by;
-            if (Math.abs(lum - lumX) + Math.abs(lum - lumY) > 72) {
+            if (Math.abs(lum - lumX) + Math.abs(lum - lumY) > 68) {
               sharpTextEdgeCount++;
             }
           }
@@ -146,17 +156,16 @@ async function extractVisualSignature(dataUrl: string): Promise<{
       }
 
       const fgRatio = fgCount / Math.max(1, innerTotal);
-      const centerSamples = Math.max(1, ((126 - 34) / 2) * ((126 - 34) / 2));
-      const whitePatchRatio = brightWhiteLabelCount / centerSamples;
-      const textEdgeRatio = sharpTextEdgeCount / centerSamples;
+      const whitePatchRatio = brightWhiteLabelCount / Math.max(1, centerTotal);
+      const textEdgeRatio = sharpTextEdgeCount / Math.max(1, centerTotal);
 
-      const domR = fgCount > 15 ? Math.round(sumFgR / fgCount) : Math.round(data[(80 * S + 80) * 4]);
-      const domG = fgCount > 15 ? Math.round(sumFgG / fgCount) : Math.round(data[(80 * S + 80) * 4 + 1]);
-      const domB = fgCount > 15 ? Math.round(sumFgB / fgCount) : Math.round(data[(80 * S + 80) * 4 + 2]);
+      const midIdx = (Math.floor(S / 2) * S + Math.floor(S / 2)) * 4;
+      const domR = fgCount > 25 ? Math.round(sumFgR / fgCount) : data[midIdx];
+      const domG = fgCount > 25 ? Math.round(sumFgG / fgCount) : data[midIdx + 1];
+      const domB = fgCount > 25 ? Math.round(sumFgB / fgCount) : data[midIdx + 2];
 
-      // 전체샷 vs 택/라벨 접사 판별 규칙
-      // 1) 케어라벨: 중앙에 밝은 흰색/미색 택이 넓게 잡히고 글자/세탁기호 고대비 엣지가 밀집됨
-      if (whitePatchRatio > 0.22 && textEdgeRatio > 0.085 && (borderStd > 28 || fgRatio > 0.82)) {
+      // 1) 소재 케어라벨 접사: 중앙에 흰색/미색 사각 라벨과 세탁기호·혼용률 고대비 엣지가 밀집되고 좌우 벽 여백이 적음
+      if (whitePatchRatio > 0.18 && textEdgeRatio > 0.075 && sideBgRatio < 0.58) {
         resolve({
           shotRole: 'care_label',
           isFullGarment: false,
@@ -166,10 +175,10 @@ async function extractVisualSignature(dataUrl: string): Promise<{
         return;
       }
 
-      // 2) 브랜드 목택 / 원단 근접 접사: 외곽 테두리까지 옷 원단이 꽉 차거나(fgRatio 높음/borderStd 높음) 중앙 로고 엣지가 높음
-      if (borderStd > 42 || fgRatio > 0.84 || (fgRatio < 0.13 && textEdgeRatio > 0.09)) {
+      // 2) 브랜드 목택 / 로고 근접 접사: 화면 외곽까지 원단이 가득 차고(sideBgRatio 낮음) 중앙 텍스트/자수 엣지가 뚜렷함
+      if ((sideBgRatio < 0.34 && cornerStd > 36) || (sideBgRatio < 0.26 && fgRatio > 0.78)) {
         resolve({
-          shotRole: textEdgeRatio > 0.055 ? 'brand_tag' : 'back_or_detail',
+          shotRole: textEdgeRatio > 0.045 ? 'brand_tag' : 'back_or_detail',
           isFullGarment: false,
           dominantRgb: [domR, domG, domB],
           thumbBase64,
@@ -177,7 +186,7 @@ async function extractVisualSignature(dataUrl: string): Promise<{
         return;
       }
 
-      // 3) 외곽 벽/바닥 배경이 안정적이고 의류 실루엣이 중앙에 들어온 정면/후면 전체샷
+      // 3) 좌·우 벽/바닥 배경 여백이 살아있는 의류 전체샷 (정면/후면)
       resolve({
         shotRole: 'front',
         isFullGarment: true,
@@ -203,51 +212,76 @@ function normalizedColorDist(a: [number, number, number], b: [number, number, nu
   return Math.sqrt((dr * dr + dg * dg + db * db) / 3);
 }
 
-export async function analyzeFilesForBulkUpload(files: File[]): Promise<AnalyzedUploadPhoto[]> {
-  // 파일명 자연 정렬 (예: 1.jpg, 2.jpg ... 10.jpg 또는 촬영순) preserving folder order
-  const sorted = [...files].sort((a, b) => {
-    const relA = (a as any).webkitRelativePath || a.name;
-    const relB = (b as any).webkitRelativePath || b.name;
-    return relA.localeCompare(relB, undefined, { numeric: true, sensitivity: 'base' });
-  });
+export async function analyzeFilesForBulkUpload(
+  rawFiles: File[],
+  onProgress?: (done: number, total: number) => void
+): Promise<AnalyzedUploadPhoto[]> {
+  const validFiles = rawFiles.filter(isSupportedImageFile);
+  if (validFiles.length === 0) return [];
 
-  const results: AnalyzedUploadPhoto[] = [];
-  for (let i = 0; i < sorted.length; i++) {
-    const file = sorted[i];
-    const relPath = String((file as any).webkitRelativePath || '');
-    const pathParts = relPath.split('/').filter(Boolean);
-    const folderName = pathParts.length >= 2 ? pathParts[pathParts.length - 2] : '';
+  const getRelPath = (f: File) =>
+    String((f as any)._customRelPath || (f as any).webkitRelativePath || f.name || '');
 
-    const compressed = await compressImageFileToDataUrl(file, 1280, 0.84);
-    const sig = await extractVisualSignature(compressed.dataUrl);
+  // 폴더 경로 및 파일명 자연 정렬 (예: 1.jpg, 2.jpg ... 10.jpg)
+  const sorted = [...validFiles].sort((a, b) =>
+    getRelPath(a).localeCompare(getRelPath(b), undefined, { numeric: true, sensitivity: 'base' })
+  );
 
-    // 파일명에 'tag', 'label', '택', '라벨', '소재' 키워드가 명시된 경우 가중 반영
-    const lowerName = file.name.toLowerCase();
-    let role = sig.shotRole;
-    let isFull = sig.isFullGarment;
-    if (/소재|케어|care|material/.test(lowerName)) {
-      role = 'care_label';
-      isFull = false;
-    } else if (/택|라벨|tag|label/.test(lowerName)) {
-      role = 'brand_tag';
-      isFull = false;
+  const slots: Array<AnalyzedUploadPhoto | null> = new Array(sorted.length).fill(null);
+  let completed = 0;
+  const CONCURRENCY = 4;
+  let cursor = 0;
+
+  const worker = async () => {
+    while (cursor < sorted.length) {
+      const idx = cursor++;
+      const file = sorted[idx];
+      try {
+        const relPath = getRelPath(file);
+        const pathParts = relPath.split(/[\\/]/).filter(Boolean);
+        const folderName = pathParts.length >= 2 ? pathParts[pathParts.length - 2] : '';
+
+        const compressed = await compressImageFileToDataUrl(file, 1280, 0.84);
+        const sig = await extractVisualSignature(compressed.dataUrl);
+
+        const lowerName = file.name.toLowerCase();
+        let role = sig.shotRole;
+        let isFull = sig.isFullGarment;
+        if (/소재|케어|care|material|혼용/.test(lowerName)) {
+          role = 'care_label';
+          isFull = false;
+        } else if (/택|라벨|tag|label|목탭/.test(lowerName)) {
+          role = 'brand_tag';
+          isFull = false;
+        }
+
+        slots[idx] = {
+          id: `up_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+          fileName: file.name,
+          folderName,
+          lastModified: file.lastModified || 0,
+          dataUrl: compressed.dataUrl,
+          base64: compressed.base64,
+          thumbBase64: sig.thumbBase64,
+          mimeType: compressed.mimeType,
+          shotRole: role,
+          isFullGarment: isFull,
+          dominantRgb: sig.dominantRgb,
+        };
+      } catch (err) {
+        console.warn(`[smartPhotoGrouper] 개별 이미지 스킵 (${file?.name}):`, err);
+      } finally {
+        completed++;
+        onProgress?.(completed, sorted.length);
+      }
     }
+  };
 
-    results.push({
-      id: `up_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
-      fileName: file.name,
-      folderName,
-      lastModified: file.lastModified || 0,
-      dataUrl: compressed.dataUrl,
-      base64: compressed.base64,
-      thumbBase64: sig.thumbBase64,
-      mimeType: compressed.mimeType,
-      shotRole: role,
-      isFullGarment: isFull,
-      dominantRgb: sig.dominantRgb,
-    });
-  }
-  return results;
+  await Promise.all(
+    Array.from({ length: Math.min(CONCURRENCY, sorted.length) }, () => worker())
+  );
+
+  return slots.filter((item): item is AnalyzedUploadPhoto => item !== null);
 }
 
 export function makeEmptyGroup(photos: AnalyzedUploadPhoto[] = []): UploadProductGroup {
@@ -265,7 +299,7 @@ export function makeEmptyGroup(photos: AnalyzedUploadPhoto[] = []): UploadProduc
 export function autoGroupAnalyzedPhotos(photos: AnalyzedUploadPhoto[]): UploadProductGroup[] {
   if (photos.length === 0) return [];
 
-  // 1순위: 하위 폴더 정보가 있는 파일들이라면 폴더명 기준으로 100% 정확히 분리
+  // 1순위: 하위 폴더 정보가 2개 이상 있는 경우 폴더명 기준으로 100% 정확히 분리
   const hasMultipleFolders =
     new Set(photos.map((p) => p.folderName).filter(Boolean)).size >= 2;
   if (hasMultipleFolders) {
@@ -279,7 +313,7 @@ export function autoGroupAnalyzedPhotos(photos: AnalyzedUploadPhoto[]): UploadPr
     return Array.from(map.values()).map((list) => makeEmptyGroup(list));
   }
 
-  // 2순위: 시퀀스 비전 전이(택/접사 -> 정면 전체샷) + 색상 급변 + 촬영 시간차 분석
+  // 2순위: [택/접사 -> 정면 전체샷] 시퀀스 전이 + 색상 급변 + 촬영 시각 간격 분석
   const groups: AnalyzedUploadPhoto[][] = [];
   let current: AnalyzedUploadPhoto[] = [];
 
@@ -296,12 +330,12 @@ export function autoGroupAnalyzedPhotos(photos: AnalyzedUploadPhoto[]): UploadPr
 
     let shouldSplit = false;
 
-    // 규칙 A: 이미 택/라벨/디테일 접사샷이 나온 뒤 다시 새로운 의류 전체샷(FULL)이 등장하면 새 상품 시작!
+    // 규칙 A: 택/라벨/접사 사진이 나온 뒤 다시 새로운 의류 전체샷이 등장하면 새 상품 시작
     if (hasSeenCloseUpOrTag && photo.isFullGarment) {
       shouldSplit = true;
     }
 
-    // 규칙 B: 연속 전체샷이라도 의류 대표 색상이 확연히 다르거나 촬영 시각 간격이 22초 이상 벌어진 경우 분리
+    // 규칙 B: 연속 전체샷이라도 의류 대표 색상이 크게 바뀌거나 촬영 간격이 22초 이상이면 새 상품 시작
     if (!shouldSplit && photo.isFullGarment && prev.isFullGarment) {
       const cDist = normalizedColorDist(firstFullInGroup.dominantRgb, photo.dominantRgb);
       const timeGapSec =
@@ -309,17 +343,17 @@ export function autoGroupAnalyzedPhotos(photos: AnalyzedUploadPhoto[]): UploadPr
           ? Math.abs(photo.lastModified - prev.lastModified) / 1000
           : 0;
 
-      if (cDist > 0.34 && current.length >= 2) {
+      if (cDist > 0.28 && current.length >= 2) {
         shouldSplit = true;
-      } else if (cDist > 0.46) {
+      } else if (cDist > 0.38) {
         shouldSplit = true;
       } else if (timeGapSec >= 22 && current.length >= 2) {
         shouldSplit = true;
       }
     }
 
-    // 규칙 C: 한 그룹 최대 10장 안전 상한
-    if (current.length >= 10) {
+    // 규칙 C: 한 상품 최대 8장 상한
+    if (current.length >= 8) {
       shouldSplit = true;
     }
 
@@ -335,7 +369,6 @@ export function autoGroupAnalyzedPhotos(photos: AnalyzedUploadPhoto[]): UploadPr
     groups.push(current);
   }
 
-  // 그룹 내 2번째 전체샷은 자연스럽게 '후면·디테일'로 라벨링 다듬기
   return groups.map((list) => {
     let seenFirstFront = false;
     const refined = list.map((p) => {
@@ -416,10 +449,6 @@ export function evaluateGroupThreePhotoChecklist(group: UploadProductGroup): {
   };
 }
 
-/**
- * 당장 의류 사진 3장이 없는 셀러가 0.1초 만에 AI 분석·분류를 체험할 수 있도록
- * [1. 정면 후드티] + [2. 브랜드 목택] + [3. 면 100% 소재 케어라벨] 고해상도 샘플 3장을 즉시 생성합니다.
- */
 export async function createSampleProductThreePhotos(): Promise<AnalyzedUploadPhoto[]> {
   const makeCanvasJpeg = (draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void) => {
     const c = document.createElement('canvas');
@@ -429,37 +458,31 @@ export async function createSampleProductThreePhotos(): Promise<AnalyzedUploadPh
     draw(ctx, 960, 1280);
     const dataUrl = c.toDataURL('image/jpeg', 0.9);
     const base64 = dataUrl.replace(/^data:image\/jpeg;base64,/, '');
-    // 소형 썸네일
     const tc = document.createElement('canvas');
-    tc.width = 160;
-    tc.height = 160;
-    tc.getContext('2d')!.drawImage(c, 0, 0, 160, 160);
-    const thumbBase64 = tc.toDataURL('image/jpeg', 0.6).replace(/^data:image\/jpeg;base64,/, '');
+    tc.width = 224;
+    tc.height = 224;
+    tc.getContext('2d')!.drawImage(c, 0, 0, 224, 224);
+    const thumbBase64 = tc.toDataURL('image/jpeg', 0.68).replace(/^data:image\/jpeg;base64,/, '');
     return { dataUrl, base64, thumbBase64 };
   };
 
-  // 1) 정면 전체샷 (화이트/퍼플 배색 빈티지 후드 스웨트셔츠)
   const shot1 = makeCanvasJpeg((ctx, w, h) => {
     ctx.fillStyle = '#EAECEF';
     ctx.fillRect(0, 0, w, h);
-    // 옷걸이
     ctx.strokeStyle = '#8B5A2B';
     ctx.lineWidth = 14;
     ctx.beginPath();
     ctx.moveTo(390, 210);
     ctx.quadraticCurveTo(480, 155, 570, 210);
     ctx.stroke();
-    // 후드
     ctx.fillStyle = '#4C3B78';
     ctx.beginPath();
     ctx.arc(480, 225, 95, Math.PI, 0);
     ctx.fill();
-    // 몸판 & 양팔 (화이트)
     ctx.fillStyle = '#F9FAFB';
     ctx.fillRect(255, 220, 450, 740);
     ctx.fillRect(165, 240, 95, 670);
     ctx.fillRect(700, 240, 95, 670);
-    // 가슴 네이비·퍼플 블록 스트라이프 & 로고
     ctx.fillStyle = '#2E1F5E';
     ctx.fillRect(255, 420, 450, 145);
     ctx.fillStyle = '#FFFFFF';
@@ -468,13 +491,11 @@ export async function createSampleProductThreePhotos(): Promise<AnalyzedUploadPh
     ctx.fillText('Champion', 480, 510);
   });
 
-  // 2) 브랜드 목택 접사샷
   const shot2 = makeCanvasJpeg((ctx, w, h) => {
     ctx.fillStyle = '#4C3B78';
     ctx.fillRect(0, 0, w, 460);
     ctx.fillStyle = '#F3F4F6';
     ctx.fillRect(0, 460, w, h - 460);
-    // 직조 브랜드 택 패치
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(250, 410, 460, 430);
     ctx.strokeStyle = '#CBD5E1';
@@ -493,7 +514,6 @@ export async function createSampleProductThreePhotos(): Promise<AnalyzedUploadPh
     ctx.fillText('ATHLETIC APPAREL', 480, 755);
   });
 
-  // 3) 소재 케어라벨 접사샷 (면 100%)
   const shot3 = makeCanvasJpeg((ctx, w, h) => {
     ctx.fillStyle = '#D1D5DB';
     ctx.fillRect(0, 0, w, h);

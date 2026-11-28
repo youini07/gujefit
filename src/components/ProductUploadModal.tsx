@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Upload,
   Sparkles,
@@ -13,9 +13,14 @@ import {
   HelpCircle,
   Bot,
   RefreshCw,
+  Rocket,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { removeBackgroundInBrowser } from '../lib/imageTools';
+import {
+  extractFilesFromDataTransfer,
+  isSupportedImageFile,
+  removeBackgroundInBrowser,
+} from '../lib/imageTools';
 import {
   analyzeFilesForBulkUpload,
   autoGroupAnalyzedPhotos,
@@ -33,7 +38,7 @@ import { useToast } from './ToastContext';
 interface ProductUploadModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onUploaded: () => void;
+  onUploaded: (createdCount?: number) => void;
   initialMode?: 'checklist' | 'sample';
 }
 
@@ -46,54 +51,174 @@ export function ProductUploadModal({
   const toast = useToast();
   const multiFileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
+  const moreProductsInputRef = useRef<HTMLInputElement>(null);
   const groupAppendInputRef = useRef<HTMLInputElement>(null);
+
+  // 사용자가 수동으로 분리/병합을 시작한 경우 진행 중이던 백그라운드 AI 그룹핑이 덮어쓰지 않도록 보호
+  const userTouchedGroupsRef = useRef(false);
 
   const [step, setStep] = useState<'checklist' | 'grouping'>('checklist');
   const [groups, setGroups] = useState<UploadProductGroup[]>([]);
   const [appendTargetGroupId, setAppendTargetGroupId] = useState<string>('');
   const [isAnalyzingLocal, setIsAnalyzingLocal] = useState(false);
+  const [decodeProgress, setDecodeProgress] = useState({ done: 0, total: 0 });
   const [isAiRegrouping, setIsAiRegrouping] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
   const [showTipBox, setShowTipBox] = useState(false);
   const [autoDetailCuts, setAutoDetailCuts] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [submitProgress, setSubmitProgress] = useState({ current: 0, total: 0 });
 
-  // 드래그 앤 드롭 상태 (그룹 간 이미지 이동 및 순서 조정용)
   const [draggedSource, setDraggedSource] = useState<{
     fromGroupId: string;
     photoIdx: number;
   } | null>(null);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    if (initialMode === 'sample' && step === 'checklist' && groups.length === 0) {
+      void handleLoadSampleThreePhotos();
+    }
+  }, [isOpen, initialMode]);
+
   if (!isOpen) return null;
 
   const resetAndClose = () => {
-    if (submitting) return;
+    if (submitting || isAnalyzingLocal) return;
+    userTouchedGroupsRef.current = false;
     setStep('checklist');
     setGroups([]);
     setShowTipBox(false);
     onClose();
   };
 
-  const handleLoadFilesIntoGrouping = async (fileList: FileList | null) => {
-    if (!fileList || fileList.length === 0) return;
-    const imageFiles = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+  // 서버 Gemini Vision 정밀 자동 그룹 분류 실행 (사진 업로드 시 자동 실행 + 수동 재실행 겸용)
+  const runServerAiRegroupOnPhotos = async (
+    targetPhotos: AnalyzedUploadPhoto[],
+    options: { silentFallback?: boolean; respectUserEdits?: boolean } = {}
+  ) => {
+    if (targetPhotos.length <= 1) return;
+    setIsAiRegrouping(true);
+    try {
+      const res = await apiFetch<{
+        groups: number[][];
+        roles: Record<string, string>;
+      }>('/api/products/ai-group-photos', {
+        method: 'POST',
+        body: JSON.stringify({
+          thumbnails: targetPhotos.map((p, idx) => ({
+            index: idx,
+            base64: p.thumbBase64 || p.base64,
+            mimeType: 'image/jpeg',
+          })),
+        }),
+      });
+
+      if (options.respectUserEdits && userTouchedGroupsRef.current) {
+        return;
+      }
+
+      const used = new Set<number>();
+      const rebuilt: UploadProductGroup[] = [];
+      for (const idxs of res.groups || []) {
+        const chunk: AnalyzedUploadPhoto[] = [];
+        for (const idx of idxs) {
+          if (targetPhotos[idx] && !used.has(idx)) {
+            used.add(idx);
+            const aiRole = res.roles?.[String(idx)];
+            const mappedRole: DetectedShotRole =
+              aiRole === 'care_label'
+                ? 'care_label'
+                : aiRole === 'brand_tag'
+                ? 'brand_tag'
+                : aiRole === 'front'
+                ? 'front'
+                : 'back_or_detail';
+            chunk.push({
+              ...targetPhotos[idx],
+              shotRole: mappedRole,
+              isFullGarment: mappedRole === 'front' || mappedRole === 'back_or_detail',
+            });
+          }
+        }
+        if (chunk.length > 0) rebuilt.push(makeEmptyGroup(chunk));
+      }
+      const leftovers = targetPhotos.filter((_, idx) => !used.has(idx));
+      if (leftovers.length > 0) rebuilt.push(makeEmptyGroup(leftovers));
+
+      if (rebuilt.length > 0) {
+        setGroups(rebuilt);
+        toast.success(
+          `🤖 AI가 사진 ${targetPhotos.length}장을 ${rebuilt.length}개 상품으로 정밀 분류했습니다!`,
+          '확인 후 하단 [업로드 및 AI 데이터 생성 시작] 버튼을 눌러주세요.'
+        );
+      }
+    } catch (err: any) {
+      if (!options.silentFallback) {
+        toast.info('안내', err?.message || '현재 자동 분류 결과를 유지합니다.');
+      }
+    } finally {
+      setIsAiRegrouping(false);
+    }
+  };
+
+  /**
+   * 중요: 반드시 <input onChange>에서 `Array.from(e.target.files)`로 먼저 배열 복사본을 뜬 뒤 넘겨받습니다.
+   */
+  const handleLoadFilesIntoGrouping = async (
+    pickedFiles: File[],
+    mode: 'replace' | 'append_groups' = 'replace'
+  ) => {
+    if (!pickedFiles || pickedFiles.length === 0) return;
+
+    const imageFiles = pickedFiles.filter(isSupportedImageFile);
     if (imageFiles.length === 0) {
-      toast.info('이미지 파일(JPG, PNG, WEBP)을 선택해 주세요.');
+      toast.error(
+        '지원되는 이미지 파일을 찾지 못했습니다.',
+        'JPG, PNG, WEBP, HEIC(아이폰) 등의 사진 파일을 선택해 주세요.'
+      );
       return;
     }
 
     setIsAnalyzingLocal(true);
+    setDecodeProgress({ done: 0, total: imageFiles.length });
+    if (mode === 'replace') {
+      userTouchedGroupsRef.current = false;
+    }
+
     try {
-      const analyzed = await analyzeFilesForBulkUpload(imageFiles);
-      const autoGrouped = autoGroupAnalyzedPhotos(analyzed);
-      setGroups(autoGrouped);
+      const analyzed = await analyzeFilesForBulkUpload(imageFiles, (done, total) => {
+        setDecodeProgress({ done, total });
+      });
+
+      if (analyzed.length === 0) {
+        toast.error('이미지를 읽지 못했습니다.', '파일이 손상되었거나 지원하지 않는 형식입니다.');
+        return;
+      }
+
+      const fastGrouped = autoGroupAnalyzedPhotos(analyzed);
+      const nextGroups =
+        mode === 'append_groups' ? [...groups, ...fastGrouped] : fastGrouped;
+
+      setGroups(nextGroups);
       setStep('grouping');
-      toast.success(
-        `사진 ${analyzed.length}장이 ${autoGrouped.length}개 상품으로 자동 분류되었습니다!`,
-        '잘못 묶인 사진이 있다면 드래그하거나 ✂️ 버튼으로 쉽게 나눌 수 있습니다.'
-      );
+
+      // 하위 폴더가 이미 명확히 나뉜 경우(2폴더 이상)는 폴더 경계를 그대로 신뢰하고,
+      // 낱장 다중 업로드(2장 이상)인 경우 즉시 서버 Gemini AI 그룹 분류를 자동 가동!
+      const folderCount = new Set(analyzed.map((p) => p.folderName).filter(Boolean)).size;
+      if (mode === 'replace' && analyzed.length >= 2 && folderCount < 2) {
+        void runServerAiRegroupOnPhotos(analyzed, {
+          silentFallback: true,
+          respectUserEdits: true,
+        });
+      } else {
+        toast.success(
+          `사진 ${analyzed.length}장이 ${fastGrouped.length}개 상품으로 분류되었습니다!`,
+          '하단 [업로드 및 AI 데이터 생성 시작]을 누르면 상품명·브랜드·소재·디테일컷이 생성됩니다.'
+        );
+      }
     } catch (err: any) {
-      toast.error('사진 불러오기 오류', err?.message);
+      toast.error('사진 불러오기 오류', err?.message || '이미지 처리 중 오류가 발생했습니다.');
     } finally {
       setIsAnalyzingLocal(false);
     }
@@ -101,23 +226,25 @@ export function ProductUploadModal({
 
   const handleLoadSampleThreePhotos = async () => {
     setIsAnalyzingLocal(true);
+    userTouchedGroupsRef.current = false;
     try {
       const samplePhotos = await createSampleProductThreePhotos();
       setGroups([makeEmptyGroup(samplePhotos)]);
       setStep('grouping');
       toast.info(
-        '샘플 상품 3종(정면 · 브랜드택 · 소재라벨)이 준비되었습니다!',
-        '우측 상단 [업로드 및 AI 분석 시작]을 눌러 전체 과정을 체험해 보세요.'
+        '샘플 상품 3종(정면 · 브랜드택 · 소재라벨)이 로드되었습니다!',
+        '하단 초록색 [업로드 및 AI 데이터 생성 시작] 버튼을 눌러보세요.'
       );
     } finally {
       setIsAnalyzingLocal(false);
     }
   };
 
-  const handleAppendPhotosToGroup = async (fileList: FileList | null) => {
-    if (!fileList || fileList.length === 0 || !appendTargetGroupId) return;
-    const imageFiles = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+  const handleAppendPhotosToGroup = async (pickedFiles: File[]) => {
+    if (!pickedFiles.length || !appendTargetGroupId) return;
+    const imageFiles = pickedFiles.filter(isSupportedImageFile);
     if (imageFiles.length === 0) return;
+    userTouchedGroupsRef.current = true;
     const analyzed = await analyzeFilesForBulkUpload(imageFiles);
     setGroups((prev) =>
       prev.map((g) =>
@@ -129,64 +256,8 @@ export function ProductUploadModal({
     setAppendTargetGroupId('');
   };
 
-  // 서버 Gemini Vision 정밀 자동 재분류 호출 (크레딧 차감 0회)
-  const handleRunServerAiRegroup = async () => {
-    const flatPhotos = groups.flatMap((g) => g.photos);
-    if (flatPhotos.length <= 1 || isAiRegrouping) return;
-    setIsAiRegrouping(true);
-    try {
-      const res = await apiFetch<{
-        groups: number[][];
-        roles: Record<string, string>;
-      }>('/api/products/ai-group-photos', {
-        method: 'POST',
-        body: JSON.stringify({
-          thumbnails: flatPhotos.map((p, idx) => ({
-            index: idx,
-            base64: p.thumbBase64 || p.base64,
-            mimeType: 'image/jpeg',
-          })),
-        }),
-      });
-
-      const used = new Set<number>();
-      const rebuilt: UploadProductGroup[] = [];
-      for (const idxs of res.groups || []) {
-        const chunk: AnalyzedUploadPhoto[] = [];
-        for (const idx of idxs) {
-          if (flatPhotos[idx] && !used.has(idx)) {
-            used.add(idx);
-            const aiRole = res.roles?.[String(idx)];
-            const mappedRole: DetectedShotRole =
-              aiRole === 'care_label'
-                ? 'care_label'
-                : aiRole === 'brand_tag'
-                ? 'brand_tag'
-                : aiRole === 'front'
-                ? 'front'
-                : 'back_or_detail';
-            chunk.push({ ...flatPhotos[idx], shotRole: mappedRole });
-          }
-        }
-        if (chunk.length > 0) rebuilt.push(makeEmptyGroup(chunk));
-      }
-      // 혹시 누락된 잔여 이미지가 있으면 마지막에 보존
-      const leftovers = flatPhotos.filter((_, idx) => !used.has(idx));
-      if (leftovers.length > 0) rebuilt.push(makeEmptyGroup(leftovers));
-
-      if (rebuilt.length > 0) {
-        setGroups(rebuilt);
-        toast.success(`🤖 AI 정밀 재분류 완료! 총 ${rebuilt.length}개 상품으로 정리되었습니다.`);
-      }
-    } catch (err: any) {
-      toast.info('안내', err?.message || '현재 브라우저 비전 자동 분류 결과를 유지합니다.');
-    } finally {
-      setIsAiRegrouping(false);
-    }
-  };
-
-  // 사진 사이 [✂️ 여기서 다음 상품으로 분리]
   const handleSplitGroupAt = (groupIdx: number, splitPhotoIdx: number) => {
+    userTouchedGroupsRef.current = true;
     setGroups((prev) => {
       const target = prev[groupIdx];
       if (!target || splitPhotoIdx <= 0 || splitPhotoIdx >= target.photos.length) return prev;
@@ -198,9 +269,9 @@ export function ProductUploadModal({
     });
   };
 
-  // [⬆️ 위 상품과 합치기]
   const handleMergeWithUpperGroup = (groupIdx: number) => {
     if (groupIdx <= 0) return;
+    userTouchedGroupsRef.current = true;
     setGroups((prev) => {
       const upper = prev[groupIdx - 1];
       const current = prev[groupIdx];
@@ -214,9 +285,9 @@ export function ProductUploadModal({
     });
   };
 
-  // 드래그 앤 드롭 이동 핸들러
   const handleDropPhoto = (toGroupId: string, toPhotoIdx?: number) => {
     if (!draggedSource) return;
+    userTouchedGroupsRef.current = true;
     const { fromGroupId, photoIdx: fromIdx } = draggedSource;
     setDraggedSource(null);
 
@@ -236,7 +307,7 @@ export function ProductUploadModal({
     });
   };
 
-  // 전체 그룹 일괄 업로드 및 AI 분석 큐 등록
+  // 전체 그룹 일괄 업로드 및 서버 AI 분석 큐 가동
   const handleUploadAllGroups = async () => {
     const validGroups = groups.filter((g) => g.photos.length > 0);
     if (validGroups.length === 0 || submitting) return;
@@ -255,7 +326,7 @@ export function ProductUploadModal({
           try {
             nukkiDataUrl = await removeBackgroundInBrowser(g.photos[0].dataUrl, '#FFFFFF');
           } catch {
-            // 배경제거 실패 시에도 원본 업로드 중단 없이 계속 진행
+            // 배경제거 실패 시 원본 그대로 계속 진행
           }
         }
 
@@ -282,28 +353,24 @@ export function ProductUploadModal({
       }
 
       toast.success(
-        `총 ${successCount}개 상품이 클라우드에 등록되었습니다!`,
-        'AI 분석과 8부위 디테일컷 생성이 실시간으로 반영됩니다.'
+        `🚀 총 ${successCount}개 상품 등록 완료! AI 상품 데이터 생성이 시작되었습니다.`,
+        '약 5~15초 내 브랜드·소재·상품명·8부위 디테일컷이 스튜디오 카드에 실시간 채워집니다.'
       );
+      userTouchedGroupsRef.current = false;
       setStep('checklist');
       setGroups([]);
-      onUploaded();
+      onUploaded(successCount);
       onClose();
     } catch (err: any) {
       toast.error(
-        `일괄 업로드 중 오류 (${successCount}/${validGroups.length}건 완료)`,
+        `업로드 중 오류 (${successCount}/${validGroups.length}건 완료)`,
         err?.message
       );
-      if (successCount > 0) onUploaded();
+      if (successCount > 0) onUploaded(successCount);
     } finally {
       setSubmitting(false);
     }
   };
-
-  // initialMode === 'sample' 진입 시 즉시 샘플 로드 유도 가능
-  if (initialMode === 'sample' && step === 'checklist' && groups.length === 0 && !isAnalyzingLocal) {
-    void handleLoadSampleThreePhotos();
-  }
 
   const totalPhotosCount = groups.reduce((acc, g) => acc + g.photos.length, 0);
   const validGroupCount = groups.filter((g) => g.photos.length > 0).length;
@@ -312,47 +379,76 @@ export function ProductUploadModal({
     <div
       className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
       onClick={resetAndClose}
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!draggedSource) setIsDragOver(true);
+      }}
+      onDragLeave={() => setIsDragOver(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDragOver(false);
+        if (draggedSource) return;
+        void extractFilesFromDataTransfer(e.dataTransfer).then((files) =>
+          handleLoadFilesIntoGrouping(files, step === 'grouping' ? 'append_groups' : 'replace')
+        );
+      }}
     >
-      {/* 숨겨진 파일 인풋들 */}
+      {/* 숨겨진 파일 인풋들 (반드시 Array.from 스냅샷을 먼저 확보한 뒤 e.target.value 초기화!) */}
       <input
         ref={multiFileInputRef}
         type="file"
-        accept="image/*"
+        accept="image/*,.heic,.heif,.jfif,.webp,.avif"
         multiple
         className="hidden"
         onChange={(e) => {
-          void handleLoadFilesIntoGrouping(e.target.files);
+          const picked = Array.from(e.target.files || []);
           e.target.value = '';
+          void handleLoadFilesIntoGrouping(picked, 'replace');
         }}
       />
       <input
         ref={folderInputRef}
         type="file"
-        accept="image/*"
         multiple
         {...({ webkitdirectory: '', directory: '' } as any)}
         className="hidden"
         onChange={(e) => {
-          void handleLoadFilesIntoGrouping(e.target.files);
+          const picked = Array.from(e.target.files || []);
           e.target.value = '';
+          void handleLoadFilesIntoGrouping(picked, 'replace');
+        }}
+      />
+      <input
+        ref={moreProductsInputRef}
+        type="file"
+        accept="image/*,.heic,.heif,.jfif,.webp,.avif"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          const picked = Array.from(e.target.files || []);
+          e.target.value = '';
+          void handleLoadFilesIntoGrouping(picked, 'append_groups');
         }}
       />
       <input
         ref={groupAppendInputRef}
         type="file"
-        accept="image/*"
+        accept="image/*,.heic,.heif,.jfif,.webp,.avif"
         multiple
         className="hidden"
         onChange={(e) => {
-          void handleAppendPhotosToGroup(e.target.files);
+          const picked = Array.from(e.target.files || []);
           e.target.value = '';
+          void handleAppendPhotosToGroup(picked);
         }}
       />
 
       {/* ==================== STEP 1: 필수 3종 사진 체크 가이드 모달 ==================== */}
       {step === 'checklist' ? (
         <div
-          className="bg-white rounded-3xl max-w-xl w-full p-7 sm:p-9 shadow-2xl border border-slate-200 relative text-center"
+          className={`bg-white rounded-3xl max-w-xl w-full p-7 sm:p-9 shadow-2xl border-2 relative text-center transition ${
+            isDragOver ? 'border-emerald-500 ring-4 ring-emerald-500/20' : 'border-slate-200'
+          }`}
           onClick={(e) => e.stopPropagation()}
         >
           <button
@@ -372,9 +468,9 @@ export function ProductUploadModal({
             상품당 3가지 사진을 준비하셨나요?
           </h3>
           <p className="text-xs sm:text-sm text-slate-500 mt-2 leading-relaxed">
-            AI가 브랜드·소재를 정확히 판독하고, <strong>수십 장의 사진을 상품별로 자동 분류</strong>하기 위해
+            수십 장을 한꺼번에 올려도 AI가 <strong>[정면 → 브랜드 택 → 소재 라벨]</strong> 흐름과 옷 디자인을 분석해
             <br />
-            상품마다 <strong>[정면 → 브랜드 택 → 소재 라벨]</strong> 순서로 촬영해 주시면 가장 정확합니다.
+            <strong>자동으로 상품별 그룹을 나누고 데이터를 생성</strong>합니다.
           </p>
 
           {/* 3종 필수 사진 시각 카드 */}
@@ -420,30 +516,25 @@ export function ProductUploadModal({
             </div>
           </div>
 
-          {/* 업로드 진입 버튼 영역 (드래그 앤 드롭 겸용) */}
-          <div
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              e.preventDefault();
-              void handleLoadFilesIntoGrouping(e.dataTransfer.files);
-            }}
-            className="space-y-2.5"
-          >
+          {/* 업로드 진입 버튼 영역 */}
+          <div className="space-y-2.5">
             <button
               type="button"
               disabled={isAnalyzingLocal}
               onClick={() => multiFileInputRef.current?.click()}
-              className="w-full py-3.5 px-5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-extrabold text-sm sm:text-base shadow-lg shadow-emerald-600/20 flex items-center justify-center gap-2 transition cursor-pointer"
+              className="w-full py-3.5 px-5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-70 text-white font-extrabold text-sm sm:text-base shadow-lg shadow-emerald-600/20 flex items-center justify-center gap-2 transition cursor-pointer"
             >
               {isAnalyzingLocal ? (
                 <>
                   <RefreshCw className="w-5 h-5 animate-spin" />
-                  <span>사진 분석 및 상품별 자동 묶음 중...</span>
+                  <span>
+                    사진 읽고 자동 분류 중 ({decodeProgress.done}/{decodeProgress.total}장)...
+                  </span>
                 </>
               ) : (
                 <>
                   <Upload className="w-5 h-5" />
-                  <span>네, 추가할게요 — 사진 대량 선택 (또는 드래그)</span>
+                  <span>네, 추가했어요 — 사진 대량 선택 (또는 여기에 드래그)</span>
                 </>
               )}
             </button>
@@ -479,16 +570,47 @@ export function ProductUploadModal({
       ) : (
         /* ==================== STEP 2: 대량 이미지 상품별 분류 & 수동 보정 보드 ==================== */
         <div
-          className="bg-slate-50 rounded-3xl max-w-6xl w-full h-[90vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden"
+          className="bg-slate-50 rounded-3xl max-w-6xl w-full h-[90vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden relative"
           onClick={(e) => e.stopPropagation()}
         >
+          {/* 업로드 전송 진행 시 명확한 전면 오버레이 */}
+          {submitting && (
+            <div className="absolute inset-0 z-30 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-6">
+              <div className="bg-white rounded-3xl p-7 max-w-md w-full text-center shadow-2xl space-y-3">
+                <RefreshCw className="w-9 h-9 text-emerald-600 animate-spin mx-auto" />
+                <div className="text-lg font-extrabold text-slate-900">
+                  클라우드 업로드 및 AI 분석 시작 중 ({submitProgress.current}/{submitProgress.total}번째 상품)
+                </div>
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  사진을 Cloudflare R2에 안전하게 저장하고 서버 AI 분석 대기열에 등록하고 있습니다. 잠시만 기다려 주세요!
+                </p>
+                <div className="w-full h-2.5 rounded-full bg-slate-100 overflow-hidden">
+                  <div
+                    className="h-full bg-emerald-600 transition-all duration-300"
+                    style={{
+                      width: `${Math.round(
+                        (submitProgress.current / Math.max(1, submitProgress.total)) * 100
+                      )}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* 상단 고정 헤더 바 */}
           <div className="bg-white border-b border-slate-200 px-5 sm:px-7 py-4 flex flex-wrap items-center justify-between gap-3 shrink-0">
-            <div className="flex items-center gap-3">
-              <h3 className="text-lg font-extrabold text-slate-900">상품 분류 보드</h3>
+            <div className="flex items-center gap-3 flex-wrap">
+              <h3 className="text-lg font-extrabold text-slate-900">상품 분류 확인</h3>
               <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 text-xs font-extrabold">
                 총 {totalPhotosCount}장 → {validGroupCount}개 상품
               </span>
+              {isAiRegrouping && (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900 text-emerald-300 text-xs font-extrabold animate-pulse">
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  🤖 AI가 같은 옷끼리 자동 그룹 분류 중...
+                </span>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -504,11 +626,14 @@ export function ProductUploadModal({
               <button
                 type="button"
                 disabled={isAiRegrouping || totalPhotosCount <= 1}
-                onClick={() => void handleRunServerAiRegroup()}
+                onClick={() => {
+                  userTouchedGroupsRef.current = false;
+                  void runServerAiRegroupOnPhotos(groups.flatMap((g) => g.photos));
+                }}
                 className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
               >
                 <Bot className="w-3.5 h-3.5 text-emerald-400" />
-                <span>{isAiRegrouping ? 'AI 재분류 중...' : 'AI 정밀 자동묶음'}</span>
+                <span>{isAiRegrouping ? 'AI 분류 중...' : 'AI 정밀 다시묶기'}</span>
               </button>
 
               <div className="hidden sm:flex items-center rounded-xl border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-bold">
@@ -516,7 +641,10 @@ export function ProductUploadModal({
                   <button
                     key={n}
                     type="button"
-                    onClick={() => setGroups((prev) => regroupByFixedChunkSize(prev, n))}
+                    onClick={() => {
+                      userTouchedGroupsRef.current = true;
+                      setGroups((prev) => regroupByFixedChunkSize(prev, n));
+                    }}
                     className="px-2 py-1 rounded-lg hover:bg-white text-slate-600 hover:text-slate-900 cursor-pointer"
                   >
                     {n}장씩
@@ -527,10 +655,10 @@ export function ProductUploadModal({
               <button
                 type="button"
                 disabled={submitting}
-                onClick={() => setStep('checklist')}
+                onClick={resetAndClose}
                 className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
               >
-                이전
+                취소
               </button>
               <button
                 type="button"
@@ -538,9 +666,7 @@ export function ProductUploadModal({
                 onClick={() => void handleUploadAllGroups()}
                 className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs sm:text-sm font-extrabold shadow-md shadow-emerald-600/20 cursor-pointer"
               >
-                {submitting
-                  ? `업로드 중 (${submitProgress.current}/${submitProgress.total})...`
-                  : `업로드 및 AI 분석 시작 (${validGroupCount}건)`}
+                업로드 ({validGroupCount}건)
               </button>
             </div>
           </div>
@@ -549,7 +675,7 @@ export function ProductUploadModal({
           <div className="px-5 sm:px-7 pt-4 space-y-2.5 shrink-0">
             <div className="px-4 py-3 rounded-2xl bg-emerald-50/90 border border-emerald-200 text-xs text-emerald-950 flex flex-wrap items-center justify-between gap-2">
               <span>
-                ⓘ 이미지를 같은 상품별로 분류해 주세요. 사진을 <strong>마우스로 드래그</strong>해 다른 번호로 옮기거나, 사진 사이의 <strong>✂️ 가위 버튼</strong>을 누르면 즉시 다음 상품으로 나뉩니다.
+                ⓘ 같은 상품끼리 잘 묶였는지 확인 후 맨 아래 <strong>[업로드 및 AI 상품 데이터 생성 시작]</strong>을 눌러주세요! (잘못 묶였다면 사진을 <strong>드래그</strong>하거나 <strong>✂️ 가위 버튼</strong>으로 나눌 수 있습니다.)
               </span>
               <label className="inline-flex items-center gap-1.5 font-bold text-emerald-900 cursor-pointer">
                 <input
@@ -593,12 +719,10 @@ export function ProductUploadModal({
                   className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-2xs hover:border-emerald-300 transition"
                 >
                   <div className="flex items-start gap-4">
-                    {/* 좌측 상품 순번 */}
                     <div className="w-8 pt-1 text-sm font-black text-slate-800 shrink-0 text-center">
                       {gIdx + 1}
                     </div>
 
-                    {/* 중앙 이미지 스트립 & 필수 3종 상태 */}
                     <div className="flex-1 min-w-0 space-y-3">
                       <div className="flex flex-wrap items-center gap-2">
                         <span
@@ -679,7 +803,8 @@ export function ProductUploadModal({
                               </span>
                               <button
                                 type="button"
-                                onClick={() =>
+                                onClick={() => {
+                                  userTouchedGroupsRef.current = true;
                                   setGroups((prev) =>
                                     prev
                                       .map((it, idx) =>
@@ -691,8 +816,8 @@ export function ProductUploadModal({
                                           : it
                                       )
                                       .filter((it) => it.photos.length > 0)
-                                  )
-                                }
+                                  );
+                                }}
                                 className="absolute top-1 right-1 p-1 rounded-md bg-black/65 text-white opacity-0 group-hover:opacity-100 transition cursor-pointer"
                                 title="이 사진 제외"
                               >
@@ -764,9 +889,10 @@ export function ProductUploadModal({
                     <div className="flex flex-col items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        onClick={() =>
-                          setGroups((prev) => prev.filter((_, idx) => idx !== gIdx))
-                        }
+                        onClick={() => {
+                          userTouchedGroupsRef.current = true;
+                          setGroups((prev) => prev.filter((_, idx) => idx !== gIdx));
+                        }}
                         title="이 상품 그룹 삭제"
                         className="p-2 rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition cursor-pointer"
                       >
@@ -801,17 +927,41 @@ export function ProductUploadModal({
               );
             })}
 
-            {/* 하단 새 상품 추가 버튼 */}
+            {/* 하단 추가 사진 불러오기 */}
             <div className="flex justify-center pt-2 pb-4">
               <button
                 type="button"
-                onClick={() => multiFileInputRef.current?.click()}
+                disabled={isAnalyzingLocal}
+                onClick={() => moreProductsInputRef.current?.click()}
                 className="px-4 py-2.5 rounded-xl border border-dashed border-slate-300 bg-white hover:border-emerald-500 text-xs font-bold text-slate-600 flex items-center gap-1.5 cursor-pointer"
               >
                 <Plus className="w-4 h-4 text-emerald-600" />
-                <span>다른 상품 사진 더 불러오기</span>
+                <span>다른 상품 사진 추가로 더 불러오기</span>
               </button>
             </div>
+          </div>
+
+          {/* 하단 고정 메인 실행 바 (직관적인 원클릭 생성 시작 버튼) */}
+          <div className="bg-white border-t border-slate-200 px-5 sm:px-7 py-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 shrink-0">
+            <div className="text-xs text-slate-600">
+              <strong className="text-slate-900">
+                준비 완료: 총 {validGroupCount}개 상품 ({totalPhotosCount}장)
+              </strong>{' '}
+              · 버튼 클릭 시 클라우드 저장과 함께 AI 상품명·브랜드·소재·디테일컷 생성이 시작됩니다.
+            </div>
+            <button
+              type="button"
+              disabled={submitting || validGroupCount === 0}
+              onClick={() => void handleUploadAllGroups()}
+              className="px-7 py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-sm sm:text-base font-extrabold shadow-lg shadow-emerald-600/25 flex items-center justify-center gap-2 transition cursor-pointer"
+            >
+              <Rocket className="w-4 h-4" />
+              <span>
+                {submitting
+                  ? `업로드 진행 중 (${submitProgress.current}/${submitProgress.total})...`
+                  : `${validGroupCount}개 상품 업로드 및 AI 데이터 생성 시작`}
+              </span>
+            </button>
           </div>
         </div>
       )}

@@ -26,6 +26,7 @@
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "googleapis": "^144.0.0",
+    "heic2any": "^0.0.4",
     "jimp": "^1.6.0",
     "jsonwebtoken": "^9.0.2",
     "lucide-react": "^0.475.0",
