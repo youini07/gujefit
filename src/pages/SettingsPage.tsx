@@ -49,7 +49,7 @@ export function SettingsPage({
           상점 · AI 프롬프트 맞춤 설정
         </h2>
         <p className="text-xs lg:text-sm text-slate-500 mt-0.5">
-          내 상점만의 상품코드 채번 규칙, 하단 필독 공지문, AI 말투/분석 규칙을 설정하면 이후 등록되는 모든 상품에 자동 적용됩니다.
+          상품코드 채번 규칙, 공통 하단 안내문, AI 분석 지침을 설정합니다.
         </p>
       </div>
 
@@ -72,7 +72,7 @@ export function SettingsPage({
             rows={3}
             value={customCodeRule}
             onChange={(e) => setCustomCodeRule(e.target.value)}
-            placeholder="예: 남성 아우터는 MO-0001, 남성 상의는 MT-0001, 여성 의류는 W-0001 형식으로 앞자리를 분류해줘. (비워두면 1, 2, 3... 순차 번호 부여)"
+            placeholder="예: 남성 아우터는 MO-0001, 남성 상의는 MT-0001, 여성 의류는 W-0001 형식으로 분류 (비워두면 1, 2, 3 순차 번호)"
             className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
           />
         </div>
@@ -85,20 +85,20 @@ export function SettingsPage({
             rows={4}
             value={marketFooterText}
             onChange={(e) => setMarketFooterText(e.target.value)}
-            placeholder="비워두면 기본 빈티지 안내 문구가 1회 자동 삽입되며, 영문·태국어 본문에도 자동 완역되어 들어갑니다."
+            placeholder="비워두면 기본 빈티지 안내 문구가 1회 삽입되며, 영문·태국어 본문에도 번역되어 반영됩니다."
             className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
           />
         </div>
 
         <div>
           <label className="block text-xs font-bold text-slate-700 mb-1.5">
-            고급: 나만의 AI 상품분석 커스텀 프롬프트 (선택)
+            AI 상품분석 추가 지침 (선택)
           </label>
           <textarea
             rows={5}
             value={customAnalysisPrompt}
             onChange={(e) => setCustomAnalysisPrompt(e.target.value)}
-            placeholder="비워두면 검증된 표준 빈티지 전문가 프롬프트가 사용됩니다. 특별한 말투나 강조 키워드가 필요할 때만 작성해 주세요."
+            placeholder="비워두면 표준 빈티지 상품분석 프롬프트가 사용됩니다. 별도 말투나 강조 키워드가 필요할 때만 작성하세요."
             className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
           />
         </div>

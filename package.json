@@ -12,10 +12,12 @@
     "dev:open": "node scripts/dev.mjs --open",
     "dev:server": "tsc -p tsconfig.server.json && node --watch dist-server/server/src/index.js",
     "dev:web": "vite",
+    "check:ui": "node scripts/check_ui_hygiene.mjs",
     "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.server.json --noEmit",
     "build": "tsc -p tsconfig.app.json --noEmit && vite build && tsc -p tsconfig.server.json",
     "start": "node dist-server/server/src/index.js",
-    "test:verify": "tsc -p tsconfig.server.json && node dist-server/scripts/verify_all.js"
+    "test:verify": "tsc -p tsconfig.server.json && node dist-server/scripts/verify_all.js",
+    "verify:full": "npm run check:ui && npm run typecheck && npm run build && npm run test:verify"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.758.0",

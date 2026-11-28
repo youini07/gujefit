@@ -93,7 +93,9 @@ export function ProductImagesGalleryModal({
   return (
     <div
       className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
-      onClick={onClose}
+      onClick={function (e) {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div
         className="bg-white rounded-3xl max-w-5xl w-full max-h-[92vh] overflow-hidden flex flex-col shadow-2xl border border-slate-200"
@@ -112,7 +114,7 @@ export function ProductImagesGalleryModal({
               type="button"
               disabled={regeneratingDetails}
               onClick={() => void handleRegenerateDetailCuts()}
-              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer"
             >
               {regeneratingDetails ? (
                 <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -136,7 +138,7 @@ export function ProductImagesGalleryModal({
           {[
             { key: 'all', label: `전체 이미지 (${product.images.length})` },
             { key: 'original', label: `대표 · 촬영 원본 (${origCount})` },
-            { key: 'detail_cut', label: `✨ AI 생성 디테일컷 (${detailCutCount})` },
+            { key: 'detail_cut', label: `AI 생성 디테일컷 (${detailCutCount})` },
           ].map((t) => (
             <button
               key={t.key}
@@ -172,7 +174,7 @@ export function ProductImagesGalleryModal({
                     <button
                       type="button"
                       onClick={() => void handleSetAsMain(activeEntry.idx)}
-                      className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                     >
                       <ArrowUp className="w-3 h-3" />
                       <span>1번 대표사진으로 지정</span>
@@ -188,7 +190,7 @@ export function ProductImagesGalleryModal({
           {/* 우측 썸네일 그리드 */}
           <div className="lg:col-span-5 space-y-3">
             <div className="text-xs font-bold text-slate-600">
-              클릭하여 확대 확인 (원본 화질이 너무 낮으면 디테일컷을 선택 삭제하실 수 있습니다)
+              클릭하여 확대 확인 (원본 화질이 낮으면 불필요한 디테일컷을 선택 삭제할 수 있습니다)
             </div>
             <div className="grid grid-cols-3 gap-2.5">
               {filteredWithIndex.map(({ im, idx }) => (
@@ -209,7 +211,7 @@ export function ProductImagesGalleryModal({
                         : 'bg-slate-900/75'
                     }`}
                   >
-                    {idx === 0 ? '★ 대표' : im.role === 'detail_cut' ? '디테일' : `#${idx + 1}`}
+                    {idx === 0 ? '대표' : im.role === 'detail_cut' ? '디테일' : `#${idx + 1}`}
                   </span>
                   {product.images.length > 1 && (
                     <button

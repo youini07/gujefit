@@ -10,6 +10,10 @@ import {
   Eye,
   Sparkles,
   Check,
+  AlertCircle,
+  UserCheck,
+  Tag,
+  FileText,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { removeBackgroundInBrowser } from '../lib/imageTools';
@@ -148,7 +152,8 @@ function StudioProductCard({
               onClick={() => void handleReanalyze()}
               className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold cursor-pointer"
             >
-              <span>⚠️ 분석 재시도 필요 ({product.analysisError || '클릭하여 재분석'})</span>
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>분석 재시도 필요 ({product.analysisError || '클릭하여 재분석'})</span>
             </button>
           ) : (
             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 text-xs font-extrabold">
@@ -162,9 +167,10 @@ function StudioProductCard({
           <button
             type="button"
             onClick={() => void handleReanalyze()}
-            className="px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-600 cursor-pointer"
+            className="px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-600 flex items-center gap-1.5 cursor-pointer"
           >
-            🔄 AI 다시 분석
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>AI 다시 분석</span>
           </button>
           <button
             type="button"
@@ -202,11 +208,11 @@ function StudioProductCard({
             <div className="absolute inset-x-3 bottom-3 rounded-xl bg-slate-900/88 backdrop-blur-xs text-white px-3 py-2.5 text-center shadow-lg">
               <div className="text-[11px] font-extrabold text-emerald-300">
                 {detailCount > 0
-                  ? `✨ AI가 생성한 8부위 디테일컷 ${detailCount}장이 준비되었습니다`
-                  : '✨ 원본·라벨 및 디테일컷을 크게 확인해보세요'}
+                  ? `8부위 디테일컷 ${detailCount}장 생성 완료`
+                  : '원본·라벨 및 디테일컷 크게 보기'}
               </div>
               <div className="text-[10px] text-slate-300 mt-0.5">
-                원본 화질이 낮으면 디테일컷이 생략되거나 편집에서 제외할 수 있어요
+                원본 화질이 낮으면 디테일컷이 생략되거나 편집에서 제외할 수 있습니다
               </div>
             </div>
           </div>
@@ -233,9 +239,10 @@ function StudioProductCard({
             <button
               type="button"
               onClick={() => onOpenFitting(product)}
-              className="py-2 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-extrabold flex items-center justify-center gap-1 cursor-pointer"
+              className="py-2 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
             >
-              <span>🕺 AI 모델착샷</span>
+              <UserCheck className="w-3.5 h-3.5 text-emerald-700" />
+              <span>AI 모델착샷</span>
             </button>
           </div>
         </div>
@@ -382,8 +389,9 @@ function StudioProductCard({
 
               {showChannelPreview && (
                 <div className="mt-2 p-3.5 rounded-2xl bg-slate-900 text-slate-100 text-xs space-y-1.5 shadow-xl">
-                  <div className="font-extrabold text-emerald-400 mb-1">
-                    📌 오픈마켓별 자동 매핑 카테고리
+                  <div className="font-extrabold text-emerald-400 mb-1 flex items-center gap-1.5">
+                    <Tag className="w-3.5 h-3.5 shrink-0" />
+                    <span>오픈마켓별 자동 매핑 카테고리</span>
                   </div>
                   <div>• <strong>번개장터:</strong> {placement.bunjang}</div>
                   <div>• <strong>스마트스토어:</strong> {placement.naver}</div>
@@ -443,7 +451,10 @@ function StudioProductCard({
               onClick={() => setShowDescDrawer((v) => !v)}
               className="w-full py-2.5 px-4 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-bold text-slate-700 flex items-center justify-between cursor-pointer"
             >
-              <span>📝 AI 생성 상세 본문 & 해시태그 확인·수정하기</span>
+              <span className="flex items-center gap-1.5">
+                <FileText className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                <span>AI 생성 상세 본문 & 해시태그 확인·수정</span>
+              </span>
               {showDescDrawer ? (
                 <ChevronUp className="w-4 h-4" />
               ) : (
@@ -504,11 +515,11 @@ export function AnalysisStudioView({
 }: AnalysisStudioViewProps) {
   return (
     <div className="space-y-5">
-      {/* 상단 구제핏 AI 분석 완료 · 촬영 팁 리포트 헤더 */}
-      <div className="rounded-3xl bg-gradient-to-br from-emerald-50 via-white to-slate-50 border border-emerald-200/80 p-6 sm:p-7">
+      {/* 상단 구제핏 AI 분석 완료 · 촬영 가이드 헤더 */}
+      <div className="rounded-3xl bg-white border border-slate-200 p-5 sm:p-6 shadow-2xs">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="flex items-start gap-3.5">
-            <div className="w-11 h-11 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-md shadow-emerald-600/20">
+            <div className="w-11 h-11 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs">
               {analyzingCount > 0 ? (
                 <RefreshCw className="w-5 h-5 animate-spin" />
               ) : (
@@ -522,24 +533,27 @@ export function AnalysisStudioView({
                   : `구제핏 AI 상품 분석 리포트 (총 ${products.length}건)`}
               </h3>
               <p className="text-xs sm:text-sm text-slate-600 mt-1">
-                추출된 브랜드·소재·색상·카테고리를 바로 다듬고 번개장터·스마트스토어 엑셀 출력 및 구제로 자동 업로드를 실행하세요.
+                추출된 상품 데이터를 검수·수정한 뒤 채널별 엑셀 출력 및 자동 업로드를 진행하세요.
               </p>
             </div>
           </div>
 
-          <div className="p-3.5 rounded-2xl bg-white/90 border border-slate-200 flex items-center justify-between gap-4">
+          <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-4">
             <div className="text-xs text-slate-600">
-              <strong className="text-slate-900">💡 AI 분석이 잘 안된 항목이 있나요?</strong>
+              <strong className="text-slate-900 flex items-center gap-1.5">
+                <AlertCircle className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span>인식 정확도 안내</span>
+              </strong>
               <div className="text-[11px] text-slate-500 mt-0.5">
-                정면 · 브랜드 택 · 소재 라벨 3장이 선명할수록 인식률이 극대화됩니다.
+                정면·브랜드택·소재 라벨 3장이 선명할수록 정확도가 높아집니다.
               </div>
             </div>
             <button
               type="button"
               onClick={onTrySampleUpload}
-              className="px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-extrabold whitespace-nowrap cursor-pointer"
+              className="px-3 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-bold whitespace-nowrap cursor-pointer"
             >
-              샘플 이미지로 해보기 &gt;
+              샘플 이미지 체험
             </button>
           </div>
         </div>

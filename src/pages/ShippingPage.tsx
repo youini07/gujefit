@@ -8,6 +8,7 @@ import {
   Edit3,
   X,
   Save,
+  Search,
 } from 'lucide-react';
 import { apiDownloadFile, apiFetch } from '../lib/api';
 import { openKakaoPostcode } from '../lib/imageTools';
@@ -114,7 +115,7 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
             주문 · 배송 · 5대 택배사 양식 관리
           </h2>
           <p className="text-xs lg:text-sm text-slate-500 mt-0.5">
-            상품을 판매완료 처리하면 이곳에 자동 등록됩니다. 구매자 주소를 입력하고 택배사 엑셀 양식으로 한 번에 출력하세요.
+            판매완료 상품의 수취인 주소를 입력하고 5대 택배사 발송 양식으로 출력합니다.
           </p>
         </div>
 
@@ -354,10 +355,12 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
       {editingOrder && (
         <div
           className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setEditingOrder(null)}
+          onClick={function (e) {
+            if (e.target === e.currentTarget) setEditingOrder(null);
+          }}
         >
           <div
-            className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4"
+            className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-xl border border-slate-200 space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -375,22 +378,22 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">수취인 성함</label>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">수취인 성함</label>
                 <input
                   type="text"
                   value={editingOrder.buyerName}
                   onChange={(e) => setEditingOrder({ ...editingOrder, buyerName: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">연락처</label>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">연락처</label>
                 <input
                   type="text"
                   value={editingOrder.buyerPhone}
                   onChange={(e) => setEditingOrder({ ...editingOrder, buyerPhone: e.target.value })}
                   placeholder="010-0000-0000"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
                 />
               </div>
             </div>
@@ -403,7 +406,7 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
                   setEditingOrder({ ...editingOrder, buyerZonecode: e.target.value })
                 }
                 placeholder="우편번호"
-                className="px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                className="px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
               />
               <button
                 type="button"
@@ -416,9 +419,10 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
                     })
                   )
                 }
-                className="col-span-2 px-3 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold cursor-pointer"
+                className="col-span-2 px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                🔍 우편번호 · 도로명주소 검색
+                <Search className="w-3.5 h-3.5" />
+                <span>우편번호 · 도로명주소 검색</span>
               </button>
             </div>
 
@@ -427,7 +431,7 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
               value={editingOrder.buyerAddress}
               onChange={(e) => setEditingOrder({ ...editingOrder, buyerAddress: e.target.value })}
               placeholder="기본 주소"
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
             />
             <input
               type="text"
@@ -436,28 +440,28 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
                 setEditingOrder({ ...editingOrder, buyerAddressDetail: e.target.value })
               }
               placeholder="상세 주소 (동·호수)"
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
             />
             <input
               type="text"
               value={editingOrder.buyerMemo}
               onChange={(e) => setEditingOrder({ ...editingOrder, buyerMemo: e.target.value })}
               placeholder="배송 요청사항 (예: 문 앞에 놓아주세요)"
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
             />
 
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => setEditingOrder(null)}
-                className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-600 cursor-pointer"
+                className="px-4 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
               >
                 취소
               </button>
               <button
                 type="button"
                 onClick={() => void handleSaveModal()}
-                className="px-5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
                 <span>저장하기</span>

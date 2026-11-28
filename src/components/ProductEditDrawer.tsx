@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { X, Wand2, Layers, RefreshCw, ArrowUp, Trash2, Save } from 'lucide-react';
+import { X, Wand2, Layers, RefreshCw, ArrowUp, Trash2, Save, UserCheck } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { removeBackgroundInBrowser } from '../lib/imageTools';
 import type { ProductImageItem, ProductItem } from '../../shared/types';
@@ -126,7 +126,12 @@ export function ProductEditDrawer({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex justify-end" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex justify-end"
+      onClick={function (e) {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div
         className="bg-white w-full max-w-2xl h-full overflow-y-auto p-6 shadow-2xl border-l border-slate-200 flex flex-col gap-5"
         onClick={(e) => e.stopPropagation()}
@@ -159,9 +164,10 @@ export function ProductEditDrawer({
           <button
             type="button"
             onClick={() => onOpenFitting(form)}
-            className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
           >
-            <span>🕺 AI 모델 착샷 생성</span>
+            <UserCheck className="w-3.5 h-3.5 text-emerald-700" />
+            <span>AI 모델 착샷 생성</span>
           </button>
           <button
             type="button"
@@ -184,8 +190,12 @@ export function ProductEditDrawer({
               } bg-slate-100 group`}
             >
               <img src={im.url} alt={im.label} className="w-full h-full object-cover" />
-              <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-slate-900/80 text-white text-[10px] font-bold">
-                {idx === 0 ? '★ 대표' : `#${idx + 1}`}
+              <span
+                className={`absolute top-1 left-1 px-1.5 py-0.5 rounded text-white text-[10px] font-bold ${
+                  idx === 0 ? 'bg-emerald-600' : 'bg-slate-900/80'
+                }`}
+              >
+                {idx === 0 ? '대표' : `#${idx + 1}`}
               </span>
               <div className="absolute inset-x-1 bottom-1 flex justify-between gap-1 opacity-0 group-hover:opacity-100 transition">
                 {idx > 0 && (
@@ -193,7 +203,7 @@ export function ProductEditDrawer({
                     type="button"
                     onClick={() => handleMakeFirstMain(idx)}
                     title="1번 대표로 올리기"
-                    className="px-1.5 py-1 rounded bg-emerald-600 text-white text-[10px] font-bold flex items-center gap-0.5 cursor-pointer"
+                    className="px-1.5 py-1 rounded bg-slate-900/90 hover:bg-slate-900 text-white text-[10px] font-bold flex items-center gap-0.5 cursor-pointer"
                   >
                     <ArrowUp className="w-3 h-3" />
                     대표

@@ -10,6 +10,7 @@ import {
   LogOut,
   Sparkles,
   Smartphone,
+  UserCheck,
 } from 'lucide-react';
 import { BRAND_NAME, type UserProfile } from '../../shared/types';
 
@@ -105,7 +106,7 @@ export function WorkspaceLayout({
           <button
             type="button"
             onClick={onOpenUploadModal}
-            className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-sm shadow-emerald-600/20 transition cursor-pointer"
+            className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-xs transition cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             <span>새 상품 AI 등록</span>
@@ -153,7 +154,10 @@ export function WorkspaceLayout({
               </span>
             </div>
             <div className="flex items-center justify-between text-xs">
-              <span className="text-slate-500 font-medium">🕺 AI 모델착샷</span>
+              <span className="text-slate-500 font-medium flex items-center gap-1">
+                <UserCheck className="w-3.5 h-3.5 text-emerald-600" />
+                AI 모델착샷
+              </span>
               <span className="font-extrabold text-slate-900">
                 {user.role === 'admin' ? '무제한' : `${user.fittingCredits.toLocaleString()}회`}
               </span>

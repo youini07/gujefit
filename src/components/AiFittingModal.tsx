@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Sparkles, Check, X, RefreshCw } from 'lucide-react';
+import { Sparkles, Check, X, RefreshCw, UserCheck } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import type { AiFittingOptions, ProductItem } from '../../shared/types';
 import { useToast } from './ToastContext';
@@ -53,7 +53,7 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
       });
       setPreviewUrl(res.imageUrl);
       setFitSummary(res.appliedFitSummary || '');
-      toast.success('AI 모델 착샷 생성 완료!', '마음에 드시면 [1번 대표사진으로 적용]을 눌러주세요.');
+      toast.success('AI 모델 착샷 생성 완료', '확인 후 [1번 대표사진으로 즉시 적용]을 눌러주세요.');
     } catch (err: any) {
       toast.error('착샷 생성 실패', err?.message);
     } finally {
@@ -73,7 +73,7 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
           label: `AI 모델착샷 (${fitSummary || '피팅'})`,
         }),
       });
-      toast.success('1번 대표사진으로 반영되었습니다! (원본 정면 사진은 2번에 보존됩니다)');
+      toast.success('1번 대표사진으로 반영되었습니다. (원본 정면 사진은 2번에 보존됩니다)');
       onApplied(res.product);
       onClose();
     } catch (err: any) {
@@ -86,7 +86,9 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
   return (
     <div
       className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4"
-      onClick={onClose}
+      onClick={function (e) {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div
         className="bg-white rounded-3xl max-w-4xl w-full max-h-[92vh] overflow-y-auto p-6 lg:p-7 shadow-2xl border border-slate-200"
@@ -95,13 +97,11 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
         <div className="flex items-center justify-between mb-5">
           <div>
             <h3 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
-              <span>🕺 AI 모델 착샷 스튜디오</span>
-              <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-bold">
-                실측 비례 자동 반영
-              </span>
+              <UserCheck className="w-5 h-5 text-emerald-600 shrink-0" />
+              <span>AI 모델 착샷 스튜디오</span>
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              [{product.productCode}] {product.productName} · 실측({product.realSize || '자동추정'}) 대비 모델의 실제 핏을 계산해 합성합니다.
+              [{product.productCode}] {product.productName} · 실측({product.realSize || '자동추정'}) 비례 기준 모델 핏 합성
             </p>
           </div>
           <button
@@ -277,15 +277,16 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
             {previewUrl && (
               <div className="mt-4 space-y-2.5">
                 {fitSummary && (
-                  <div className="text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2">
-                    ✨ 적용된 비례: {fitSummary}
+                  <div className="text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    <span>적용된 비례: {fitSummary}</span>
                   </div>
                 )}
                 <button
                   type="button"
                   disabled={applying}
                   onClick={() => void handleApplyAsMain()}
-                  className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-extrabold flex items-center justify-center gap-2 shadow-md shadow-emerald-600/20 cursor-pointer"
+                  className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-extrabold flex items-center justify-center gap-2 shadow-xs cursor-pointer"
                 >
                   <Check className="w-4 h-4" />
                   <span>1번 대표사진으로 즉시 적용 (원본 정면 보존)</span>

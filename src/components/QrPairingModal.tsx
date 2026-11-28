@@ -39,7 +39,9 @@ export function QrPairingModal({ isOpen, onClose }: QrPairingModalProps) {
   return (
     <div
       className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
-      onClick={onClose}
+      onClick={function (e) {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div
         className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 text-center relative"
@@ -53,14 +55,12 @@ export function QrPairingModal({ isOpen, onClose }: QrPairingModalProps) {
           <X className="w-5 h-5" />
         </button>
 
-        <div className="w-12 h-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center mx-auto mb-3 shadow-md shadow-emerald-600/25">
+        <div className="w-12 h-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center mx-auto mb-3 shadow-xs">
           <Smartphone className="w-6 h-6" />
         </div>
         <h3 className="text-lg font-extrabold text-slate-900">스마트폰 전용 웹앱 연결 (QR)</h3>
         <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-          스마트폰 기본 카메라로 아래 QR을 비추면 별도 로그인 없이
-          <br />
-          <strong>카메라 촬영 등록 + 모든 오픈마켓 원클릭 복사 웹앱</strong>이 열립니다.
+          스마트폰 카메라로 QR을 스캔하면 로그인 없이 촬영 등록 및 마켓 복사 웹앱이 열립니다.
         </p>
 
         <div className="my-5 p-5 rounded-2xl bg-slate-50 border border-slate-200 inline-flex items-center justify-center">
@@ -68,10 +68,13 @@ export function QrPairingModal({ isOpen, onClose }: QrPairingModalProps) {
         </div>
 
         <div className="text-left bg-emerald-50/70 border border-emerald-200 rounded-2xl p-3.5 text-xs text-emerald-950 space-y-1 mb-4">
-          <div className="font-bold">💡 스마트폰 웹앱에서 할 수 있는 일</div>
-          <div>• 의류 연속 촬영 시 클라우드에 자동 저장 & AI 상품 설명 완성</div>
-          <div>• 당근 · 번개장터 · 중고나라 · 후르츠 · 차란 · 인스타 1초 원클릭 복사</div>
-          <div>• 사진첩 첫 줄 순서 맞춤 일괄 저장 & AI 모델 착샷 생성</div>
+          <div className="font-bold flex items-center gap-1.5">
+            <Smartphone className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+            <span>스마트폰 웹앱 주요 기능</span>
+          </div>
+          <div>• 의류 연속 촬영 시 클라우드 자동 저장 및 AI 상품 설명 생성</div>
+          <div>• 당근 · 번개장터 · 중고나라 · 후르츠 · 차란 · 인스타 원클릭 복사</div>
+          <div>• 사진첩 첫 줄 순서 맞춤 일괄 저장 및 AI 모델 착샷 생성</div>
         </div>
 
         <div className="flex gap-2">

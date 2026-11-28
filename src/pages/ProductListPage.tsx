@@ -11,6 +11,9 @@ import {
   Plus,
   LayoutGrid,
   List,
+  Package,
+  Image as ImageIcon,
+  UserCheck,
 } from 'lucide-react';
 import { apiDownloadFile, apiFetch } from '../lib/api';
 import type { ProductItem, ProductStatus } from '../../shared/types';
@@ -177,36 +180,36 @@ export function ProductListPage({
         <div>
           <h2 className="text-xl lg:text-2xl font-extrabold text-slate-900">내 상품 워크스페이스</h2>
           <p className="text-xs lg:text-sm text-slate-500 mt-0.5">
-            AI가 분석한 상품 카드를 검수하고 원클릭으로 번개장터 엑셀 내보내기 · 구제로 자동 업로드를 실행하세요.
+            분석된 상품 데이터를 검수하고 오픈마켓 엑셀 출력 및 구제로 업로드를 실행합니다.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           {/* 뷰 전환 토글: 스튜디오 상세뷰 vs 컴팩트 테이블뷰 */}
-          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1">
+          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1">
             <button
               type="button"
               onClick={() => onChangeViewMode('studio')}
               className={`px-3 py-1.5 rounded-lg text-xs font-extrabold flex items-center gap-1.5 transition cursor-pointer ${
                 viewMode === 'studio'
-                  ? 'bg-emerald-600 text-white'
+                  ? 'bg-white text-slate-900 shadow-2xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <LayoutGrid className="w-3.5 h-3.5" />
-              <span>AI 분석 스튜디오 뷰</span>
+              <span>스튜디오 뷰</span>
             </button>
             <button
               type="button"
               onClick={() => onChangeViewMode('table')}
               className={`px-3 py-1.5 rounded-lg text-xs font-extrabold flex items-center gap-1.5 transition cursor-pointer ${
                 viewMode === 'table'
-                  ? 'bg-emerald-600 text-white'
+                  ? 'bg-white text-slate-900 shadow-2xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <List className="w-3.5 h-3.5" />
-              <span>대량 테이블 뷰</span>
+              <span>테이블 뷰</span>
             </button>
           </div>
 
@@ -228,7 +231,7 @@ export function ProductListPage({
             <span>
               {uploadingGujero
                 ? '구제로 전송 중...'
-                : `구제로 자동업로드 ${selectedIds.size > 0 ? `(${selectedIds.size})` : ''}`}
+                : `구제로 업로드 ${selectedIds.size > 0 ? `(${selectedIds.size})` : ''}`}
             </span>
           </button>
         </div>
@@ -248,7 +251,7 @@ export function ProductListPage({
               onClick={() => setStatusFilter(tab.key as any)}
               className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
                 statusFilter === tab.key
-                  ? 'bg-emerald-600 text-white'
+                  ? 'bg-slate-900 text-white'
                   : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
               }`}
             >
@@ -283,26 +286,29 @@ export function ProductListPage({
       {/* 빈 화면 가이드 */}
       {filtered.length === 0 ? (
         <div className="bg-white rounded-3xl border border-slate-200 p-14 text-center">
-          <div className="text-4xl mb-3">🧥</div>
+          <div className="w-12 h-12 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-center mx-auto mb-3">
+            <Package className="w-6 h-6 text-slate-400" />
+          </div>
           <div className="text-base font-extrabold text-slate-900">등록된 상품이 없습니다</div>
           <p className="text-xs text-slate-500 mt-1 mb-5">
-            대량 의류 사진을 올리면 정면·브랜드택·소재 라벨 기준으로 자동 분류해 드립니다.
+            대량 의류 사진을 올리면 정면·브랜드택·소재 라벨 기준으로 자동 분류합니다.
           </p>
           <div className="flex flex-wrap justify-center gap-2.5">
             <button
               type="button"
               onClick={() => onOpenUploadModal('checklist')}
-              className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+              className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold inline-flex items-center gap-2 shadow-2xs cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              <span>새 상품 AI 대량 등록하기</span>
+              <span>새 상품 대량 등록하기</span>
             </button>
             <button
               type="button"
               onClick={() => onOpenUploadModal('sample')}
-              className="px-4 py-2.5 rounded-xl border border-emerald-500 text-emerald-700 hover:bg-emerald-50 text-sm font-bold cursor-pointer"
+              className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-50 text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >
-              ✨ 샘플 상품 이미지로 먼저 체험하기
+              <ImageIcon className="w-4 h-4 text-slate-500" />
+              <span>샘플 이미지로 체험하기</span>
             </button>
           </div>
         </div>
@@ -435,9 +441,10 @@ export function ProductListPage({
                           <button
                             type="button"
                             onClick={() => onFittingProduct(p)}
-                            className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold cursor-pointer"
+                            className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                           >
-                            🕺 착샷
+                            <UserCheck className="w-3.5 h-3.5" />
+                            <span>착샷</span>
                           </button>
                           <button
                             type="button"

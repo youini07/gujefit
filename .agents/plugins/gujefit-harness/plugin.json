@@ -1,0 +1,12 @@
+{
+  "name": "gujefit-harness",
+  "displayName": "구제핏 (GUJEFIT) 멀티에이전트 하네스",
+  "version": "1.0.0",
+  "description": "Gemini Neon 오케스트레이션 전용 구제핏 5대 도메인 서브에이전트, 실무 스킬, 그리고 프론트엔드 수정 시 자동으로 UI 난립을 차단하는 UI/UX 클린 게이트 플러그인입니다.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "/plan 새 기능을 추가하되 gujefit-uiux-guardian 기준으로 기존 화면이 복잡해지지 않게 설계해줘",
+    "gujefit-uiux-guardian 에이전트로 현재 전체 페이지의 버튼 과밀과 모바일 반응형 상태를 점검해줘",
+    "gujefit-qa-verifier 에이전트로 UI 위생 검사, 타입 체크, 빌드, 통합 검증을 실행해줘"
+  ]
+}

@@ -1,13 +1,16 @@
-import React, { useRef, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Camera,
+  ImagePlus,
   Package,
   Truck,
-  Sparkles,
   Share2,
   CheckCircle2,
   Monitor,
   Wand2,
+  Upload,
+  UserCheck,
+  X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import {
@@ -36,8 +39,6 @@ export function MobileApp({
   onRefreshAll,
 }: MobileAppProps) {
   const toast = useToast();
-  const cameraInputRef = useRef<HTMLInputElement>(null);
-  const albumInputRef = useRef<HTMLInputElement>(null);
 
   const [tab, setTab] = useState<'shoot' | 'list' | 'shipping'>('shoot');
   const [draftPhotos, setDraftPhotos] = useState<
@@ -76,7 +77,7 @@ export function MobileApp({
     try {
       const resUrl = await removeBackgroundInBrowser(draftPhotos[0].dataUrl, '#FFFFFF');
       setNukkiDataUrl(resUrl);
-      toast.success('흰배경 대표 사진 완성!');
+      toast.success('흰배경 대표 사진이 생성되었습니다.');
     } catch (err: any) {
       toast.error('배경제거 실패', err?.message);
     } finally {
@@ -112,7 +113,7 @@ export function MobileApp({
       setLengthCm('');
       setSalePrice('');
       setDefect('');
-      toast.success('🚀 클라우드 등록 완료! 바로 다음 옷을 찍으세요.');
+      toast.success('클라우드 등록 완료. 다음 상품을 촬영하세요.');
       onRefreshAll();
     } catch (err: any) {
       toast.error('등록 실패', err?.message);
@@ -127,7 +128,7 @@ export function MobileApp({
         method: 'PUT',
         body: JSON.stringify({ status: 'sold', salePlatform: '모바일마켓' }),
       });
-      toast.success(`#${p.productCode} 판매완료 처리됨 (구제로 자동 품절 연동)`);
+      toast.success(`#${p.productCode} 판매완료 처리됨 (구제로 품절 반영)`);
       onRefreshAll();
     } catch (err: any) {
       toast.error('처리 실패', err?.message);
@@ -139,27 +140,27 @@ export function MobileApp({
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 pb-24">
       {/* 상단 상태 바 */}
-      <header className="sticky top-0 z-30 bg-slate-950/90 backdrop-blur border-b border-slate-800 px-4 py-3 flex items-center justify-between">
-        <div>
+      <header className="sticky top-0 z-30 bg-slate-950/90 backdrop-blur border-b border-slate-800 px-4 py-3 flex items-center justify-between gap-2">
+        <div className="min-w-0">
           <div className="text-sm font-extrabold text-white flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-emerald-400" />
+            <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
             <span>{BRAND_NAME} 모바일</span>
           </div>
-          <div className="text-[11px] text-slate-400">
-            {user.shopName} · 분석잔여 {user.role === 'admin' ? '∞' : user.analysisCredits}
+          <div className="text-[11px] text-slate-400 truncate">
+            {user.shopName} · 분석잔여 {user.role === 'admin' ? '무제한' : user.analysisCredits}
             {analyzingCount > 0 && (
               <span className="ml-1.5 text-emerald-400 font-bold">
-                (AI 분석중 {analyzingCount}건)
+                (분석중 {analyzingCount}건)
               </span>
             )}
           </div>
         </div>
         <a
           href="/"
-          className="px-2.5 py-1.5 rounded-xl bg-slate-800 text-slate-200 text-[11px] font-bold flex items-center gap-1"
+          className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold flex items-center gap-1 shrink-0"
         >
           <Monitor className="w-3.5 h-3.5" />
-          <span>PC웹 뷰</span>
+          <span>PC 스튜디오</span>
         </a>
       </header>
 
@@ -167,51 +168,43 @@ export function MobileApp({
       {tab === 'shoot' && (
         <form onSubmit={handleMobileRegister} className="p-4 space-y-4 max-w-lg mx-auto">
           <div className="grid grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              onClick={() => cameraInputRef.current?.click()}
-              className="py-5 rounded-2xl bg-emerald-600 active:bg-emerald-700 text-white font-extrabold text-sm flex flex-col items-center justify-center gap-1.5 shadow-lg shadow-emerald-600/20"
-            >
-              <Camera className="w-6 h-6" />
-              <span>카메라 바로 촬영</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => albumInputRef.current?.click()}
-              className="py-5 rounded-2xl bg-slate-800 active:bg-slate-700 text-white font-extrabold text-sm flex flex-col items-center justify-center gap-1.5 border border-slate-700"
-            >
-              <Sparkles className="w-6 h-6 text-emerald-400" />
-              <span>앨범에서 여러장 선택</span>
-            </button>
-            <input
-              ref={cameraInputRef}
-              type="file"
-              accept="image/*"
-              capture="environment"
-              className="hidden"
-              onChange={(e) => {
-                const picked = Array.from(e.target.files || []);
-                e.target.value = '';
-                void handleAddFiles(picked);
-              }}
-            />
-            <input
-              ref={albumInputRef}
-              type="file"
-              accept="image/*,.heic,.heif,.jfif,.webp"
-              multiple
-              className="hidden"
-              onChange={(e) => {
-                const picked = Array.from(e.target.files || []);
-                e.target.value = '';
-                void handleAddFiles(picked);
-              }}
-            />
+            <label className="py-5 rounded-2xl bg-slate-800 active:bg-slate-700 border border-slate-700 text-white font-extrabold text-sm flex flex-col items-center justify-center gap-1.5 shadow-xs cursor-pointer">
+              <Camera className="w-6 h-6 text-emerald-400" />
+              <span>카메라 촬영</span>
+              <input
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="hidden"
+                onClick={(e) => e.stopPropagation()}
+                onChange={(e) => {
+                  const picked = Array.from(e.target.files || []);
+                  e.target.value = '';
+                  void handleAddFiles(picked);
+                }}
+              />
+            </label>
+            <label className="py-5 rounded-2xl bg-slate-900 active:bg-slate-800 border border-slate-700 text-slate-200 font-extrabold text-sm flex flex-col items-center justify-center gap-1.5 cursor-pointer">
+              <ImagePlus className="w-6 h-6 text-slate-300" />
+              <span>앨범 다중 선택</span>
+              <input
+                type="file"
+                accept="image/*,.heic,.heif,.jfif,.webp"
+                multiple
+                className="hidden"
+                onClick={(e) => e.stopPropagation()}
+                onChange={(e) => {
+                  const picked = Array.from(e.target.files || []);
+                  e.target.value = '';
+                  void handleAddFiles(picked);
+                }}
+              />
+            </label>
           </div>
 
           {draftPhotos.length > 0 && (
             <div className="space-y-2.5">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-bold text-slate-300">
                   첨부된 사진 {draftPhotos.length}장
                 </span>
@@ -219,18 +212,18 @@ export function MobileApp({
                   type="button"
                   disabled={isRemovingBg}
                   onClick={() => void handleMobileNukki()}
-                  className="px-3 py-1.5 rounded-xl bg-slate-800 border border-slate-700 text-emerald-300 text-xs font-bold flex items-center gap-1"
+                  className="px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-emerald-300 text-xs font-bold flex items-center gap-1"
                 >
                   <Wand2 className="w-3.5 h-3.5" />
-                  <span>{isRemovingBg ? '분리 중...' : '1번 흰배경 누끼(무료)'}</span>
+                  <span>{isRemovingBg ? '분리 중...' : '1번 흰배경 누끼'}</span>
                 </button>
               </div>
               <div className="grid grid-cols-4 gap-2">
                 {nukkiDataUrl && (
                   <div className="aspect-[3/4] rounded-xl overflow-hidden border-2 border-emerald-500 bg-white relative">
                     <img src={nukkiDataUrl} alt="누끼" className="w-full h-full object-cover" />
-                    <span className="absolute top-1 left-1 px-1 rounded bg-emerald-600 text-[9px] font-bold text-white">
-                      ★누끼
+                    <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-emerald-600 text-[9px] font-bold text-white">
+                      누끼
                     </span>
                   </div>
                 )}
@@ -238,11 +231,11 @@ export function MobileApp({
                   <div
                     key={idx}
                     onClick={() => setDraftPhotos((prev) => prev.filter((_, i) => i !== idx))}
-                    className="aspect-[3/4] rounded-xl overflow-hidden border border-slate-700 relative"
+                    className="aspect-[3/4] rounded-xl overflow-hidden border border-slate-700 relative cursor-pointer"
                   >
                     <img src={p.dataUrl} alt="" className="w-full h-full object-cover" />
-                    <span className="absolute bottom-1 right-1 px-1 rounded bg-black/70 text-[9px] text-white">
-                      ✕
+                    <span className="absolute bottom-1 right-1 p-1 rounded bg-slate-950/75 text-white">
+                      <X className="w-3 h-3" />
                     </span>
                   </div>
                 ))}
@@ -285,18 +278,19 @@ export function MobileApp({
           <button
             type="submit"
             disabled={draftPhotos.length === 0 || uploading}
-            className="w-full py-3.5 rounded-2xl bg-emerald-600 disabled:opacity-45 text-white font-extrabold text-sm shadow-lg"
+            className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-xs"
           >
-            {uploading ? '전송 중...' : `✨ AI 자동분석 대기열에 즉시 등록 (${draftPhotos.length}장)`}
+            <Upload className="w-4 h-4" />
+            <span>{uploading ? '전송 중...' : `AI 분석 대기열 등록 (${draftPhotos.length}장)`}</span>
           </button>
         </form>
       )}
 
-      {/* 탭 2: 내 상품 확인 & 모든 오픈마켓 원클릭 수동 업로드 */}
+      {/* 탭 2: 내 상품 확인 & 오픈마켓 수동 업로드 */}
       {tab === 'list' && (
         <div className="p-4 space-y-3 max-w-lg mx-auto">
           <div className="text-xs text-slate-400 font-semibold">
-            판매중 상품 {onsaleItems.length}개 · [원클릭 업로드]를 눌러 당근·번장·후르츠·인스타 등에 바로 올리세요.
+            판매중 상품 {onsaleItems.length}개 · [복사·업로드]를 눌러 마켓 앱에 등록하세요.
           </div>
           {onsaleItems.map((p) => (
             <div
@@ -310,7 +304,7 @@ export function MobileApp({
               </div>
               <div className="flex-1 min-w-0 flex flex-col justify-between">
                 <div>
-                  <div className="text-[11px] text-emerald-400 font-bold">
+                  <div className="text-[11px] text-emerald-400 font-bold truncate">
                     #{p.productCode} · {p.brand || 'VINTAGE'} · {p.size || 'FREE'}
                   </div>
                   <div className="text-sm font-bold text-white line-clamp-1 mt-0.5">
@@ -325,22 +319,23 @@ export function MobileApp({
                   <button
                     type="button"
                     onClick={() => setQuickUploadItem(p)}
-                    className="flex-1 py-2 px-2.5 rounded-xl bg-emerald-600 text-white text-xs font-extrabold flex items-center justify-center gap-1"
+                    className="flex-1 min-h-[38px] py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-1"
                   >
                     <Share2 className="w-3.5 h-3.5" />
-                    <span>원클릭 업로드</span>
+                    <span>복사·업로드</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setFittingItem(p)}
-                    className="py-2 px-2.5 rounded-xl bg-slate-800 text-slate-200 text-xs font-bold"
+                    className="min-h-[38px] py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold inline-flex items-center gap-1"
                   >
-                    🕺착샷
+                    <UserCheck className="w-3.5 h-3.5" />
+                    <span>착샷</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => void handleMarkSoldMobile(p)}
-                    className="py-2 px-2.5 rounded-xl bg-slate-800 text-amber-300 text-xs font-bold"
+                    className="min-h-[38px] py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-bold inline-flex items-center justify-center"
                     title="판매완료"
                   >
                     <CheckCircle2 className="w-4 h-4" />
@@ -363,14 +358,14 @@ export function MobileApp({
               key={o.id}
               className="p-3.5 rounded-2xl bg-slate-900 border border-slate-800 space-y-1.5 text-xs"
             >
-              <div className="flex justify-between font-bold text-white">
-                <span>
+              <div className="flex justify-between gap-2 font-bold text-white">
+                <span className="line-clamp-1">
                   #{o.productCode} {o.productName}
                 </span>
                 <span
-                  className={
+                  className={`shrink-0 ${
                     o.shippingStatus === 'shipped' ? 'text-emerald-400' : 'text-amber-400'
-                  }
+                  }`}
                 >
                   {o.shippingStatus === 'shipped' ? '발송완료' : '발송대기'}
                 </span>
@@ -398,7 +393,7 @@ export function MobileApp({
           }`}
         >
           <Camera className="w-5 h-5" />
-          <span>촬영·AI등록</span>
+          <span>촬영·등록</span>
         </button>
         <button
           type="button"
@@ -408,7 +403,7 @@ export function MobileApp({
           }`}
         >
           <Package className="w-5 h-5" />
-          <span>내상품·원클릭복사</span>
+          <span>상품·복사</span>
         </button>
         <button
           type="button"
@@ -418,7 +413,7 @@ export function MobileApp({
           }`}
         >
           <Truck className="w-5 h-5" />
-          <span>판매완료·배송</span>
+          <span>판매·배송</span>
         </button>
       </nav>
 

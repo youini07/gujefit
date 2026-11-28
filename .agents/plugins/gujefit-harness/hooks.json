@@ -1,0 +1,11 @@
+{
+  "gujefit-ui-hygiene-gate": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./hooks/ui-stop-gate.mjs",
+        "timeout": 15
+      }
+    ]
+  }
+}

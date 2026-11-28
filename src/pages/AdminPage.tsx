@@ -48,19 +48,19 @@ export function AdminPage() {
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-xl lg:text-2xl font-extrabold text-slate-900">
             관리자 회원 · 크레딧 운영 콘솔
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            PG 결제 모듈 연동 전/후 언제든 가입 셀러의 AI 분석 및 모델 착샷 크레딧을 즉시 충전·관리할 수 있습니다.
+            가입 셀러의 계정 현황과 AI 분석·착샷 크레딧을 조회하고 관리합니다.
           </p>
         </div>
         <button
           type="button"
           onClick={() => void loadUsers()}
-          className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+          className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold flex items-center gap-1.5 self-start sm:self-auto cursor-pointer"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           <span>새로고침</span>
