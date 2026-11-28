@@ -15,7 +15,7 @@ import {
   Tag,
   FileText,
 } from 'lucide-react';
-import { apiFetch } from '../lib/api';
+import { apiFetch, apiFetchBlob } from '../lib/api';
 import { removeBackgroundInBrowser } from '../lib/imageTools';
 import { formatMarketTitleWithCode } from '../../shared/priceUtils';
 import { getChannelPlacementPreview, STANDARD_CATEGORIES } from '../../shared/categories';
@@ -96,11 +96,15 @@ function StudioProductCard({
   };
 
   const handleQuickNukki = async () => {
-    const src = product.images.find((i) => i.role === 'original') || product.images[0];
+    const origIdx = product.images.findIndex((i) => i.role === 'original');
+    const srcIdx = origIdx >= 0 ? origIdx : 0;
+    const src = product.images[srcIdx];
     if (!src || removingBg) return;
     setRemovingBg(true);
     try {
-      const dataUrl = await removeBackgroundInBrowser(src.url, '#FFFFFF');
+      // R2 외부 도메인(img.gujefit.com) CORS 차단을 우회하기 위해 동일 출처 이미지 프록시에서 Blob으로 로드
+      const srcBlob = await apiFetchBlob(`/api/products/${product.id}/image-proxy/${srcIdx}`);
+      const dataUrl = await removeBackgroundInBrowser(srcBlob, '#FFFFFF');
       await apiFetch(`/api/products/${product.id}/nukki`, {
         method: 'POST',
         body: JSON.stringify({ dataUrl }),
@@ -108,7 +112,7 @@ function StudioProductCard({
       toast.success('흰배경 대표 사진이 생성되어 반영되었습니다!');
       onRefresh();
     } catch (err: any) {
-      toast.error('배경제거 오류', err?.message);
+      toast.error('배경제거 오류', err?.message || '배경제거 처리 중 문제가 발생했습니다.');
     } finally {
       setRemovingBg(false);
     }

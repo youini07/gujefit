@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { X, Wand2, Layers, RefreshCw, ArrowUp, Trash2, Save, UserCheck } from 'lucide-react';
-import { apiFetch } from '../lib/api';
+import { apiFetch, apiFetchBlob } from '../lib/api';
 import { removeBackgroundInBrowser } from '../lib/imageTools';
 import type { ProductImageItem, ProductItem } from '../../shared/types';
 import { useToast } from './ToastContext';
@@ -88,11 +88,15 @@ export function ProductEditDrawer({
   };
 
   const handleCreateNukki = async () => {
-    const src = form.images.find((i) => i.role === 'original') || form.images[0];
+    const origIdx = form.images.findIndex((i) => i.role === 'original');
+    const srcIdx = origIdx >= 0 ? origIdx : 0;
+    const src = form.images[srcIdx];
     if (!src || workingBg) return;
     setWorkingBg(true);
     try {
-      const dataUrl = await removeBackgroundInBrowser(src.url, '#FFFFFF');
+      // R2 외부 도메인 CORS 차단을 우회하기 위해 동일 출처 이미지 프록시에서 Blob으로 로드
+      const srcBlob = await apiFetchBlob(`/api/products/${form.id}/image-proxy/${srcIdx}`);
+      const dataUrl = await removeBackgroundInBrowser(srcBlob, '#FFFFFF');
       const res = await apiFetch<{ product: ProductItem }>(`/api/products/${form.id}/nukki`, {
         method: 'POST',
         body: JSON.stringify({ dataUrl }),
@@ -101,7 +105,7 @@ export function ProductEditDrawer({
       onSaved(res.product);
       toast.success('배경제거 대표컷이 생성되어 1번으로 등록되었습니다!');
     } catch (err: any) {
-      toast.error('배경제거 오류', err?.message);
+      toast.error('배경제거 오류', err?.message || '배경제거 처리 중 문제가 발생했습니다.');
     } finally {
       setWorkingBg(false);
     }

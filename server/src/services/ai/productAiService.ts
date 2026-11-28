@@ -527,7 +527,7 @@ ${REQUIRED_OUTPUT_FORMAT}`;
         const model = genAI.getGenerativeModel({ model: modelName, safetySettings });
         const result = await withTimeout(
           model.generateContent([prompt, ...imageParts]),
-          45000,
+          60000,
           `Gemini(${modelName})`
         );
         const usage = result.response.usageMetadata;

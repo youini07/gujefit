@@ -52,6 +52,25 @@ export async function apiFetch<T = any>(
   return (await res.text()) as unknown as T;
 }
 
+/**
+ * 동일 출처 이미지 프록시(/api/products/:id/image-proxy/:idx)에서
+ * R2 외부 도메인 CORS 제약 없이 안전하게 이미지 Blob을 가져옵니다.
+ */
+export async function apiFetchBlob(path: string): Promise<Blob> {
+  const token = getAuthToken();
+  const headers: Record<string, string> = {};
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+
+  const res = await fetch(path, {
+    cache: 'no-store',
+    headers,
+  });
+  if (!res.ok) {
+    throw new Error(`이미지를 불러오지 못했습니다 (HTTP ${res.status})`);
+  }
+  return res.blob();
+}
+
 export async function apiDownloadFile(
   path: string,
   bodyOrFormData: Record<string, unknown> | FormData,

@@ -171,11 +171,11 @@ export async function extractFilesFromDataTransfer(dt: DataTransfer): Promise<Fi
  *   의류 상·하·좌·우 잘림이 발생하지 않는 최적 비율이기 때문입니다.
  */
 export async function removeBackgroundInBrowser(
-  imageSourceUrlOrDataUrl: string,
+  imageSource: string | Blob,
   bgColorHex: string = '#FFFFFF'
 ): Promise<string> {
   const { removeBackground } = await import('@imgly/background-removal');
-  const transparentBlob = await removeBackground(imageSourceUrlOrDataUrl, {
+  const transparentBlob = await removeBackground(imageSource, {
     output: { format: 'image/png' },
   });
 

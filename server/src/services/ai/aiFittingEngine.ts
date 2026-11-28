@@ -141,11 +141,14 @@ export async function generateVirtualTryOnOnServer(
   );
 
   if (!res?.success || !res?.imageBase64) {
+    const rawErr = String(res?.error || '');
+    const isQuotaErr = /HTTP 429|exceeded your current quota|RESOURCE_EXHAUSTED|billing/i.test(rawErr);
     return {
       success: false,
-      error:
-        res?.error ||
-        'AI 모델 착샷 이미지 생성에 실패했습니다. 잠시 후 다시 시도해 주세요.',
+      error: isQuotaErr
+        ? 'Gemini API 이미지 생성 할당량이 부족합니다(HTTP 429). 유료 결제가 연동된 GEMINI_API_KEY 설정을 확인해 주세요. (차감된 착샷 크레딧은 자동 환불되었습니다.)'
+        : rawErr ||
+          'AI 모델 착샷 이미지 생성에 실패했습니다. 잠시 후 다시 시도해 주세요.',
     };
   }
 
