@@ -186,13 +186,16 @@ export interface SelectBaseModelOptions {
   desiredGender: '남성' | '여성';
   garmentVolumeTier: GarmentVolumeTier;
   preferSlimBase?: boolean;
+  preferredBodyType?: string;
+  preferredBgLabel?: string;
 }
 
 /**
- * 아카이브(내 모델 + 공용 모델 뱅크) 중 신상품의 성별·부피 체급에 가장 잘 맞는 베이스 모델 1장을 선택합니다.
+ * 아카이브(내 모델 + 공용 모델 뱅크) 중 신상품의 성별·부피 체급·희망 체형/배경에 가장 잘 맞는 베이스 모델 1장을 선택합니다.
  * - baseModelId가 명시되면 사용자의 직접 선택을 최우선 존중합니다.
  * - 자동 매칭 시: 성별 일치 모델 풀을 우선 필터링한 뒤,
- *   [같은 체급 최우선 > slim_outer 만능 베이스 > 역방향 매칭(헤비 베이스 위 경량 상의) 강력 감점] 규칙으로 점수를 산출합니다.
+ *   [같은 체급 최우선 > slim_outer 만능 베이스 > 역방향 매칭(헤비 베이스 위 경량 상의) 강력 감점] +
+ *   희망 체형/배경 가산점 규칙으로 점수를 산출합니다.
  */
 export function selectBestBaseModelForGarment(
   archives: ArchivedFittingModel[],
@@ -213,6 +216,9 @@ export function selectBestBaseModelForGarment(
     (m) => normalizeArchiveGender(m.gender) === opts.desiredGender
   );
   const pool = genderMatched.length > 0 ? genderMatched : archives;
+
+  const normalizedPreferredBodyType = String(opts.preferredBodyType || '').trim().toLowerCase();
+  const normalizedPreferredBgLabel = String(opts.preferredBgLabel || '').trim();
 
   // 3) 부피 체급 호환성 점수 계산
   const scored = pool.map((model, index) => {
@@ -249,6 +255,22 @@ export function selectBestBaseModelForGarment(
       if (baseTier === 'mid_outer') score += 28;
       else if (baseTier === 'slim_outer') score += 24;
       else if (baseTier === 'inner_light') score += 16;
+    }
+
+    // 희망 체형(+14) · 희망 배경(+12) 가산점:
+    // 같은 체급 안에서는 셀러가 고른 체형·배경을 정확히 선택하되,
+    // 역방향 부피 감점(-36/-48)보다는 약하게 유지해 헤비 패딩 모델에 얇은 티를 입히는 물리 오류를 원천 차단합니다.
+    if (
+      normalizedPreferredBodyType &&
+      String(model.bodyType || '').trim().toLowerCase() === normalizedPreferredBodyType
+    ) {
+      score += 14;
+    }
+    if (
+      normalizedPreferredBgLabel &&
+      String(model.bgLabel || '').trim() === normalizedPreferredBgLabel
+    ) {
+      score += 12;
     }
 
     // 동점 시 dbStore.listModelArchives 정렬 순서(본인 모델 우선 -> 최신순)를 유지하기 위한 미세 타이브레이커

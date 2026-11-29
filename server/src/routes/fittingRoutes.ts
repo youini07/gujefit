@@ -1,11 +1,20 @@
-import { Router } from 'express';
+import crypto from 'crypto';
+import { Router, type NextFunction, type Response } from 'express';
 import { dbStore } from '../db/store.js';
-import { requireAuth, type AuthenticatedRequest } from '../middleware/authMiddleware.js';
+import {
+  requireAdmin,
+  requireAuth,
+  type AuthenticatedRequest,
+} from '../middleware/authMiddleware.js';
 import { readImageBufferFromUrl, uploadBase64Image } from '../storage/storageService.js';
 import {
   generateVirtualTryOnOnServer,
   validateTopOnlyForVirtualTryOn,
 } from '../services/ai/aiFittingEngine.js';
+import {
+  getSeedBaseModelStatus,
+  runSeedBaseModelBatch,
+} from '../services/ai/baseModelSeedService.js';
 import {
   classifyGarmentVolumeTier,
   generateServerlessVtonOnServer,
@@ -189,12 +198,18 @@ fittingRouter.post('/generate', requireAuth, async (req: AuthenticatedRequest, r
 
       const requestedBaseModelId =
         Number(req.body?.baseModelId || options.baseModelId || 0) || undefined;
+      const preferredBodyType =
+        String(req.body?.preferredBodyType || options.bodyType || '').trim() || undefined;
+      const preferredBgLabel =
+        String(req.body?.preferredBgLabel || '').trim() || undefined;
 
       selectedBaseModel = selectBestBaseModelForGarment(availableArchives, {
         baseModelId: requestedBaseModelId,
         desiredGender,
         garmentVolumeTier: volumeTier,
         preferSlimBase: recipe.preferSlimBase,
+        preferredBodyType,
+        preferredBgLabel,
       });
 
       if (!selectedBaseModel) {
@@ -430,3 +445,97 @@ fittingRouter.delete('/archives/:id', requireAuth, async (req: AuthenticatedRequ
     res.status(400).json({ success: false, error: err?.message || '모델 보관함 삭제 실패' });
   }
 });
+
+/**
+ * 공용 베이스 모델 뱅크(60종) 시드 관리 전용 인증 미들웨어
+ * - 운영 자동화 스크립트의 `x-release-secret`(crypto.timingSafeEqual) 또는
+ *   최고관리자 세션 JWT(`requireAuth` + `requireAdmin`) 중 하나를 통과해야 합니다.
+ */
+function requireSeedAdminAuth(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): void {
+  const configuredSecret = (process.env.RELEASE_UPLOAD_SECRET || '').trim();
+  const providedSecret = String(req.headers['x-release-secret'] || '').trim();
+  if (configuredSecret.length >= 24 && providedSecret.length === configuredSecret.length) {
+    const a = Buffer.from(configuredSecret, 'utf8');
+    const b = Buffer.from(providedSecret, 'utf8');
+    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+      next();
+      return;
+    }
+  }
+  requireAuth(req, res, () => {
+    requireAdmin(req, res, next);
+  });
+}
+
+/**
+ * `x-release-secret` 기반 배치 호출 시 공용 모델 소유자로 기록할 최고관리자 userId를 탐색합니다.
+ */
+async function resolveSeedOwnerUserId(req: AuthenticatedRequest): Promise<number> {
+  if (req.authUser?.userId) {
+    return req.authUser.userId;
+  }
+  const users = await dbStore.listAllUsers();
+  const admins = users.filter((u) => u.role === 'admin').sort((a, b) => a.id - b.id);
+  return admins[0]?.id || 1;
+}
+
+// 공용 베이스 모델 60종 시드 현황 조회 (목표 60 / 등록 수 / 누락 키 / 체급별 집계)
+fittingRouter.get(
+  '/admin/seed-base-models/status',
+  requireSeedAdminAuth,
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const ownerUserId = await resolveSeedOwnerUserId(req);
+      const status = await getSeedBaseModelStatus(ownerUserId);
+      res.json({
+        success: true,
+        ownerUserId,
+        ...status,
+      });
+    } catch (err: any) {
+      res.status(500).json({
+        success: false,
+        error: err?.message || '공용 베이스 모델 시드 현황을 조회하지 못했습니다.',
+      });
+    }
+  }
+);
+
+// 누락된 공용 베이스 모델 배치 생성 (멱등성 보장 · 워커 풀 동시성 1..4)
+fittingRouter.post(
+  '/admin/seed-base-models/batch',
+  requireSeedAdminAuth,
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const ownerUserId = await resolveSeedOwnerUserId(req);
+      const limit = req.body?.limit !== undefined ? Number(req.body.limit) : 5;
+      const concurrency = req.body?.concurrency !== undefined ? Number(req.body.concurrency) : 3;
+      const presetKeys = Array.isArray(req.body?.presetKeys)
+        ? req.body.presetKeys.map((k: unknown) => String(k || '').trim()).filter(Boolean)
+        : undefined;
+
+      const result = await runSeedBaseModelBatch({
+        ownerUserId,
+        reqOrigin: resolveReqOrigin(req),
+        limit,
+        concurrency,
+        presetKeys,
+      });
+
+      res.json({
+        success: true,
+        ownerUserId,
+        ...result,
+      });
+    } catch (err: any) {
+      res.status(400).json({
+        success: false,
+        error: err?.message || '공용 베이스 모델 배치 생성 중 오류가 발생했습니다.',
+      });
+    }
+  }
+);
