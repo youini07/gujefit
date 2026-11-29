@@ -9,7 +9,14 @@
  * 3) 크레딧 차감 없이 100% 무료로 동작하며, 워커 장애·미연동·타임아웃 시 프론트엔드 브라우저 폴백으로 안전하게 넘깁니다.
  */
 
-const NUKKI_TIMEOUT_MS = 60_000;
+const NUKKI_TIMEOUT_MS = 22_000;
+// Cloud Run 워커에 /nukki 엔드포인트가 아직 미배포(404)된 경우 5분간 불필요한 왕복을 차단하는 회로 차단기
+const NUKKI_404_COOLDOWN_MS = 5 * 60 * 1000;
+let nukkiNotFoundUntilMs = 0;
+
+export function resetServerlessNukkiCircuitBreaker(): void {
+  nukkiNotFoundUntilMs = 0;
+}
 
 function stripDataUrlPrefix(raw: string): string {
   const trimmed = String(raw || '').trim();
@@ -50,6 +57,7 @@ export function isServerlessNukkiConfigured(): boolean {
 export interface RunServerlessNukkiParams {
   imageBase64: string;
   bgColorHex?: string;
+  forceRetry?: boolean;
 }
 
 export interface RunServerlessNukkiResult {
@@ -77,6 +85,15 @@ export async function runServerlessNukkiOnServer(
     };
   }
 
+  // 최근 404(미배포) 감지 쿨다운 중이면 네트워크 요청 없이 0ms 만에 즉시 차단(단, 수동 forceRetry 요청은 예외)
+  if (!params.forceRetry && Date.now() < nukkiNotFoundUntilMs) {
+    return {
+      success: false,
+      elapsedMs: 0,
+      error: 'GPU 누끼 엔드포인트 미배포 쿨다운 중입니다.',
+    };
+  }
+
   const cleanBase64 = stripDataUrlPrefix(params.imageBase64);
   if (!cleanBase64) {
     return {
@@ -100,7 +117,7 @@ export async function runServerlessNukkiOnServer(
     headers.Authorization = `Bearer ${workerSecret}`;
   }
 
-  // 콜드스타트 및 최초 birefnet-general VRAM 적재 여유를 포함한 60초 타임아웃 제어
+  // VTON 지연로딩 적용으로 누끼 전용 콜드스타트가 단축되어 22초 타임아웃으로 빠르게 폴백 제어
   const controller = new AbortController();
   const timeoutHandle = setTimeout(() => controller.abort(), NUKKI_TIMEOUT_MS);
 
@@ -123,6 +140,17 @@ export async function runServerlessNukkiOnServer(
       parsed = null;
     }
 
+    if (response.status === 404) {
+      nukkiNotFoundUntilMs = Date.now() + NUKKI_404_COOLDOWN_MS;
+      return {
+        success: false,
+        elapsedMs: Date.now() - startedAt,
+        error:
+          parsed?.error ||
+          'GPU 누끼 엔드포인트(/nukki)가 아직 배포되지 않았습니다 (HTTP 404). 5분간 자동 호출을 일시 중단합니다.',
+      };
+    }
+
     if (response.status === 401 || response.status === 403) {
       return {
         success: false,
@@ -131,6 +159,10 @@ export async function runServerlessNukkiOnServer(
           parsed?.error ||
           'GPU 누끼 워커 인증 시크릿(VTON_WORKER_SECRET)이 일치하지 않습니다.',
       };
+    }
+
+    if (response.ok && parsed?.success) {
+      nukkiNotFoundUntilMs = 0;
     }
 
     if (!response.ok || !parsed?.success || !parsed?.imageBase64) {
@@ -160,7 +192,7 @@ export async function runServerlessNukkiOnServer(
       success: false,
       elapsedMs,
       error: isAbort
-        ? 'GPU 누끼 워커 응답 시간이 초과되었습니다(60초). 브라우저 엔진으로 자동 전환됩니다.'
+        ? 'GPU 누끼 워커 응답 시간이 초과되었습니다(22초). 브라우저 엔진으로 자동 전환됩니다.'
         : `GPU 누끼 워커 통신 오류: ${err?.message || '알 수 없는 네트워크 오류'}`,
     };
   } finally {

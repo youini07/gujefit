@@ -18,7 +18,6 @@ import { apiFetch } from '../lib/api';
 import {
   extractFilesFromDataTransfer,
   isSupportedImageFile,
-  removeBackgroundInBrowser,
 } from '../lib/imageTools';
 import {
   analyzeFilesForBulkUpload,
@@ -311,18 +310,10 @@ export function ProductUploadModal({
         const g = validGroups[i];
         setSubmitProgress({ current: i + 1, total: validGroups.length });
 
-        let nukkiDataUrl: string | undefined = g.nukkiDataUrl;
-        if (g.applyNukki && !nukkiDataUrl && g.photos[0]) {
-          try {
-            nukkiDataUrl = await removeBackgroundInBrowser(g.photos[0].dataUrl, '#FFFFFF');
-          } catch {
-            // 배경제거 실패 시 원본 그대로 계속 진행
-          }
-        }
-
         const realSize = [g.chestWidth.trim(), g.totalLength.trim()].filter(Boolean).join(',');
         const isSample = g.photos[0]?.fileName?.startsWith('sample_');
 
+        // 모달 동기 누끼 대기를 제거하고 applyNukki 플래그를 전달해 서버 백그라운드가 Gemini 분석·디테일컷과 3중 병렬 처리하도록 위임
         await apiFetch('/api/products', {
           method: 'POST',
           body: JSON.stringify({
@@ -333,7 +324,8 @@ export function ProductUploadModal({
               role: 'original',
               label: SHOT_ROLE_LABELS[p.shotRole] || `원본 ${idx + 1}`,
             })),
-            nukkiDataUrl,
+            nukkiDataUrl: g.nukkiDataUrl,
+            applyNukki: g.applyNukki,
             realSize: realSize || (isSample ? '59,71' : ''),
             salePrice: g.salePrice.replace(/[^0-9]/g, '') || (isSample ? '45000' : ''),
             defect: g.defect,
@@ -345,7 +337,7 @@ export function ProductUploadModal({
 
       toast.success(
         `총 ${successCount}개 상품 등록 완료. AI 데이터 생성이 시작되었습니다.`,
-        '약 5~15초 내 브랜드·소재·상품명·8부위 디테일컷이 스튜디오 카드에 반영됩니다.'
+        '약 8~15초 내 브랜드·소재·상품명·누끼·8부위 디테일컷이 스튜디오 카드에 자동 반영됩니다.'
       );
       userTouchedGroupsRef.current = false;
       setStep('checklist');
@@ -704,7 +696,7 @@ export function ProductUploadModal({
                             }
                             className="w-3.5 h-3.5 accent-emerald-600"
                           />
-                          <span>1번 사진 흰배경 누끼 자동생성</span>
+                          <span>1번 사진 흰배경 누끼 자동생성 (백그라운드 병렬)</span>
                         </label>
                       </div>
 

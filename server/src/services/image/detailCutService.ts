@@ -219,28 +219,49 @@ async function renderSlice(sourceImg: any, box: GarmentBox, spec: SliceSpec): Pr
 export async function generateDetailCutsForCloudProduct(params: {
   product: ProductItem;
   reqOrigin?: string;
+  preloadedOriginalBuffers?: Buffer[];
 }): Promise<ProductImageItem[]> {
-  const originals = params.product.images.filter(
-    (img) => img.role === 'original' || img.role === 'main_nukki'
-  );
-  const sourceList = originals.length > 0 ? originals : params.product.images;
-  if (sourceList.length === 0) {
-    throw new Error('디테일컷을 생성할 원본 이미지가 없습니다.');
+  const hasPreloaded =
+    Array.isArray(params.preloadedOriginalBuffers) && params.preloadedOriginalBuffers.length > 0;
+
+  let frontBuf: Buffer;
+  let secondBuf: Buffer | null = null;
+
+  if (hasPreloaded) {
+    // 업로드/분석 큐 메모리에 이미 적재된 원본 버퍼를 직결 사용해 R2 재다운로드를 0ms로 제거합니다.
+    frontBuf = params.preloadedOriginalBuffers![0];
+    secondBuf = params.preloadedOriginalBuffers![1] || null;
+  } else {
+    const originals = params.product.images.filter(
+      (img) => img.role === 'original' || img.role === 'main_nukki'
+    );
+    const sourceList = originals.length > 0 ? originals : params.product.images;
+    if (sourceList.length === 0) {
+      throw new Error('디테일컷을 생성할 원본 이미지가 없습니다.');
+    }
+
+    // 대표 누끼 또는 1번 정면 원본 우선 사용 (미전달 폴백 시에도 앞·뒷면 후보 병렬 다운로드)
+    const frontCandidate =
+      params.product.images.find((i) => i.role === 'original') || sourceList[0];
+    const originalOnly = params.product.images.filter((i) => i.role === 'original');
+
+    const [frontRes, secondRes] = await Promise.all([
+      readImageBufferFromUrl(frontCandidate.url),
+      originalOnly.length >= 2
+        ? readImageBufferFromUrl(originalOnly[1].url).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    frontBuf = frontRes.buffer;
+    secondBuf = secondRes?.buffer || null;
   }
 
-  // 대표 누끼 또는 1번 정면 원본 우선 사용
-  const frontCandidate =
-    params.product.images.find((i) => i.role === 'original') || sourceList[0];
-  const { buffer: frontBuf } = await readImageBufferFromUrl(frontCandidate.url);
   const frontImg = await Jimp.read(frontBuf);
   const frontBox = detectGarmentBox(frontImg);
 
   let backImg: any | null = null;
   let backBox: GarmentBox | null = null;
-  const originalOnly = params.product.images.filter((i) => i.role === 'original');
-  if (originalOnly.length >= 2) {
+  if (secondBuf) {
     try {
-      const { buffer: secondBuf } = await readImageBufferFromUrl(originalOnly[1].url);
       const candImg = await Jimp.read(secondBuf);
       const candBox = detectGarmentBox(candImg);
       if (candBox.fgRatio >= 0.14 && candBox.fgRatio <= 0.89 && candBox.bgColor.std <= 64) {
@@ -251,45 +272,49 @@ export async function generateDetailCutsForCloudProduct(params: {
   }
 
   const specs = buildCollageSpecs(Boolean(backImg && backBox));
-  const createdItems: ProductImageItem[] = [];
+  const batchTs = Date.now();
 
-  for (let i = 0; i < specs.length; i++) {
-    const pair = specs[i];
-    const topSrc = pair.top.source === 'back' && backImg ? backImg : frontImg;
-    const topBox = pair.top.source === 'back' && backBox ? backBox : frontBox;
-    const botSrc = pair.bottom.source === 'back' && backImg ? backImg : frontImg;
-    const botBox = pair.bottom.source === 'back' && backBox ? backBox : frontBox;
+  // 4장 디테일컷 합본 렌더링과 R2 업로드를 병렬 처리하되 specs 배열 순서를 그대로 유지합니다.
+  const createdItems: ProductImageItem[] = await Promise.all(
+    specs.map(async (pair, i) => {
+      const topSrc = pair.top.source === 'back' && backImg ? backImg : frontImg;
+      const topBox = pair.top.source === 'back' && backBox ? backBox : frontBox;
+      const botSrc = pair.bottom.source === 'back' && backImg ? backImg : frontImg;
+      const botBox = pair.bottom.source === 'back' && backBox ? backBox : frontBox;
 
-    const topSlice = await renderSlice(topSrc, topBox, pair.top);
-    const botSlice = await renderSlice(botSrc, botBox, pair.bottom);
+      const [topSlice, botSlice] = await Promise.all([
+        renderSlice(topSrc, topBox, pair.top),
+        renderSlice(botSrc, botBox, pair.bottom),
+      ]);
 
-    const canvas = new Jimp({
-      width: COLLAGE_WIDTH,
-      height: COLLAGE_HEIGHT,
-      color: 0xffffffff,
-    });
-    canvas.composite(topSlice, 0, 0);
-    canvas.composite(botSlice, 0, SLICE_HEIGHT + DIVIDER_HEIGHT);
+      const canvas = new Jimp({
+        width: COLLAGE_WIDTH,
+        height: COLLAGE_HEIGHT,
+        color: 0xffffffff,
+      });
+      canvas.composite(topSlice, 0, 0);
+      canvas.composite(botSlice, 0, SLICE_HEIGHT + DIVIDER_HEIGHT);
 
-    const jpegBuf = await canvas.getBuffer('image/jpeg', { quality: 92 });
-    const uploaded = await uploadImageBuffer({
-      username: params.product.username,
-      folderKey: params.product.productCode,
-      buffer: jpegBuf,
-      mimeType: 'image/jpeg',
-      filePrefix: `detail_cut_${i + 1}`,
-      reqOrigin: params.reqOrigin,
-    });
+      const jpegBuf = await canvas.getBuffer('image/jpeg', { quality: 92 });
+      const uploaded = await uploadImageBuffer({
+        username: params.product.username,
+        folderKey: params.product.productCode,
+        buffer: jpegBuf,
+        mimeType: 'image/jpeg',
+        filePrefix: `detail_cut_${i + 1}`,
+        reqOrigin: params.reqOrigin,
+      });
 
-    createdItems.push({
-      id: `detail_${Date.now()}_${i + 1}`,
-      url: uploaded.url,
-      role: 'detail_cut',
-      label: pair.label,
-      isMain: false,
-      mimeType: 'image/jpeg',
-    });
-  }
+      return {
+        id: `detail_${batchTs}_${i + 1}`,
+        url: uploaded.url,
+        role: 'detail_cut' as const,
+        label: pair.label,
+        isMain: false,
+        mimeType: 'image/jpeg',
+      };
+    })
+  );
 
   return createdItems;
 }

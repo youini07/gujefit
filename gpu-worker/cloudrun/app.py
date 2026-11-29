@@ -175,10 +175,17 @@ def _get_nukki_session() -> Any:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """
-    Cloud Run 컨테이너 기동 시점에 가중치를 GPU로 선로딩합니다.
-    선로딩이 끝난 뒤 Uvicorn이 요청 수신을 시작하므로 첫 사용자 요청 지연을 최소화합니다.
+    Cloud Run 컨테이너 기동 시점에 무거운 2GB FASHN VTON 가중치를 블로킹 선로딩하지 않고
+    GPU 장치 이름만 경량 확인한 뒤 즉시 서버를 기동합니다.
+    - `/nukki` 요청이 VTON 2GB 적재를 기다리지 않도록 콜드스타트를 단축합니다.
+    - 2GB VTON 모델은 `/tryon` 첫 요청 시 `_run_tryon_sync()` 내부의 `_load_pipeline()`에서 지연 로딩됩니다.
     """
-    _load_pipeline()
+    _state.gpu_name = (
+        torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU"
+    )
+    print(
+        f"[GujefitVTON] 경량 기동 완료 (VTON 지연로딩 활성화) | GPU={_state.gpu_name}"
+    )
     yield
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
@@ -341,7 +348,7 @@ def _run_tryon_sync(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
             except (TypeError, ValueError):
                 seed_val = None
 
-        # 4) 예외적으로 lifespan 밖에서 호출된 경우에도 파이프라인이 준비되도록 보장
+        # 4) VTON 지연 로딩 보장: /tryon 첫 요청 시 GPU VRAM에 1회 적재
         if _state.pipeline is None:
             _load_pipeline()
 
@@ -539,6 +546,7 @@ async def health_check() -> dict[str, Any]:
         "ok": True,
         "service": SERVICE_NAME,
         "gpu": _state.gpu_name,
+        "vtonLazyLoad": True,
         "pipelineLoaded": bool(_state.pipeline is not None),
         "nukkiModel": "birefnet-general",
         "nukkiLoaded": bool(_state.nukki_session is not None),

@@ -290,8 +290,9 @@ async function tryServerGpuNukki(
   const token = getAuthToken();
   if (!token) return null;
 
+  // 서버 22초 타임아웃보다 2초 여유를 두어 서버의 JSON 응답을 먼저 수신하도록 24초로 정렬
   const controller = new AbortController();
-  const timeoutHandle = setTimeout(() => controller.abort(), 55_000);
+  const timeoutHandle = setTimeout(() => controller.abort(), 24_000);
   try {
     const res = await fetch('/api/products/nukki-gpu', {
       method: 'POST',
@@ -325,7 +326,7 @@ async function tryServerGpuNukki(
   } catch (err: any) {
     console.warn(
       '[GujefitNukki] GPU 누끼 통신 실패 — 2순위 브라우저 엔진으로 자동 전환합니다:',
-      err?.name === 'AbortError' ? '요청 시간 초과(55초)' : err?.message || err
+      err?.name === 'AbortError' ? '요청 시간 초과(24초)' : err?.message || err
     );
     return null;
   } finally {
@@ -403,9 +404,10 @@ async function removeBackgroundWithBrowserFallback(
     }
 
     // 1) 알파 경계 정제(Alpha Edge Cleanup & Defringe) + 타이트 크롭 바운딩 박스 산출
-    // - alpha < 26: 미세 배경 잔상 완전 제거
+    // - 어두운 후드 목선·지퍼 틈새가 과도하게 뚫리거나 깎이지 않도록 임계값(14) 및 선형 보간으로 완화
+    // - alpha < 14: 미세 배경 잔상 완전 제거
     // - alpha > 235: 의류 내부 완전 불투명 고정
-    // - 26 <= alpha <= 235: 인접 불투명 전경 픽셀 색으로 디프린지해 어두운 바닥·벽면 번짐 억제
+    // - 14 <= alpha <= 235: 인접 불투명 전경 픽셀 색으로 디프린지해 어두운 바닥·벽면 번짐 억제
     let minX = w;
     let minY = h;
     let maxX = 0;
@@ -417,13 +419,13 @@ async function removeBackgroundWithBrowserFallback(
         const a = origData[idx + 3];
 
         let nextA: number;
-        if (a < 26) {
+        if (a < 14) {
           nextA = 0;
         } else if (a > 235) {
           nextA = 255;
         } else {
-          const normA = (a - 26) / (235 - 26);
-          let cleanedA = Math.round(Math.pow(normA, 1.15) * 255);
+          const normA = (a - 14) / (235 - 14);
+          let cleanedA = Math.round(normA * 255);
 
           // 3x3 인접 불투명 전경 픽셀 평균 색으로 반투명 경계의 어두운 배경 번짐(fringe) 억제
           let sumR = 0;

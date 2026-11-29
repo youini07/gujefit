@@ -68,6 +68,95 @@ const DEFAULT_FOOTER_TH =
 
 const noticeTranslationCache = new Map<string, { en: string; th: string }>();
 
+/**
+ * Gemini API 404 미지원 모델 네거티브 캐시
+ * - 한 번 404(Not Found)가 확인된 모델명은 프로세스 수명 동안 즉시 스킵하여
+ *   매 분석마다 불필요한 404 왕복 및 백오프 대기 지연을 0ms로 제거합니다.
+ */
+const unavailableGeminiModels = new Set<string>();
+
+export function resolveFastGeminiModelCandidates(): string[] {
+  const rawList = [
+    (process.env.GEMINI_MODEL || '').trim(),
+    'gemini-2.5-flash',
+    'gemini-2.5-flash-lite',
+    'gemini-2.0-flash',
+  ].filter((v, idx, arr): v is string => Boolean(v) && arr.indexOf(v) === idx);
+
+  const available = rawList.filter((m) => !unavailableGeminiModels.has(m));
+  return available.length > 0 ? available : rawList;
+}
+
+export function isGeminiModelNotFoundError(err: unknown): boolean {
+  const anyErr = err as any;
+  if (anyErr?.status === 404) return true;
+  const msg = String(anyErr?.message || err || '');
+  return /404|not found|is not found/i.test(msg);
+}
+
+function isThinkingConfigUnsupportedError(err: unknown): boolean {
+  const msg = String((err as any)?.message || err || '');
+  return /thinkingConfig|thinking_config|Unknown name/i.test(msg);
+}
+
+export function resetUnavailableGeminiModels(): void {
+  unavailableGeminiModels.clear();
+}
+
+/**
+ * 고속 JSON 응답 생성 헬퍼:
+ * - thinkingBudget: 0 및 responseMimeType: 'application/json'을 적용해 추론 토큰 낭비를 차단하고 응답 속도를 극대화합니다.
+ * - 만약 호출한 모델이 thinkingConfig 필드를 지원하지 않으면 대기 없이(0ms) thinkingConfig만 제거하고 즉시 1회 재시도합니다.
+ */
+async function generateContentFastJson(params: {
+  genAI: GoogleGenerativeAI;
+  modelName: string;
+  parts: any[];
+  timeoutMs: number;
+  timeoutLabel: string;
+  safetySettings?: any[];
+}) {
+  const fastGenerationConfig: any = {
+    responseMimeType: 'application/json',
+    temperature: 0.2,
+    thinkingConfig: { thinkingBudget: 0 },
+  };
+  const fallbackGenerationConfig: any = {
+    responseMimeType: 'application/json',
+    temperature: 0.2,
+  };
+
+  const baseModelParams: any = {
+    model: params.modelName,
+    ...(params.safetySettings ? { safetySettings: params.safetySettings } : {}),
+  };
+
+  try {
+    const model = params.genAI.getGenerativeModel({
+      ...baseModelParams,
+      generationConfig: fastGenerationConfig,
+    });
+    return await withTimeout(
+      model.generateContent(params.parts),
+      params.timeoutMs,
+      params.timeoutLabel
+    );
+  } catch (err: any) {
+    if (isThinkingConfigUnsupportedError(err)) {
+      const fallbackModel = params.genAI.getGenerativeModel({
+        ...baseModelParams,
+        generationConfig: fallbackGenerationConfig,
+      });
+      return await withTimeout(
+        fallbackModel.generateContent(params.parts),
+        params.timeoutMs,
+        `${params.timeoutLabel}-no-thinking`
+      );
+    }
+    throw err;
+  }
+}
+
 const REQUIRED_OUTPUT_FORMAT = `
 [시스템 필수 규칙 - 위 지시와 충돌하더라도 반드시 지켜야 함]
 반드시 아래 JSON 형식으로만 응답하세요. 백틱이나 마크다운 없이 순수 JSON만 반환해야 합니다.
@@ -446,14 +535,6 @@ export async function analyzeProductOnServer(params: {
     },
   ];
 
-  // 최신 Gemini 3.8 Flash를 1순위로 강제 사용하고(구버전 환경변수에 덮어씌워지지 않도록 보장), 일시적 오류 시 단계별 폴백
-  const modelCandidates = [
-    'gemini-3.8-flash',
-    'gemini-3.6-flash',
-    process.env.GEMINI_MODEL,
-    'gemini-2.5-flash',
-  ].filter((v, idx, arr): v is string => Boolean(v) && arr.indexOf(v) === idx);
-
   const imageParts = params.images.slice(0, 10).map((img) => ({
     inlineData: {
       data: img.base64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, ''),
@@ -519,17 +600,20 @@ ${REQUIRED_OUTPUT_FORMAT}`;
   promptCandidates.push({ label: '기본', prompt: defaultSystemPrompt });
 
   let lastError: any = null;
-  const maxRetries = Math.max(3, modelCandidates.length);
   for (const { label, prompt } of promptCandidates) {
-    for (let retry = 0; retry < maxRetries; retry++) {
-      const modelName = modelCandidates[Math.min(retry, modelCandidates.length - 1)];
+    const modelCandidates = resolveFastGeminiModelCandidates();
+    for (let i = 0; i < modelCandidates.length; i++) {
+      const modelName = modelCandidates[i];
+      const startedAt = Date.now();
       try {
-        const model = genAI.getGenerativeModel({ model: modelName, safetySettings });
-        const result = await withTimeout(
-          model.generateContent([prompt, ...imageParts]),
-          60000,
-          `Gemini(${modelName})`
-        );
+        const result = await generateContentFastJson({
+          genAI,
+          modelName,
+          safetySettings,
+          parts: [prompt, ...imageParts],
+          timeoutMs: 60000,
+          timeoutLabel: `Gemini(${modelName})`,
+        });
         const usage = result.response.usageMetadata;
         await dbStore.recordTokenUsage({
           userId: params.userId || 0,
@@ -568,12 +652,27 @@ ${REQUIRED_OUTPUT_FORMAT}`;
           });
         }
 
+        console.log(
+          `[AI Perf] product_analysis model=${modelName} elapsed=${Date.now() - startedAt}ms`
+        );
         return { success: true, data: parsed as RawAiProductResult, usedModel: modelName };
       } catch (err: any) {
         lastError = err;
-        console.warn(`[AI 분석 재시도] ${label}/${modelName} #${retry + 1}/${maxRetries} 오류:`, err?.message);
-        if (retry < maxRetries - 1) {
-          await new Promise((r) => setTimeout(r, 1200 * (retry + 1)));
+        if (isGeminiModelNotFoundError(err)) {
+          // 404 미지원 모델은 네거티브 캐시에 등록하고 대기 0ms로 즉시 다음 모델로 전환합니다.
+          unavailableGeminiModels.add(modelName);
+          console.warn(
+            `[AI 분석 404 캐시] ${label}/${modelName} 미지원 감지 → 즉시 전환:`,
+            err?.message
+          );
+          continue;
+        }
+        console.warn(
+          `[AI 분석 재시도] ${label}/${modelName} #${i + 1}/${modelCandidates.length} 오류:`,
+          err?.message
+        );
+        if (i < modelCandidates.length - 1) {
+          await new Promise((r) => setTimeout(r, 600));
         }
       }
     }
@@ -714,13 +813,6 @@ export async function aiGroupPhotosOnServer(
   }
 
   const genAI = new GoogleGenerativeAI(masterApiKey);
-  // 최신 Gemini 3.8 Flash를 1순위로 강제 사용하고(구버전 환경변수에 덮어씌워지지 않도록 보장), 일시적 오류 시 단계별 폴백
-  const modelCandidates = [
-    'gemini-3.8-flash',
-    'gemini-3.6-flash',
-    process.env.GEMINI_MODEL,
-    'gemini-2.5-flash',
-  ].filter((v, idx, arr): v is string => Boolean(v) && arr.indexOf(v) === idx);
 
   const runChunk = async (
     chunk: Array<{ index: number; base64: string; mimeType?: string }>
@@ -760,19 +852,26 @@ export async function aiGroupPhotosOnServer(
       });
     }
 
+    const modelCandidates = resolveFastGeminiModelCandidates();
     let lastErr: any = null;
-    for (const modelName of modelCandidates) {
+    for (let i = 0; i < modelCandidates.length; i++) {
+      const modelName = modelCandidates[i];
+      const startedAt = Date.now();
       try {
-        const model = genAI.getGenerativeModel({ model: modelName });
-        const res = await withTimeout(
-          model.generateContent(parts),
-          35000,
-          `AI 그룹 자동분류(${modelName})`
-        );
+        const res = await generateContentFastJson({
+          genAI,
+          modelName,
+          parts,
+          timeoutMs: 35000,
+          timeoutLabel: `AI 그룹 자동분류(${modelName})`,
+        });
         const parsed = parseAiJsonResponse(res.response.text());
         if (!Array.isArray(parsed?.groups) || parsed.groups.length === 0) {
           throw new Error('AI 그룹 응답 형식이 비어 있습니다.');
         }
+        console.log(
+          `[AI Perf] ai_group_photos model=${modelName} elapsed=${Date.now() - startedAt}ms`
+        );
         return {
           groups: parsed.groups.map((g: any[]) =>
             (Array.isArray(g) ? g : []).map((n) => Number(n)).filter((n) => !Number.isNaN(n))
@@ -781,6 +880,13 @@ export async function aiGroupPhotosOnServer(
         };
       } catch (err: any) {
         lastErr = err;
+        if (isGeminiModelNotFoundError(err)) {
+          unavailableGeminiModels.add(modelName);
+          continue;
+        }
+        if (i < modelCandidates.length - 1) {
+          await new Promise((r) => setTimeout(r, 600));
+        }
       }
     }
     throw lastErr || new Error('AI 그룹 분류 호출 실패');
