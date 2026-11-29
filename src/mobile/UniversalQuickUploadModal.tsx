@@ -78,6 +78,7 @@ export function UniversalQuickUploadModal({
     setIsPreloading(true);
 
     const token = getAuthToken();
+    const safeCode = (product.productCode || '').trim() || String(product.seqNum || product.id);
     let cancelled = false;
     const createdBlobUrls: string[] = [];
 
@@ -91,7 +92,7 @@ export function UniversalQuickUploadModal({
           const blob = await res.blob();
           const blobUrl = URL.createObjectURL(blob);
           createdBlobUrls.push(blobUrl);
-          const fname = `item_${product.productCode}_${String(idx + 1).padStart(2, '0')}.jpg`;
+          const fname = `item_${safeCode}_${String(idx + 1).padStart(2, '0')}.jpg`;
           const fileObj = new File([blob], fname, { type: blob.type || 'image/jpeg' });
           return {
             idx,
@@ -128,11 +129,18 @@ export function UniversalQuickUploadModal({
   const activePresetInfo =
     PLATFORM_PRESETS.find((p) => p.key === preset) || PLATFORM_PRESETS[0];
 
-  const formattedTitle = formatMarketTitleWithCode(
-    product.productName,
-    product.productCode,
-    activePresetInfo.maxTitleLen
-  );
+  const explicitWarehouseCode = (product.productCode || '').trim();
+  const safeCode = explicitWarehouseCode || String(product.seqNum || product.id);
+  const includeCodeInTitle = product.includeCodeInTitle !== false;
+  // 마켓 제목에는 사용자가 명시 입력한 관리품번과 표기 ON 상태일 때만 (No-관리품번)을 부착합니다.
+  const formattedTitle =
+    includeCodeInTitle && explicitWarehouseCode
+      ? formatMarketTitleWithCode(
+          product.productName,
+          explicitWarehouseCode,
+          activePresetInfo.maxTitleLen
+        )
+      : product.productName;
 
   const realParts = product.realSize
     .split(',')
@@ -191,7 +199,7 @@ export function UniversalQuickUploadModal({
       setTimeout(() => {
         const a = document.createElement('a');
         a.href = item.blobUrl;
-        a.download = `gujefit_${product.productCode}_${i + 1}.jpg`;
+        a.download = `gujefit_${safeCode}_${i + 1}.jpg`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
@@ -225,7 +233,7 @@ export function UniversalQuickUploadModal({
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="text-[11px] font-bold text-emerald-400">
-              #{product.productCode} · 모바일 수동 업로드
+              #{safeCode} · 모바일 수동 업로드
             </div>
             <h3 className="text-base font-extrabold text-white line-clamp-1">
               {product.productName}

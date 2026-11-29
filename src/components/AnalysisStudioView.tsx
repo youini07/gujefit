@@ -82,7 +82,6 @@ function StudioProductCard({
   );
   const [researchingPrice, setResearchingPrice] = useState(false);
   const [showPriceSources, setShowPriceSources] = useState(false);
-  const [autoCodeInTitle, setAutoCodeInTitle] = useState(true);
   const [showChannelPreview, setShowChannelPreview] = useState(false);
   const [showDescDrawer, setShowDescDrawer] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -110,6 +109,7 @@ function StudioProductCard({
         method: 'PUT',
         body: JSON.stringify({
           productCode: nextCode,
+          includeCodeInTitle: draft.includeCodeInTitle !== false,
           styleCode: (draft.styleCode || '').trim(),
           productName: draft.productName,
           salePrice: draft.salePrice,
@@ -224,13 +224,13 @@ function StudioProductCard({
     draft.category || '상의 > 티셔츠',
     draft.targetGroup || draft.gender
   );
-  const previewFinalTitle = autoCodeInTitle
-    ? formatMarketTitleWithCode(
-        draft.productName,
-        (draft.productCode || '').trim() || String(product.seqNum),
-        50
-      )
-    : draft.productName;
+  const explicitWarehouseCode = (draft.productCode || '').trim();
+  const includeCodeInTitle = draft.includeCodeInTitle !== false;
+  // 실제 엑셀·구제로 출력과 동일하게 사용자가 관리품번을 입력하고 표기 ON인 경우에만 (No-관리품번)을 미리보기에 붙입니다.
+  const previewFinalTitle =
+    includeCodeInTitle && explicitWarehouseCode
+      ? formatMarketTitleWithCode(draft.productName, explicitWarehouseCode, 50)
+      : draft.productName;
 
   const hasHttpsThumbnail =
     typeof product.thumbnailUrl === 'string' && /^https:\/\//i.test(product.thumbnailUrl.trim());
@@ -382,12 +382,15 @@ function StudioProductCard({
 
         {/* 우측 상품 분석 데이터 구조화 인라인 폼 */}
         <div className="flex-1 min-w-0 w-full space-y-2.5">
-          {/* 1행: 상품명 + 코드 표기 토글 */}
+          {/* 1행: 상품명 + 관리품번 표기 토글 */}
           <div>
             <div className="flex items-center justify-between gap-2 mb-1">
               <label className="text-[11px] font-extrabold text-slate-700">상품명</label>
               <span className="text-[11px] text-slate-400 truncate max-w-[70%]">
                 마켓 출력: <strong className="text-slate-600">{previewFinalTitle}</strong>
+                {includeCodeInTitle && !explicitWarehouseCode && (
+                  <span className="ml-1 text-slate-400">(관리품번 미입력)</span>
+                )}
               </span>
             </div>
             <div className="flex gap-1.5">
@@ -400,16 +403,16 @@ function StudioProductCard({
               />
               <button
                 type="button"
-                onClick={() => setAutoCodeInTitle((v) => !v)}
-                title="엑셀 내보내기 및 원클릭 복사 시 상품명 뒤에 (No-코드) 자동 표기 여부"
+                onClick={() => updateField('includeCodeInTitle', !includeCodeInTitle)}
+                title="오픈마켓 엑셀·구제로 업로드 시 상품명 뒤에 (No-관리품번) 자동 표기 여부 (관리품번 미입력 시 미표기)"
                 className={`px-2.5 py-1 rounded-lg border text-[10px] font-extrabold leading-tight shrink-0 cursor-pointer ${
-                  autoCodeInTitle
+                  includeCodeInTitle
                     ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
                     : 'border-slate-200 bg-slate-50 text-slate-400'
                 }`}
               >
-                <div>{autoCodeInTitle ? 'ON' : 'OFF'}</div>
-                <div className="text-[9px] font-semibold">코드표기</div>
+                <div>{includeCodeInTitle ? 'ON' : 'OFF'}</div>
+                <div className="text-[9px] font-semibold">관리품번표기</div>
               </button>
             </div>
           </div>

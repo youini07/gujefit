@@ -128,7 +128,8 @@ export function MobileApp({
         method: 'PUT',
         body: JSON.stringify({ status: 'sold', salePlatform: '모바일마켓' }),
       });
-      toast.success(`#${p.productCode} 판매완료 처리됨 (구제로 품절 반영)`);
+      const codeLabel = `코드 #${p.seqNum}${p.productCode?.trim() ? ` · ${p.productCode.trim()}` : ''}`;
+      toast.success(`${codeLabel} 판매완료 처리됨 (구제로 품절 반영)`);
       onRefreshAll();
     } catch (err: any) {
       toast.error('처리 실패', err?.message);
@@ -305,7 +306,9 @@ export function MobileApp({
               <div className="flex-1 min-w-0 flex flex-col justify-between">
                 <div>
                   <div className="text-[11px] text-emerald-400 font-bold truncate">
-                    #{p.productCode} · {p.brand || 'VINTAGE'} · {p.size || 'FREE'}
+                    코드 #{p.seqNum}
+                    {p.productCode?.trim() ? ` · ${p.productCode.trim()}` : ''} ·{' '}
+                    {p.brand || 'VINTAGE'} · {p.size || 'FREE'}
                   </div>
                   <div className="text-sm font-bold text-white line-clamp-1 mt-0.5">
                     {p.productName}
@@ -360,7 +363,8 @@ export function MobileApp({
             >
               <div className="flex justify-between gap-2 font-bold text-white">
                 <span className="line-clamp-1">
-                  #{o.productCode} {o.productName}
+                  {o.productCode?.trim() ? `#${o.productCode.trim()} ` : ''}
+                  {o.productName}
                 </span>
                 <span
                   className={`shrink-0 ${

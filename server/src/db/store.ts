@@ -250,11 +250,12 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
           if (typeof u.kakaoId !== 'string') u.kakaoId = '';
         }
       }
-      // 구버전 로컬 JSON 상품 레코드에 2단계 추천가격 필드(styleCode·priceResearch)가 없어도 안전하게 보정합니다.
+      // 구버전 로컬 JSON 상품 레코드에 신규 필드(styleCode·priceResearch·includeCodeInTitle)가 없어도 안전하게 보정합니다.
       if (Array.isArray(parsed.products)) {
         for (const p of parsed.products) {
           if (typeof p.styleCode !== 'string') p.styleCode = '';
           if (p.priceResearch === undefined) p.priceResearch = null;
+          if (typeof p.includeCodeInTitle !== 'boolean') p.includeCodeInTitle = true;
         }
       }
       localDbMemory = parsed;
@@ -385,12 +386,13 @@ function serializePriceResearch(value: PriceResearchResult | null | undefined): 
 }
 
 /**
- * 구버전 로컬 JSON 상품 레코드에 신규 필드(styleCode, priceResearch)가 누락된 경우
+ * 구버전 로컬 JSON 상품 레코드에 신규 필드(styleCode, priceResearch, includeCodeInTitle)가 누락된 경우
  * PostgreSQL 응답과 100% 동일한 스키마로 읽히도록 안전 정규화합니다.
  */
 function normalizeLocalProduct(product: ProductItem): ProductItem {
   return {
     ...product,
+    includeCodeInTitle: product.includeCodeInTitle !== false,
     styleCode: typeof product.styleCode === 'string' ? product.styleCode : '',
     priceResearch: parsePriceResearchJson(product.priceResearch),
   };
@@ -409,6 +411,7 @@ function mapPgRowToProduct(row: any): ProductItem {
     userId: Number(row.user_id),
     username: String(row.username || ''),
     productCode: String(row.product_code || ''),
+    includeCodeInTitle: row.include_code_in_title !== false,
     seqNum: Number(row.seq_num || 1),
     analysisStatus: (row.analysis_status as any) || 'done',
     analysisError: String(row.analysis_error || ''),
@@ -1569,9 +1572,11 @@ export const dbStore = {
     salePrice: number;
     manualCodePrefix?: string;
     manualProductCode?: string;
+    includeCodeInTitle?: boolean;
   }): Promise<ProductItem> {
     const nowIso = new Date().toISOString();
     const cleanManualCode = String(params.manualProductCode || '').trim().slice(0, 60);
+    const includeCodeInTitle = params.includeCodeInTitle !== false;
 
     if (hasPostgresConfig) {
       const seqRes = await queryPg(
@@ -1590,8 +1595,8 @@ export const dbStore = {
         `INSERT INTO products (
            user_id, username, product_code, seq_num, analysis_status, status,
            product_name, real_size, condition, defect, authenticity, sale_price,
-           images_json, thumbnail_url, style_code, price_research_json
-         ) VALUES ($1,$2,$3,$4,'analyzing','onsale',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+           images_json, thumbnail_url, style_code, price_research_json, include_code_in_title
+         ) VALUES ($1,$2,$3,$4,'analyzing','onsale',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
          RETURNING *`,
         [
           params.userId,
@@ -1608,6 +1613,7 @@ export const dbStore = {
           thumb,
           '',
           '',
+          includeCodeInTitle,
         ]
       );
       markUserCatalogUpdated(params.userId);
@@ -1630,6 +1636,7 @@ export const dbStore = {
       userId: params.userId,
       username: params.username,
       productCode: tempCode,
+      includeCodeInTitle,
       seqNum: nextSeq,
       analysisStatus: 'analyzing',
       analysisError: '',
@@ -1733,6 +1740,11 @@ export const dbStore = {
         patch.productCode !== undefined
           ? String(patch.productCode ?? '').trim().slice(0, 60)
           : String(existing.productCode || ''),
+      // false를 명시적으로 저장할 수 있도록 || 연산자 대신 엄격 비교(!== false)를 사용합니다.
+      includeCodeInTitle:
+        patch.includeCodeInTitle !== undefined
+          ? Boolean(patch.includeCodeInTitle)
+          : existing.includeCodeInTitle !== false,
       styleCode:
         patch.styleCode !== undefined
           ? String(patch.styleCode ?? '').trim().slice(0, 120)
@@ -1789,8 +1801,9 @@ export const dbStore = {
            material = $34,
            style_code = $35,
            price_research_json = $36,
+           include_code_in_title = $37,
            updated_at = CURRENT_TIMESTAMP
-         WHERE id = $37 AND user_id = $38
+         WHERE id = $38 AND user_id = $39
          RETURNING *`,
         [
           merged.productCode,
@@ -1829,6 +1842,7 @@ export const dbStore = {
           merged.material || '',
           merged.styleCode || '',
           serializePriceResearch(merged.priceResearch),
+          merged.includeCodeInTitle !== false,
           productId,
           userId,
         ]

@@ -125,6 +125,8 @@ export interface ProductItem {
   userId: number;
   username: string;
   productCode: string;
+  /** 마켓 상품명 끝 `(No-관리품번)` 자동 표기 여부 (미설정 시 true, false면 미표기) */
+  includeCodeInTitle?: boolean;
   seqNum: number;
   analysisStatus: AnalysisStatus;
   analysisError?: string;

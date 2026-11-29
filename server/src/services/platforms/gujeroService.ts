@@ -1,6 +1,10 @@
 import { google } from 'googleapis';
 import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
-import { computeSafeGujeroDiscountedPrice, parseSafeKrwInteger } from '../../../../shared/priceUtils.js';
+import {
+  computeSafeGujeroDiscountedPrice,
+  formatMarketTitleWithCode,
+  parseSafeKrwInteger,
+} from '../../../../shared/priceUtils.js';
 import { readImageBufferFromUrl } from '../../storage/storageService.js';
 import type { ProductImageItem, ProductItem, UserProfile } from '../../../../shared/types.js';
 
@@ -116,6 +120,13 @@ function buildGujeroWebsiteRow(params: {
   const kstDate = new Date(Date.now() + 9 * 60 * 60 * 1000);
   const regDate = `'${kstDate.getUTCMonth() + 1}. ${kstDate.getUTCDate()}`;
 
+  // 상품명(N열)에는 표기 ON + 관리품번(productCode)이 입력된 경우에만 `(No-관리품번)`을 부착합니다 (seqNum 미사용).
+  const titleCode =
+    product.includeCodeInTitle === false ? '' : String(product.productCode || '').trim();
+  const displayTitle = titleCode
+    ? formatMarketTitleWithCode(product.productName, titleCode, 100)
+    : String(product.productName || '').trim();
+
   return [
     masterCode, // 0 (A): code (마스터 상품코드)
     vendorId, // 1 (B): vendor_code (입점 매장 아이디)
@@ -130,7 +141,7 @@ function buildGujeroWebsiteRow(params: {
     product.brand || 'Unknown', // 10 (K): brand
     product.authenticity || '정가품모름', // 11 (L): authenticity
     product.category || '', // 12 (M): category
-    product.productName || '', // 13 (N): name (상품명)
+    displayTitle, // 13 (N): name (상품명)
     product.size || '', // 14 (O): size (표기사이즈)
     product.realSize || '', // 15 (P): actual_size (실측사이즈)
     product.condition || '사용감 적음', // 16 (Q): condition (상태등급)

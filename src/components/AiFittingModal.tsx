@@ -542,6 +542,8 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
             ? `스탠다드 VTON ${standardResult ? '다시 ' : ''}생성하기 (${standardCreditCost}크레딧)`
             : `프리미엄 실사 ${premiumResult ? '다시 ' : ''}생성하기 (${premiumCreditCost}크레딧)`;
 
+  const displayCode = (product.productCode || '').trim() || `#${product.seqNum}`;
+
   return (
     <div
       className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4"
@@ -559,7 +561,7 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
               <span>AI 모델 착샷 스튜디오</span>
             </h3>
             <p className="text-xs text-slate-500 mt-0.5 truncate">
-              [{product.productCode}] {product.productName} · 실측({product.realSize || '자동추정'})
+              [{displayCode}] {product.productName} · 실측({product.realSize || '자동추정'})
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">

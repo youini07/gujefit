@@ -122,6 +122,7 @@ export async function initPostgresSchema(): Promise<void> {
       bunjang_exported_at VARCHAR(60) DEFAULT '',
       style_code VARCHAR(120) DEFAULT '',
       price_research_json TEXT DEFAULT '',
+      include_code_in_title BOOLEAN DEFAULT true,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
@@ -230,6 +231,11 @@ export async function initPostgresSchema(): Promise<void> {
   await queryPg(
     `ALTER TABLE products ADD COLUMN IF NOT EXISTS style_code VARCHAR(120) DEFAULT '';
      ALTER TABLE products ADD COLUMN IF NOT EXISTS price_research_json TEXT DEFAULT '';`
+  ).catch(() => {});
+
+  // 마켓 상품명 관리품번 표기 ON/OFF(include_code_in_title) 컬럼 무중단 마이그레이션
+  await queryPg(
+    `ALTER TABLE products ADD COLUMN IF NOT EXISTS include_code_in_title BOOLEAN DEFAULT true;`
   ).catch(() => {});
 
   // 카카오 OAuth 연동용 kakao_id 컬럼 및 조회 인덱스 무중단 마이그레이션

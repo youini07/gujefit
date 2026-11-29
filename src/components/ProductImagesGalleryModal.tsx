@@ -104,7 +104,10 @@ export function ProductImagesGalleryModal({
         {/* 헤더 */}
         <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <div className="text-xs font-bold text-emerald-700">#{product.productCode} 이미지 검수</div>
+            <div className="text-xs font-bold text-emerald-700">
+              코드 #{product.seqNum}
+              {product.productCode?.trim() ? ` · 관리품번 ${product.productCode.trim()}` : ''} 이미지 검수
+            </div>
             <h3 className="text-base sm:text-lg font-extrabold text-slate-900">
               {product.productName}
             </h3>
