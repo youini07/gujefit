@@ -14,6 +14,7 @@ import { platformRouter } from './routes/platformRoutes.js';
 import { shippingRouter } from './routes/shippingRoutes.js';
 import { adminRouter } from './routes/adminRoutes.js';
 import { pcHelperRouter } from './routes/pcHelperRoutes.js';
+import { startAutomationScheduler } from './services/automationScheduler.js';
 
 dotenv.config();
 
@@ -181,6 +182,8 @@ if (isDirectRun) {
     .then((app) => {
       app.listen(PORT, () => {
         console.log(`🚀 [GUJEFIT Server] http://localhost:${PORT} 에서 실행 중입니다.`);
+        // KST 멀티마켓 자동화 스케줄러 기동 (싱글톤 + timer.unref()로 정상 종료 보장)
+        startAutomationScheduler();
       });
     })
     .catch((err) => {

@@ -23,7 +23,7 @@ import { removeBackgroundInBrowser } from '../lib/imageTools';
 import { formatMarketTitleWithCode } from '../../shared/priceUtils';
 import { getChannelPlacementPreview, STANDARD_CATEGORIES } from '../../shared/categories';
 import type {
-  AutoUploadAction,
+  AutoUploadBatchAction,
   PriceResearchResult,
   ProductItem,
   TargetGroup,
@@ -38,11 +38,8 @@ interface AnalysisStudioViewProps {
   onOpenGallery: (product: ProductItem) => void;
   onOpenFitting: (product: ProductItem) => void;
   onTrySampleUpload: () => void;
-  onRunChannelAction?: (
-    channel: WorkspaceChannelKey,
-    action: AutoUploadAction,
-    productIds: number[]
-  ) => Promise<void>;
+  onRunChannelAction?: (channel: WorkspaceChannelKey, action: AutoUploadBatchAction, productIds: number[]) => Promise<void>;
+  onRequestMarkSold?: (product: ProductItem) => void;
   busyChannel?: string | null;
 }
 
@@ -77,22 +74,14 @@ function getMatchStrategyMeta(strategy: PriceResearchResult['matchStrategy']): {
 }
 
 function StudioProductCard({
-  product,
-  onRefresh,
-  onOpenGallery,
-  onOpenFitting,
-  onRunChannelAction,
-  busyChannel,
+  product, onRefresh, onOpenGallery, onOpenFitting, onRunChannelAction, onRequestMarkSold, busyChannel,
 }: {
   product: ProductItem;
   onRefresh: () => void;
   onOpenGallery: (product: ProductItem) => void;
   onOpenFitting: (product: ProductItem) => void;
-  onRunChannelAction?: (
-    channel: WorkspaceChannelKey,
-    action: AutoUploadAction,
-    productIds: number[]
-  ) => Promise<void>;
+  onRunChannelAction?: (channel: WorkspaceChannelKey, action: AutoUploadBatchAction, productIds: number[]) => Promise<void>;
+  onRequestMarkSold?: (product: ProductItem) => void;
   busyChannel?: string | null;
 }) {
   const toast = useToast();
@@ -881,19 +870,21 @@ function StudioProductCard({
       </div>
 
       {/* 하단 1줄 5채널 등록 · 관리 바 */}
-      {onRunChannelAction && (
+      {(onRunChannelAction || onRequestMarkSold) && (
         <div className="border-t border-slate-100 pt-2.5 mt-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <span className="text-[11px] font-bold text-slate-500 whitespace-nowrap shrink-0">채널 전송</span>
-            <ProductChannelChips
-              product={product}
-              busyChannel={busyChannel || null}
-              onRunChannelAction={onRunChannelAction}
-            />
+            {onRunChannelAction && (
+              <ProductChannelChips product={product} busyChannel={busyChannel || null} onRunChannelAction={onRunChannelAction} />
+            )}
           </div>
-          <span className="text-[11px] text-slate-400 whitespace-nowrap">
-            미등록 클릭 시 업로드 · 등록됨 클릭 시 관리
-          </span>
+          {product.status !== 'sold' && onRequestMarkSold ? (
+            <button type="button" onClick={() => onRequestMarkSold(product)} className="h-7 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer">
+              <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" /><span>판매완료</span>
+            </button>
+          ) : (
+            <span className="text-[11px] text-slate-400 whitespace-nowrap">미등록 클릭 시 업로드 · 등록됨 클릭 시 관리</span>
+          )}
         </div>
       )}
     </div>
@@ -901,14 +892,7 @@ function StudioProductCard({
 }
 
 export function AnalysisStudioView({
-  products,
-  analyzingCount,
-  onRefresh,
-  onOpenGallery,
-  onOpenFitting,
-  onTrySampleUpload,
-  onRunChannelAction,
-  busyChannel,
+  products, analyzingCount, onRefresh, onOpenGallery, onOpenFitting, onTrySampleUpload, onRunChannelAction, onRequestMarkSold, busyChannel,
 }: AnalysisStudioViewProps) {
   return (
     <div className="space-y-3.5">
@@ -955,6 +939,7 @@ export function AnalysisStudioView({
             onOpenGallery={onOpenGallery}
             onOpenFitting={onOpenFitting}
             onRunChannelAction={onRunChannelAction}
+            onRequestMarkSold={onRequestMarkSold}
             busyChannel={busyChannel}
           />
         ))}

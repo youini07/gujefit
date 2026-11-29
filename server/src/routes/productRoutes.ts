@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import multer from 'multer';
-import { dbStore, getUserCatalogUpdatedAt } from '../db/store.js';
+import { dbStore, getUserCatalogUpdatedAt, stripUserSecret } from '../db/store.js';
 import { requireAuth, type AuthenticatedRequest } from '../middleware/authMiddleware.js';
 import {
   readImageBufferFromUrl,
@@ -20,9 +20,20 @@ import {
   runServerlessNukkiOnServer,
 } from '../services/ai/serverlessNukkiService.js';
 import { generateDetailCutsForCloudProduct } from '../services/image/detailCutService.js';
-import { syncProductChangeToGujero } from '../services/platforms/gujeroService.js';
+import {
+  deleteProductsFromGujero,
+  syncProductChangeToGujero,
+} from '../services/platforms/gujeroService.js';
+import { enqueueMarketHelperJob } from './pcHelperRoutes.js';
+import { isActiveMarketplacePid } from '../../../shared/autoUploadPayload.js';
 import { parseSafeKrwInteger } from '../../../shared/priceUtils.js';
-import type { ProductImageItem, ProductItem } from '../../../shared/types.js';
+import type {
+  AutoUploadMarket,
+  FruitsUploadMode,
+  ProductImageItem,
+  ProductItem,
+  WorkspaceChannelKey,
+} from '../../../shared/types.js';
 
 export const productRouter = Router();
 const upload = multer({
@@ -601,6 +612,194 @@ productRouter.put('/:id', requireAuth, async (req: AuthenticatedRequest, res) =>
     res.status(500).json({ success: false, error: err?.message || '상품 수정 실패' });
   }
 });
+
+const VALID_WORKSPACE_CHANNELS = new Set<WorkspaceChannelKey>([
+  'gujero',
+  'bunjang',
+  'joongna',
+  'fruits',
+  'charan',
+]);
+
+const WORKSPACE_CHANNEL_LABELS: Record<WorkspaceChannelKey, string> = {
+  gujero: '구제로',
+  bunjang: '번개장터',
+  joongna: '중고나라',
+  fruits: '후르츠패밀리',
+  charan: '차란',
+};
+
+const PID_FIELD_BY_AUTO_MARKET: Record<
+  AutoUploadMarket,
+  'bunjangPid' | 'joongnaPid' | 'fruitsPid' | 'charanPid'
+> = {
+  bunjang: 'bunjangPid',
+  joongna: 'joongnaPid',
+  fruits: 'fruitsPid',
+  charan: 'charanPid',
+};
+
+/**
+ * 판매완료 전환 + 타 마켓 교차 정리(구제로 즉시 삭제 · 4대 마켓 PC 헬퍼 삭제 큐 등록) 통합 엔드포인트
+ * - 판매가 성사된 채널(`soldChannelKey`)은 거래 분쟁·배송 조회를 위해 삭제 대상에서 서버 측에서 한 번 더 강제 제외합니다.
+ */
+productRouter.post(
+  '/:id/mark-sold-and-cleanup',
+  requireAuth,
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const userId = req.authUser!.userId;
+      const productId = Number(req.params.id);
+      if (!Number.isInteger(productId) || productId <= 0) {
+        res.status(400).json({ success: false, error: '유효한 상품 ID가 아닙니다.' });
+        return;
+      }
+
+      const prev = await dbStore.getProductById(userId, productId);
+      if (!prev) {
+        res.status(404).json({ success: false, error: '상품을 찾을 수 없습니다.' });
+        return;
+      }
+
+      const cleanupOnly = Boolean(req.body?.cleanupOnly);
+      const fruitsMode: FruitsUploadMode =
+        req.body?.fruitsMode === 'ldplayer' ? 'ldplayer' : 'web';
+
+      const rawSoldChannel = String(req.body?.soldChannelKey || '').trim();
+      const soldChannelKey: WorkspaceChannelKey | 'other' | undefined =
+        rawSoldChannel === 'other'
+          ? 'other'
+          : VALID_WORKSPACE_CHANNELS.has(rawSoldChannel as WorkspaceChannelKey)
+            ? (rawSoldChannel as WorkspaceChannelKey)
+            : undefined;
+
+      const rawSalePlatform = String(req.body?.salePlatform || '').trim();
+      const salePlatform =
+        rawSalePlatform ||
+        (soldChannelKey && soldChannelKey !== 'other'
+          ? WORKSPACE_CHANNEL_LABELS[soldChannelKey]
+          : '오픈마켓');
+
+      // 1. 판매완료 전환 및 주문·배송 대기 레코드 자동 생성 (cleanupOnly이면서 이미 sold인 경우 중복 변경 생략)
+      let currentProduct: ProductItem = prev;
+      if (!cleanupOnly || prev.status !== 'sold') {
+        const updated = await dbStore.updateProduct(userId, productId, { status: 'sold' });
+        if (!updated) {
+          res.status(404).json({ success: false, error: '상품 판매완료 처리에 실패했습니다.' });
+          return;
+        }
+        currentProduct = updated;
+        await dbStore.ensureShippingOrderForSoldProduct(userId, currentProduct, salePlatform);
+      }
+
+      // 2. 삭제 대상 채널 정제 (중복 제거 + 판매된 채널 실수 삭제 원천 차단)
+      const rawDeleteChannels = Array.isArray(req.body?.deleteChannels)
+        ? req.body.deleteChannels
+        : [];
+      const seenChannels = new Set<WorkspaceChannelKey>();
+      const deleteChannels: WorkspaceChannelKey[] = [];
+      for (const rawCh of rawDeleteChannels) {
+        const ch = String(rawCh || '').trim() as WorkspaceChannelKey;
+        if (!VALID_WORKSPACE_CHANNELS.has(ch) || seenChannels.has(ch)) continue;
+        if (!cleanupOnly && soldChannelKey && soldChannelKey !== 'other' && ch === soldChannelKey) {
+          continue;
+        }
+        seenChannels.add(ch);
+        deleteChannels.push(ch);
+      }
+
+      let gujeroDeleted = false;
+      const queuedDeleteMarkets: AutoUploadMarket[] = [];
+      const skippedChannels: WorkspaceChannelKey[] = [];
+
+      const user = await dbStore.findUserById(userId);
+      const deleteSet = new Set<WorkspaceChannelKey>(deleteChannels);
+
+      // 3. 구제로 처리: 삭제 요청 시 즉시 삭제, 삭제 미선택 + 신규 판매완료 전환 시 기존 품절 동기화 호출
+      if (deleteSet.has('gujero')) {
+        if (currentProduct.gujeroStatus === '등록완료' && user) {
+          const delRes = await deleteProductsFromGujero({
+            user: stripUserSecret(user),
+            products: [currentProduct],
+          });
+          if (delRes.success && delRes.deletedIds.includes(currentProduct.id)) {
+            await dbStore.updateProduct(userId, productId, { gujeroStatus: '삭제됨' });
+            gujeroDeleted = true;
+          } else {
+            skippedChannels.push('gujero');
+          }
+        } else {
+          skippedChannels.push('gujero');
+        }
+      } else if (
+        !cleanupOnly &&
+        prev.status !== 'sold' &&
+        currentProduct.gujeroStatus === '등록완료' &&
+        user
+      ) {
+        void syncProductChangeToGujero({
+          user: stripUserSecret(user),
+          product: currentProduct,
+        });
+      }
+
+      // 4. 4대 오픈마켓 처리: 활성 PID가 있는 마켓만 PC 헬퍼 삭제 큐에 등록
+      for (const ch of deleteChannels) {
+        if (ch === 'gujero') continue;
+        const market = ch as AutoUploadMarket;
+        const pidField = PID_FIELD_BY_AUTO_MARKET[market];
+        if (!isActiveMarketplacePid(currentProduct[pidField])) {
+          skippedChannels.push(market);
+          continue;
+        }
+        const { job } = await enqueueMarketHelperJob({
+          userId,
+          market,
+          action: 'delete',
+          productIds: [currentProduct.id],
+          fruitsMode,
+          logPrefix: '[판매완료 타 마켓 정리]',
+        });
+        if (job) {
+          queuedDeleteMarkets.push(market);
+        } else {
+          skippedChannels.push(market);
+        }
+      }
+
+      const freshProduct = (await dbStore.getProductById(userId, productId)) || currentProduct;
+
+      const summaryParts: string[] = [];
+      if (gujeroDeleted) {
+        summaryParts.push('구제로 즉시 삭제');
+      }
+      if (queuedDeleteMarkets.length > 0) {
+        const labels = queuedDeleteMarkets.map((m) => WORKSPACE_CHANNEL_LABELS[m]).join('·');
+        summaryParts.push(`${labels} 삭제 큐 등록`);
+      }
+
+      const baseMsg = cleanupOnly ? '타 마켓 정리 처리 완료' : '판매완료 처리 완료';
+      const message =
+        summaryParts.length > 0
+          ? `${baseMsg} (${summaryParts.join(' / ')})`
+          : `${baseMsg} (추가 삭제할 활성 등록 마켓 없음)`;
+
+      res.json({
+        success: true,
+        product: freshProduct,
+        gujeroDeleted,
+        queuedDeleteMarkets,
+        skippedChannels,
+        message,
+      });
+    } catch (err: any) {
+      res.status(500).json({
+        success: false,
+        error: err?.message || '판매완료 및 타 마켓 정리 처리 중 오류가 발생했습니다.',
+      });
+    }
+  }
+);
 
 // Google Cloud Run L4 GPU 최상급 배경 제거(누끼) 프록시 (크레딧 차감 0원 무료)
 // - 워커 미연동 시 HTTP 503 + fallbackRecommended: true를 반환해 브라우저 누끼로 즉시 폴백합니다.

@@ -3,6 +3,7 @@ import { AlertCircle, CheckCircle2, KeyRound, Save, Shield } from 'lucide-react'
 import { apiFetch, setAuthToken } from '../lib/api';
 import type { UserProfile } from '../../shared/types';
 import { PcHelperSettingsCard } from '../components/PcHelperSettingsCard';
+import { AutomationScheduleCard } from '../components/AutomationScheduleCard';
 import { useToast } from '../components/ToastContext';
 
 // 백엔드 schema.ts와 동일한 슈퍼관리자 보호 계정 목록 (아이디 변경 차단)
@@ -51,8 +52,12 @@ export function SettingsPage({
   const [savingCredentials, setSavingCredentials] = useState(false);
   const [linkingKakao, setLinkingKakao] = useState(false);
 
-  // 상점 · AI 프롬프트 맞춤 설정 상태
+  // 상점 · 구제로 연동 · AI 프롬프트 맞춤 설정 상태
   const [shopName, setShopName] = useState(user.shopName || '');
+  const [gujeroVendorId, setGujeroVendorId] = useState(user.gujeroVendorId || user.username);
+  const [gujeroDiscountPercent, setGujeroDiscountPercent] = useState(
+    String(user.gujeroDiscountPercent || 0)
+  );
   const [customCodeRule, setCustomCodeRule] = useState(user.customCodeRule || '');
   const [marketFooterText, setMarketFooterText] = useState(user.marketFooterText || '');
   const [customAnalysisPrompt, setCustomAnalysisPrompt] = useState(
@@ -60,10 +65,12 @@ export function SettingsPage({
   );
   const [saving, setSaving] = useState(false);
 
-  // 계정 아이디가 갱신되면 입력 필드의 기준값도 최신 사용자 정보와 맞춥니다.
+  // 계정 아이디·구제로 설정이 갱신되면 입력 필드의 기준값도 최신 사용자 정보와 맞춥니다.
   useEffect(() => {
     setLoginId(getInitialLoginIdInput(user.username));
-  }, [user.username]);
+    setGujeroVendorId(user.gujeroVendorId || user.username);
+    setGujeroDiscountPercent(String(user.gujeroDiscountPercent || 0));
+  }, [user.username, user.gujeroVendorId, user.gujeroDiscountPercent]);
 
   const handleLinkKakao = async () => {
     if (linkingKakao) return;
@@ -148,16 +155,23 @@ export function SettingsPage({
     if (saving) return;
     setSaving(true);
     try {
+      const clampedDiscount = Math.max(
+        0,
+        Math.min(90, Math.round(Number(gujeroDiscountPercent) || 0))
+      );
       const res = await apiFetch<{ user: UserProfile }>('/api/auth/settings', {
         method: 'PUT',
         body: JSON.stringify({
           shopName,
+          gujeroVendorId: gujeroVendorId.trim(),
+          gujeroDiscountPercent: clampedDiscount,
           customCodeRule,
           marketFooterText,
           customAnalysisPrompt,
         }),
       });
-      toast.success('상점 및 AI 맞춤 설정이 저장되었습니다.');
+      setGujeroDiscountPercent(String(clampedDiscount));
+      toast.success('상점 · 구제로 및 AI 맞춤 설정이 저장되었습니다.');
       onSaved(res.user);
     } catch (err: any) {
       toast.error('설정 저장 실패', err?.message);
@@ -173,7 +187,7 @@ export function SettingsPage({
           상점 · AI 프롬프트 맞춤 설정
         </h2>
         <p className="text-xs lg:text-sm text-slate-500 mt-0.5">
-          계정 연동, PC 헬퍼 연결, 관리품번 규칙 및 AI 분석 지침을 관리합니다.
+          계정 연동, PC 헬퍼 · 자동 순환 예약, 구제로 입점 및 AI 분석 지침을 관리합니다.
         </p>
       </div>
 
@@ -330,17 +344,20 @@ export function SettingsPage({
       {/* 중단 독립 카드: PC 헬퍼 연결 · 설치파일 다운로드 */}
       <PcHelperSettingsCard />
 
-      {/* 하단 독립 카드: 상점 · AI 프롬프트 맞춤 설정 (별도 form) */}
+      {/* 중단 독립 카드: 자동 상단업 · 오래된 상품 순환 예약 */}
+      <AutomationScheduleCard />
+
+      {/* 하단 독립 카드: 상점 · 구제로 연동 · AI 프롬프트 맞춤 설정 (별도 form) */}
       <form
         onSubmit={handleSubmit}
         className="bg-white rounded-3xl border border-slate-200 p-6 space-y-5 shadow-2xs"
       >
         <div className="pb-4 border-b border-slate-100">
           <h3 className="text-base font-extrabold text-slate-900">
-            상점 정보 · AI 분석 지침
+            상점 정보 · 구제로 연동 · AI 분석 지침
           </h3>
           <p className="text-xs text-slate-500 mt-0.5">
-            관리품번 자동 부여 규칙, 공통 하단 안내문, AI 분석 지침을 설정합니다.
+            구제로 입점 할인율, 관리품번 규칙, 공통 하단 안내문, AI 분석 지침을 설정합니다.
           </p>
         </div>
 
@@ -354,7 +371,47 @@ export function SettingsPage({
           />
         </div>
 
-        <div>
+        {/* 구제로 (GUJERO) 연동 설정 */}
+        <div className="pt-4 border-t border-slate-100 space-y-3">
+          <div>
+            <h4 className="text-sm font-extrabold text-slate-900">구제로 (GUJERO) 연동 설정</h4>
+            <p className="text-xs text-slate-500 mt-0.5">
+              워크스페이스에서 구제로 업로드·순환 시 적용할 입점 계정과 할인율을 지정합니다.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                구제로 입점 매장 아이디
+              </label>
+              <input
+                type="text"
+                value={gujeroVendorId}
+                onChange={(e) => setGujeroVendorId(e.target.value)}
+                placeholder="구제로 입점 계정 아이디"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600/15 focus:border-emerald-600 transition"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                오픈마켓 대비 자동 할인율 (0~90%)
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={90}
+                value={gujeroDiscountPercent}
+                onChange={(e) => setGujeroDiscountPercent(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-600/15 focus:border-emerald-600 transition"
+              />
+            </div>
+          </div>
+          <p className="text-[11px] text-slate-500">
+            판매가 기준 자동 할인 후 1,000원 단위 반올림 및 원가 역전 방지가 자동 적용됩니다.
+          </p>
+        </div>
+
+        <div className="pt-4 border-t border-slate-100">
           <label className="block text-xs font-bold text-slate-700 mb-1.5">
             관리품번 자동 부여 규칙 (사업장 보관관리용)
           </label>

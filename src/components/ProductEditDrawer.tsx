@@ -3,6 +3,7 @@ import { X, Wand2, Layers, RefreshCw, ArrowUp, Trash2, Save, UserCheck } from 'l
 import { apiFetch, apiFetchBlob } from '../lib/api';
 import { removeBackgroundInBrowser } from '../lib/imageTools';
 import type { ProductImageItem, ProductItem } from '../../shared/types';
+import { isProductRegisteredOnChannel, WORKSPACE_CHANNELS } from './WorkspaceChannelBar';
 import { useToast } from './ToastContext';
 
 interface ProductEditDrawerProps {
@@ -132,6 +133,9 @@ export function ProductEditDrawer({
 
   const fieldCls =
     'w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition';
+  const registeredChannelLabels = WORKSPACE_CHANNELS.filter((ch) =>
+    isProductRegisteredOnChannel(product, ch.key)
+  ).map((ch) => ch.label);
 
   return (
     <div
@@ -165,6 +169,13 @@ export function ProductEditDrawer({
         </div>
 
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
+          {registeredChannelLabels.length > 0 && (
+            <div className="px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
+              등록 마켓: <strong className="text-slate-800">{registeredChannelLabels.join(' · ')}</strong>
+              {' '}— 판매완료 시 타 마켓 일괄 삭제는 워크스페이스의 판매완료 버튼에서 실행할 수 있습니다.
+            </div>
+          )}
+
           {/* 이미지 가공 툴바 */}
           <div className="flex flex-wrap gap-2">
             <button

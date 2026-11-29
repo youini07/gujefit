@@ -25,17 +25,25 @@ import {
   buildNormalizedMarketPayload,
   isActiveMarketplacePid,
 } from '../../../shared/autoUploadPayload.js';
-import type {
-  AutoUploadAction,
-  AutoUploadMarket,
-  FruitsUploadMode,
-  NormalizedMarketPayload,
-  PcHelperJob,
-  PcHelperJobItemResult,
-  PcHelperMarketSessionState,
-  PcHelperStatusResponse,
-  ProductItem,
+import {
+  normalizeMarketAutomationConfig,
+  type AutoUploadAction,
+  type AutoUploadBatchAction,
+  type AutoUploadMarket,
+  type FruitsUploadMode,
+  type NormalizedMarketPayload,
+  type PcHelperJob,
+  type PcHelperJobItemResult,
+  type PcHelperMarketSessionState,
+  type PcHelperStatusResponse,
+  type ProductItem,
 } from '../../../shared/types.js';
+import {
+  buildAutomationSnapshotForUser,
+  runDailyBumpForUser,
+  runStaleRotationForUser,
+  triggerAutomationCheckForUser,
+} from '../services/automationScheduler.js';
 
 /**
  * [server/src/routes/pcHelperRoutes.ts]
@@ -56,6 +64,13 @@ const MAX_RELEASE_BINARY_BYTES = 300 * 1024 * 1024; // 300MB 상한
 
 const VALID_MARKETS = new Set<AutoUploadMarket>(['bunjang', 'joongna', 'fruits', 'charan']);
 const VALID_ACTIONS = new Set<AutoUploadAction>(['upload', 'bump', 'delete', 'update_price']);
+const VALID_BATCH_ACTIONS = new Set<AutoUploadBatchAction>([
+  'upload',
+  'bump',
+  'delete',
+  'update_price',
+  'rotate',
+]);
 const VALID_ITEM_STATUSES = new Set<PcHelperJobItemResult['status']>([
   'pending',
   'running',
@@ -106,6 +121,195 @@ interface HelperHeartbeatEntry {
 
 // 사용자 ID별 인메모리 하트비트 및 즉시 중단 신호 상태
 const helperHeartbeatMap = new Map<number, HelperHeartbeatEntry>();
+
+// 순환(삭제→재업로드) 1단계 삭제 완료 시 중복 report 호출로 2단계 재업로드 큐가 2개 생성되지 않도록 방지합니다.
+const handledRotationDeleteJobIds = new Set<number>();
+
+/**
+ * 특정 사용자의 로컬 PC 헬퍼가 최근 HEARTBEAT_TTL_MS 이내에 생존 신호를 보냈는지 판별합니다.
+ * - 자동화 스케줄러 및 상태 API가 단일 기준으로 온라인 여부를 참조할 수 있도록 export 합니다.
+ */
+export function isHelperConnectedForUser(userId: number): boolean {
+  const hb = helperHeartbeatMap.get(userId);
+  return Boolean(hb && Date.now() - hb.lastHeartbeatMs <= HEARTBEAT_TTL_MS);
+}
+
+/**
+ * 단일 마켓 대상 PC 헬퍼 작업 큐 등록 공용 헬퍼
+ * - 단건 큐(`/jobs`), 멀티마켓 일괄 큐(`/jobs/batch`), 판매완료 타 마켓 정리, KST 자동화 스케줄러가
+ *   모두 100% 동일한 PID 검증·페이로드 정규화·제외 사유 집계 로직을 공유합니다.
+ */
+export async function enqueueMarketHelperJob(params: {
+  userId: number;
+  market: AutoUploadMarket;
+  action: AutoUploadAction;
+  productIds: number[];
+  fruitsMode?: FruitsUploadMode;
+  forceReupload?: boolean;
+  followUpAction?: '' | 'upload';
+  isRotationFollowUp?: boolean;
+  logPrefix?: string;
+}): Promise<{ job: PcHelperJob | null; skippedReasons: string[] }> {
+  const seenIds = new Set<number>();
+  const orderedProductIds: number[] = [];
+  for (const rawId of params.productIds || []) {
+    const id = Number(rawId);
+    if (Number.isInteger(id) && id > 0 && !seenIds.has(id)) {
+      seenIds.add(id);
+      orderedProductIds.push(id);
+    }
+  }
+
+  if (orderedProductIds.length === 0) {
+    return {
+      job: null,
+      skippedReasons: ['작업을 실행할 상품을 최소 1개 이상 선택해 주세요.'],
+    };
+  }
+
+  const userProducts = await dbStore.listProducts(params.userId);
+  const productById = new Map<number, ProductItem>();
+  for (const prod of userProducts) {
+    productById.set(prod.id, prod);
+  }
+
+  const pidField = PID_FIELD_BY_MARKET[params.market];
+  const marketLabel = MARKET_LABELS[params.market];
+  const actionLabel = ACTION_LABELS[params.action];
+  const fruitsMode: FruitsUploadMode = params.fruitsMode === 'ldplayer' ? 'ldplayer' : 'web';
+  const forceReupload = Boolean(params.forceReupload || params.isRotationFollowUp);
+  const nowIso = new Date().toISOString();
+
+  const validPayloads: NormalizedMarketPayload[] = [];
+  const jobItems: PcHelperJobItemResult[] = [];
+  const skippedReasons: string[] = [];
+
+  for (const productId of orderedProductIds) {
+    const product = productById.get(productId);
+    if (!product) {
+      skippedReasons.push(`상품 #${productId}: 카탈로그에서 상품을 찾을 수 없습니다.`);
+      continue;
+    }
+
+    const existingPid = String(product[pidField] || '').trim();
+    const hasActivePid = isActiveMarketplacePid(existingPid);
+
+    if (params.action === 'upload') {
+      if (!forceReupload && hasActivePid) {
+        skippedReasons.push(
+          `[#${product.seqNum}] ${product.productName || '상품'}: 이미 ${marketLabel}에 등록된 상품입니다 (PID: ${existingPid})`
+        );
+        continue;
+      }
+    } else if (!hasActivePid) {
+      // delete / bump / update_price는 해당 마켓에 활성 등록된 상품만 대상으로 삼고,
+      // 미등록 상품은 깔끔히 제외해 멀티마켓 일괄 실행 전체가 실패하지 않도록 보호합니다.
+      skippedReasons.push(
+        `[#${product.seqNum}] ${product.productName || '상품'}: ${marketLabel}에 이미 미등록/삭제 상태입니다`
+      );
+      continue;
+    }
+
+    const normalized = buildNormalizedMarketPayload(product);
+    if (!normalized.ok) {
+      skippedReasons.push(
+        `[#${product.seqNum}] ${product.productName || '상품'}: ${normalized.error}`
+      );
+      continue;
+    }
+
+    validPayloads.push(normalized.payload);
+    jobItems.push({
+      productId: normalized.payload.productId,
+      seqNum: normalized.payload.seqNum,
+      warehouseCode: normalized.payload.warehouseCode,
+      productName: normalized.payload.baseTitle,
+      status: 'pending',
+      ...(existingPid ? { pid: existingPid } : {}),
+      updatedAt: nowIso,
+    });
+  }
+
+  if (validPayloads.length === 0) {
+    return { job: null, skippedReasons };
+  }
+
+  const logPrefixText = params.logPrefix ? `${params.logPrefix.trim()} ` : '';
+  const initialLogs: string[] = [
+    `${logPrefixText}[큐 등록] ${marketLabel} ${actionLabel} (${validPayloads.length}건${
+      skippedReasons.length > 0 ? `, 제외 ${skippedReasons.length}건` : ''
+    }) 대기열 등록 완료`,
+  ];
+
+  const job = await dbStore.createPcHelperJob({
+    userId: params.userId,
+    market: params.market,
+    action: params.action,
+    fruitsMode,
+    followUpAction: params.followUpAction === 'upload' ? 'upload' : '',
+    isRotationFollowUp: Boolean(params.isRotationFollowUp),
+    items: jobItems,
+    payloads: validPayloads,
+    logs: initialLogs,
+  });
+
+  return { job, skippedReasons };
+}
+
+/**
+ * 순환(삭제 → 재업로드) 1단계 삭제 작업이 정상 완료되었을 때,
+ * 실제로 삭제에 성공했고 여전히 판매중(비판매완료)인 상품만 모아 2단계 재업로드 큐를 자동 체이닝합니다.
+ */
+async function enqueueRotationUploadFollowUp(
+  userId: number,
+  completedDeleteJob: PcHelperJob
+): Promise<PcHelperJob | null> {
+  if (handledRotationDeleteJobIds.has(completedDeleteJob.id)) {
+    return null;
+  }
+  handledRotationDeleteJobIds.add(completedDeleteJob.id);
+  if (handledRotationDeleteJobIds.size > 500) {
+    const oldestId = handledRotationDeleteJobIds.values().next().value;
+    if (oldestId !== undefined) {
+      handledRotationDeleteJobIds.delete(oldestId);
+    }
+  }
+
+  const succeededIds = completedDeleteJob.items
+    .filter((item) => item.status === 'success')
+    .map((item) => item.productId);
+  if (succeededIds.length === 0) {
+    return null;
+  }
+
+  // 삭제 진행 도중 판매완료로 바뀐 상품은 재업로드되면 안 되므로 최신 DB 상태로 한 번 더 걸러냅니다.
+  const userProducts = await dbStore.listProducts(userId);
+  const activeProductMap = new Map<number, ProductItem>();
+  for (const prod of userProducts) {
+    activeProductMap.set(prod.id, prod);
+  }
+  const eligibleIds = succeededIds.filter((pid) => {
+    const prod = activeProductMap.get(pid);
+    return Boolean(prod && prod.status !== 'sold');
+  });
+
+  if (eligibleIds.length === 0) {
+    return null;
+  }
+
+  const { job: followUpJob } = await enqueueMarketHelperJob({
+    userId,
+    market: completedDeleteJob.market,
+    action: 'upload',
+    productIds: eligibleIds,
+    fruitsMode: completedDeleteJob.fruitsMode,
+    forceReupload: true,
+    isRotationFollowUp: true,
+    logPrefix: '[순환 2단계 재업로드]',
+  });
+
+  return followUpJob;
+}
 
 function resolveInstallerDownloadUrl(): string {
   return (process.env.PC_HELPER_DOWNLOAD_URL || '').trim() || DEFAULT_DOWNLOAD_URL;
@@ -518,7 +722,7 @@ pcHelperRouter.get('/status', requireAuth, async (req: AuthenticatedRequest, res
   try {
     const userId = req.authUser!.userId;
     const hb = helperHeartbeatMap.get(userId);
-    const connected = Boolean(hb && Date.now() - hb.lastHeartbeatMs <= HEARTBEAT_TTL_MS);
+    const connected = isHelperConnectedForUser(userId);
     const activeJobs = await dbStore.listPcHelperJobs(userId, 15);
 
     const payload: PcHelperStatusResponse = {
@@ -591,6 +795,89 @@ pcHelperRouter.post('/jobs', requireAuth, async (req: AuthenticatedRequest, res)
     const forceReupload = Boolean(req.body?.forceReupload);
 
     const rawIds = Array.isArray(req.body?.productIds) ? req.body.productIds : [];
+    const orderedProductIds = rawIds
+      .map((n: any) => Number(n))
+      .filter((n: number) => Number.isInteger(n) && n > 0);
+
+    if (orderedProductIds.length === 0) {
+      res.status(400).json({
+        success: false,
+        error: '작업을 실행할 상품을 최소 1개 이상 선택해 주세요.',
+      });
+      return;
+    }
+
+    const { job, skippedReasons } = await enqueueMarketHelperJob({
+      userId,
+      market: rawMarket,
+      action: rawAction,
+      productIds: orderedProductIds,
+      fruitsMode,
+      forceReupload,
+    });
+
+    if (!job) {
+      res.status(400).json({
+        success: false,
+        error:
+          skippedReasons[0] ||
+          '선택한 상품 중 현재 작업을 실행할 수 있는 상품이 없습니다.',
+        skippedReasons,
+      });
+      return;
+    }
+
+    res.status(201).json({
+      success: true,
+      job,
+      skippedReasons,
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      error: err?.message || '원격 작업 큐 생성 중 오류가 발생했습니다.',
+    });
+  }
+});
+
+/**
+ * 멀티마켓 일괄 작업 큐 생성 (업로드 · 끌어올리기 · 삭제 · 가격수정 · 2단계 순환)
+ * - 마켓별로 독립된 큐를 생성하므로 일부 마켓에 미등록 상품이 섞여 있어도 가능한 마켓 작업은 중단 없이 정상 등록됩니다.
+ */
+pcHelperRouter.post('/jobs/batch', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const userId = req.authUser!.userId;
+    const rawAction = String(req.body?.action || '').trim() as AutoUploadBatchAction;
+
+    if (!VALID_BATCH_ACTIONS.has(rawAction)) {
+      res.status(400).json({
+        success: false,
+        error:
+          '지원하지 않는 일괄 작업 유형입니다. (upload, bump, delete, update_price, rotate)',
+      });
+      return;
+    }
+
+    const rawMarkets = Array.isArray(req.body?.markets) ? req.body.markets : [];
+    const seenMarkets = new Set<AutoUploadMarket>();
+    const uniqueMarkets: AutoUploadMarket[] = [];
+    for (const rawMarket of rawMarkets) {
+      const m = String(rawMarket || '').trim() as AutoUploadMarket;
+      if (VALID_MARKETS.has(m) && !seenMarkets.has(m)) {
+        seenMarkets.add(m);
+        uniqueMarkets.push(m);
+      }
+    }
+
+    if (uniqueMarkets.length === 0) {
+      res.status(400).json({
+        success: false,
+        error: '작업할 오픈마켓을 최소 1개 이상 선택해 주세요.',
+      });
+      return;
+    }
+
+    const rawIds = Array.isArray(req.body?.productIds) ? req.body.productIds : [];
     const seenIds = new Set<number>();
     const orderedProductIds: number[] = [];
     for (const rawId of rawIds) {
@@ -609,92 +896,66 @@ pcHelperRouter.post('/jobs', requireAuth, async (req: AuthenticatedRequest, res)
       return;
     }
 
-    const userProducts = await dbStore.listProducts(userId);
-    const productById = new Map<number, ProductItem>();
-    for (const prod of userProducts) {
-      productById.set(prod.id, prod);
+    const fruitsMode: FruitsUploadMode =
+      req.body?.fruitsMode === 'ldplayer' ? 'ldplayer' : 'web';
+    const forceReupload = Boolean(req.body?.forceReupload);
+
+    const jobs: PcHelperJob[] = [];
+    const skippedByMarket: Partial<Record<AutoUploadMarket, string[]>> = {};
+    let totalQueuedItems = 0;
+
+    for (const market of uniqueMarkets) {
+      const result =
+        rawAction === 'rotate'
+          ? await enqueueMarketHelperJob({
+              userId,
+              market,
+              action: 'delete',
+              productIds: orderedProductIds,
+              fruitsMode,
+              followUpAction: 'upload',
+              logPrefix: '[순환 1단계 삭제]',
+            })
+          : await enqueueMarketHelperJob({
+              userId,
+              market,
+              action: rawAction,
+              productIds: orderedProductIds,
+              fruitsMode,
+              forceReupload,
+            });
+
+      if (result.job) {
+        jobs.push(result.job);
+        totalQueuedItems += result.job.items.length;
+      }
+      if (result.skippedReasons.length > 0) {
+        skippedByMarket[market] = result.skippedReasons;
+      }
     }
 
-    const pidField = PID_FIELD_BY_MARKET[rawMarket];
-    const marketLabel = MARKET_LABELS[rawMarket];
-    const actionLabel = ACTION_LABELS[rawAction];
-    const nowIso = new Date().toISOString();
-
-    const validPayloads: NormalizedMarketPayload[] = [];
-    const jobItems: PcHelperJobItemResult[] = [];
-    const skippedReasons: string[] = [];
-
-    for (const productId of orderedProductIds) {
-      const product = productById.get(productId);
-      if (!product) {
-        skippedReasons.push(`상품 #${productId}: 카탈로그에서 상품을 찾을 수 없습니다.`);
-        continue;
-      }
-
-      const existingPid = String(product[pidField] || '').trim();
-      if (rawAction === 'upload' && !forceReupload && isActiveMarketplacePid(existingPid)) {
-        skippedReasons.push(
-          `[#${product.seqNum}] ${product.productName || '상품'}: 이미 ${marketLabel}에 등록된 상품입니다 (PID: ${existingPid})`
-        );
-        continue;
-      }
-
-      const normalized = buildNormalizedMarketPayload(product);
-      if (!normalized.ok) {
-        skippedReasons.push(
-          `[#${product.seqNum}] ${product.productName || '상품'}: ${normalized.error}`
-        );
-        continue;
-      }
-
-      validPayloads.push(normalized.payload);
-      jobItems.push({
-        productId: normalized.payload.productId,
-        seqNum: normalized.payload.seqNum,
-        warehouseCode: normalized.payload.warehouseCode,
-        productName: normalized.payload.baseTitle,
-        status: 'pending',
-        ...(existingPid ? { pid: existingPid } : {}),
-        updatedAt: nowIso,
-      });
-    }
-
-    if (validPayloads.length === 0) {
+    if (jobs.length === 0) {
+      const firstSkipReason =
+        Object.values(skippedByMarket).find((arr) => Array.isArray(arr) && arr.length > 0)?.[0] ||
+        '실행 가능한 상품이 없습니다.';
       res.status(400).json({
         success: false,
-        error:
-          skippedReasons[0] ||
-          '선택한 상품 중 현재 작업을 실행할 수 있는 상품이 없습니다.',
-        skippedReasons,
+        error: firstSkipReason,
+        skippedByMarket,
       });
       return;
     }
 
-    const initialLogs: string[] = [
-      `[큐 등록] ${marketLabel} ${actionLabel} (${validPayloads.length}건${
-        skippedReasons.length > 0 ? `, 제외 ${skippedReasons.length}건` : ''
-      }) 대기열 등록 완료`,
-    ];
-
-    const job = await dbStore.createPcHelperJob({
-      userId,
-      market: rawMarket,
-      action: rawAction,
-      fruitsMode,
-      items: jobItems,
-      payloads: validPayloads,
-      logs: initialLogs,
-    });
-
     res.status(201).json({
       success: true,
-      job,
-      skippedReasons,
+      jobs,
+      totalQueuedItems,
+      skippedByMarket,
     });
   } catch (err: any) {
     res.status(500).json({
       success: false,
-      error: err?.message || '원격 작업 큐 생성 중 오류가 발생했습니다.',
+      error: err?.message || '멀티마켓 일괄 작업 큐 생성 중 오류가 발생했습니다.',
     });
   }
 });
@@ -734,6 +995,115 @@ pcHelperRouter.post('/jobs/cancel', requireAuth, async (req: AuthenticatedReques
 });
 
 // ============================================================================
+// 2-1. 멀티마켓 예약 자동화 (매일 상단업 · 미판매 장기상품 자동 순환) API
+// ============================================================================
+
+pcHelperRouter.get('/automation', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const snapshot = await buildAutomationSnapshotForUser(req.authUser!.userId);
+    res.json({
+      success: true,
+      ...snapshot,
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      error: err?.message || '자동화 예약 설정 조회에 실패했습니다.',
+    });
+  }
+});
+
+pcHelperRouter.put('/automation', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const userId = req.authUser!.userId;
+    const user = await dbStore.findUserById(userId);
+    if (!user) {
+      res.status(404).json({ success: false, error: '사용자를 찾을 수 없습니다.' });
+      return;
+    }
+
+    const currentConfig = normalizeMarketAutomationConfig(user.automationConfig);
+    const rawInput =
+      req.body?.config && typeof req.body.config === 'object' ? req.body.config : req.body;
+    const rawDaily =
+      rawInput?.dailyBump && typeof rawInput.dailyBump === 'object'
+        ? rawInput.dailyBump
+        : undefined;
+    const rawStale =
+      rawInput?.staleRotation && typeof rawInput.staleRotation === 'object'
+        ? rawInput.staleRotation
+        : undefined;
+
+    // 실행 이력(lastRunDateKst, lastRunSummary)은 서버 스케줄러가 관리하는 읽기 전용 감사 필드이므로
+    // 설정 화면을 오래 열어둔 뒤 저장하더라도 당일 실행 기록이 덮어쓰이지 않도록 DB 기존값을 항상 보존합니다.
+    const nextConfig = normalizeMarketAutomationConfig({
+      dailyBump: {
+        ...currentConfig.dailyBump,
+        ...(rawDaily || {}),
+        lastRunDateKst: currentConfig.dailyBump.lastRunDateKst,
+        lastRunSummary: currentConfig.dailyBump.lastRunSummary,
+      },
+      staleRotation: {
+        ...currentConfig.staleRotation,
+        ...(rawStale || {}),
+        lastRunDateKst: currentConfig.staleRotation.lastRunDateKst,
+        lastRunSummary: currentConfig.staleRotation.lastRunSummary,
+      },
+      requireHelperOnline:
+        rawInput?.requireHelperOnline !== undefined
+          ? Boolean(rawInput.requireHelperOnline)
+          : currentConfig.requireHelperOnline,
+    });
+
+    await dbStore.updateUserAutomationConfig(userId, nextConfig);
+    const snapshot = await buildAutomationSnapshotForUser(userId);
+
+    res.json({
+      success: true,
+      ...snapshot,
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      error: err?.message || '자동화 예약 설정 저장에 실패했습니다.',
+    });
+  }
+});
+
+pcHelperRouter.post('/automation/run-now', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const userId = req.authUser!.userId;
+    const mode = String(req.body?.mode || '').trim();
+    if (mode !== 'dailyBump' && mode !== 'staleRotation') {
+      res.status(400).json({
+        success: false,
+        error: '실행할 자동화 모드(dailyBump 또는 staleRotation)를 선택해 주세요.',
+      });
+      return;
+    }
+
+    const result =
+      mode === 'dailyBump'
+        ? await runDailyBumpForUser(userId, { manual: true })
+        : await runStaleRotationForUser(userId, { manual: true });
+
+    res.json({
+      success: true,
+      summary: result.summary,
+      queuedJobCount: result.queuedJobCount,
+      gujeroRotatedCount: result.gujeroRotatedCount,
+      targetItemCount: result.targetItemCount,
+      config: result.config,
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      error: err?.message || '자동화 즉시 실행 중 오류가 발생했습니다.',
+    });
+  }
+});
+
+// ============================================================================
 // 3. PC 헬퍼 데스크톱 에이전트 전용 라우트 (Bearer pairToken / x-helper-token)
 // ============================================================================
 
@@ -746,6 +1116,7 @@ pcHelperRouter.post(
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
       const prevHb = helperHeartbeatMap.get(user.id);
+      const wasConnected = Boolean(prevHb && nowMs - prevHb.lastHeartbeatMs <= HEARTBEAT_TTL_MS);
 
       const helperVersion = String(
         req.body?.helperVersion || prevHb?.helperVersion || DEFAULT_INSTALLER_VERSION
@@ -780,6 +1151,11 @@ pcHelperRouter.post(
         // 1회 전달 후 메모리 플래그는 해제하되, currentJobId가 취소된 작업이면 계속 true를 반환합니다.
         cancelRequestedFlag: false,
       });
+
+      // 오프라인 상태였던 PC 헬퍼가 방금 온라인으로 복귀했다면, 보류 중이던 당일 예약 자동화를 비동기로 즉시 점검합니다.
+      if (!wasConnected) {
+        void triggerAutomationCheckForUser(user.id);
+      }
 
       res.json({
         success: true,
@@ -896,13 +1272,27 @@ pcHelperRouter.post(
         return;
       }
 
-      // 업로드 성공 시 즉시 상품 테이블에 마켓별 PID를 영구 기록하고, 삭제 성공 시 'd_...' 삭제 마커로 전환합니다.
+      // 업로드·상단업·삭제 성공 시 상품 원장(PID 및 채널별 이벤트 메타)을 먼저 확정 반영합니다.
+      // (마지막 상품 보고와 jobCompleted=true가 한 요청으로 함께 들어와도 2단계 순환 큐가 최신 'd_...' PID를 읽도록 선행 실행)
       if (productId && itemStatus === 'success') {
         const pidField = PID_FIELD_BY_MARKET[updatedJob.market];
         if (updatedJob.action === 'upload' && pid) {
           await dbStore.updateProduct(user.id, productId, {
             [pidField]: pid,
           });
+          await dbStore.recordProductMarketEvent(
+            user.id,
+            productId,
+            updatedJob.market,
+            updatedJob.isRotationFollowUp ? 'rotated' : 'uploaded'
+          );
+        } else if (updatedJob.action === 'bump') {
+          await dbStore.recordProductMarketEvent(
+            user.id,
+            productId,
+            updatedJob.market,
+            'bumped'
+          );
         } else if (updatedJob.action === 'delete') {
           if (pid) {
             const deletedPid = /^d/i.test(pid) ? pid : `d_${pid}`;
@@ -924,10 +1314,29 @@ pcHelperRouter.post(
         }
       }
 
+      // 순환(삭제 → 재업로드) 1단계 삭제 작업 완료 시 성공 항목에 한해 2단계 재업로드 큐를 자동 체이닝합니다.
+      let followUpJob: PcHelperJob | null = null;
+      if (
+        jobCompleted &&
+        updatedJob.action === 'delete' &&
+        updatedJob.followUpAction === 'upload' &&
+        updatedJob.status !== 'cancelled'
+      ) {
+        try {
+          followUpJob = await enqueueRotationUploadFollowUp(user.id, updatedJob);
+        } catch (followErr: any) {
+          console.warn(
+            `[PcHelper] 순환 2단계 재업로드 자동 생성 실패 (deleteJob#${updatedJob.id}):`,
+            followErr?.message || followErr
+          );
+        }
+      }
+
       res.json({
         success: true,
         job: updatedJob,
         cancelRequested: updatedJob.status === 'cancelled',
+        ...(followUpJob ? { followUpJobId: followUpJob.id } : {}),
       });
     } catch (err: any) {
       res.status(500).json({

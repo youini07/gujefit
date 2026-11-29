@@ -11,6 +11,7 @@ import {
 import {
   INITIAL_FREE_ANALYSIS_CREDITS,
   INITIAL_FREE_FITTING_CREDITS,
+  normalizeMarketAutomationConfig,
   type AdminUserRow,
   type AdminUsersSummary,
   type AdminUserUsageStats,
@@ -21,6 +22,7 @@ import {
   type ExternalPlatformKey,
   type FruitsUploadMode,
   type GarmentVolumeTier,
+  type MarketAutomationConfig,
   type NormalizedMarketPayload,
   type PcHelperJob,
   type PcHelperJobItemResult,
@@ -28,8 +30,10 @@ import {
   type PriceResearchResult,
   type ProductImageItem,
   type ProductItem,
+  type ProductMarketMeta,
   type ShippingOrderItem,
   type UserProfile,
+  type WorkspaceChannelKey,
 } from '../../../shared/types.js';
 
 export { getProtectedSuperAdminUsernames, isProtectedSuperAdminUsername };
@@ -266,9 +270,10 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
         for (const u of parsed.users) {
           if (typeof u.kakaoId !== 'string') u.kakaoId = '';
           if (typeof u.pcHelperPairToken !== 'string') u.pcHelperPairToken = '';
+          u.automationConfig = parseAutomationConfigJson(u.automationConfig);
         }
       }
-      // 구버전 로컬 JSON 상품 레코드에 신규 필드(styleCode·priceResearch·includeCodeInTitle·4대 마켓 PID)가 없어도 안전하게 보정합니다.
+      // 구버전 로컬 JSON 상품 레코드에 신규 필드(styleCode·priceResearch·includeCodeInTitle·4대 마켓 PID·marketMeta)가 없어도 안전하게 보정합니다.
       if (Array.isArray(parsed.products)) {
         for (const p of parsed.products) {
           if (typeof p.styleCode !== 'string') p.styleCode = '';
@@ -278,6 +283,13 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
           if (typeof p.joongnaPid !== 'string') p.joongnaPid = '';
           if (typeof p.fruitsPid !== 'string') p.fruitsPid = '';
           if (typeof p.charanPid !== 'string') p.charanPid = '';
+          p.marketMeta = parseProductMarketMeta(p.marketMeta);
+        }
+      }
+      if (Array.isArray(parsed.pcHelperJobs)) {
+        for (const j of parsed.pcHelperJobs) {
+          if (j.followUpAction !== 'upload') j.followUpAction = '';
+          if (typeof j.isRotationFollowUp !== 'boolean') j.isRotationFollowUp = false;
         }
       }
       localDbMemory = parsed;
@@ -321,6 +333,7 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
         marketFooterText: '',
         kakaoId: '',
         pcHelperPairToken: '',
+        automationConfig: normalizeMarketAutomationConfig(null),
         isSuspended: false,
         createdAt: nowIso,
       },
@@ -348,6 +361,118 @@ function persistLocalDb(): void {
   fs.renameSync(tmpPath, LOCAL_DB_PATH);
 }
 
+const VALID_WORKSPACE_CHANNELS = new Set<WorkspaceChannelKey>([
+  'gujero',
+  'bunjang',
+  'joongna',
+  'fruits',
+  'charan',
+]);
+
+const VALID_AUTO_UPLOAD_MARKETS = new Set<AutoUploadMarket>([
+  'bunjang',
+  'joongna',
+  'fruits',
+  'charan',
+]);
+
+/**
+ * PostgreSQL `automation_config_json` 문자열 또는 로컬 JSON 객체를 안전하게 정규화된 MarketAutomationConfig로 복원합니다.
+ */
+function parseAutomationConfigJson(raw: unknown): MarketAutomationConfig {
+  if (!raw) return normalizeMarketAutomationConfig(null);
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    return normalizeMarketAutomationConfig(raw as Partial<MarketAutomationConfig>);
+  }
+  const text = String(raw).trim();
+  if (!text) return normalizeMarketAutomationConfig(null);
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return normalizeMarketAutomationConfig(parsed as Partial<MarketAutomationConfig>);
+    }
+    return normalizeMarketAutomationConfig(null);
+  } catch {
+    return normalizeMarketAutomationConfig(null);
+  }
+}
+
+/**
+ * PostgreSQL `market_meta_json` 문자열 또는 로컬 JSON 객체를 안전하게 ProductMarketMeta로 복원합니다.
+ * - 손상된 JSON이나 비정상 키가 들어와도 상품 목록 조회가 실패하지 않도록 방어합니다.
+ */
+function parseProductMarketMeta(raw: unknown): ProductMarketMeta {
+  let source: Record<string, any> | null = null;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    source = raw as Record<string, any>;
+  } else if (typeof raw === 'string') {
+    const text = raw.trim();
+    if (text) {
+      try {
+        const parsed = JSON.parse(text);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          source = parsed as Record<string, any>;
+        }
+      } catch {
+        source = null;
+      }
+    }
+  }
+  if (!source) return {};
+
+  const result: ProductMarketMeta = {};
+
+  if (source.uploadedAt && typeof source.uploadedAt === 'object' && !Array.isArray(source.uploadedAt)) {
+    const uploadedAt: Partial<Record<WorkspaceChannelKey, string>> = {};
+    for (const [k, v] of Object.entries(source.uploadedAt)) {
+      if (VALID_WORKSPACE_CHANNELS.has(k as WorkspaceChannelKey) && typeof v === 'string' && v.trim()) {
+        uploadedAt[k as WorkspaceChannelKey] = v.trim();
+      }
+    }
+    if (Object.keys(uploadedAt).length > 0) {
+      result.uploadedAt = uploadedAt;
+    }
+  }
+
+  if (source.bumpedAt && typeof source.bumpedAt === 'object' && !Array.isArray(source.bumpedAt)) {
+    const bumpedAt: Partial<Record<AutoUploadMarket, string>> = {};
+    for (const [k, v] of Object.entries(source.bumpedAt)) {
+      if (VALID_AUTO_UPLOAD_MARKETS.has(k as AutoUploadMarket) && typeof v === 'string' && v.trim()) {
+        bumpedAt[k as AutoUploadMarket] = v.trim();
+      }
+    }
+    if (Object.keys(bumpedAt).length > 0) {
+      result.bumpedAt = bumpedAt;
+    }
+  }
+
+  if (source.rotatedCount && typeof source.rotatedCount === 'object' && !Array.isArray(source.rotatedCount)) {
+    const rotatedCount: Partial<Record<WorkspaceChannelKey, number>> = {};
+    for (const [k, v] of Object.entries(source.rotatedCount)) {
+      const count = Number(v);
+      if (VALID_WORKSPACE_CHANNELS.has(k as WorkspaceChannelKey) && Number.isFinite(count) && count >= 0) {
+        rotatedCount[k as WorkspaceChannelKey] = Math.floor(count);
+      }
+    }
+    if (Object.keys(rotatedCount).length > 0) {
+      result.rotatedCount = rotatedCount;
+    }
+  }
+
+  return result;
+}
+
+/**
+ * ProductMarketMeta 객체를 PostgreSQL TEXT 컬럼 저장용 JSON 문자열로 직렬화합니다.
+ */
+function serializeProductMarketMeta(value: ProductMarketMeta | null | undefined): string {
+  try {
+    return JSON.stringify(parseProductMarketMeta(value));
+  } catch {
+    return '{}';
+  }
+}
+
 function mapPgRowToUser(row: any): StoredUserRecord {
   return {
     id: Number(row.id),
@@ -368,6 +493,7 @@ function mapPgRowToUser(row: any): StoredUserRecord {
     marketFooterText: String(row.market_footer_text || ''),
     kakaoId: String(row.kakao_id || ''),
     pcHelperPairToken: String(row.pc_helper_pair_token || ''),
+    automationConfig: parseAutomationConfigJson(row.automation_config_json),
     isSuspended: Boolean(row.is_suspended),
     createdAt: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString(),
   };
@@ -382,6 +508,7 @@ export function stripUserSecret(u: StoredUserRecord): UserProfile {
   const { passwordHash: _pw, kakaoId, pcHelperPairToken: _pairToken, ...publicProfile } = u;
   return {
     ...publicProfile,
+    automationConfig: normalizeMarketAutomationConfig(u.automationConfig),
     kakaoLinked: Boolean(kakaoId && kakaoId.trim()),
   };
 }
@@ -434,6 +561,7 @@ function normalizeLocalProduct(product: ProductItem): ProductItem {
     joongnaPid: typeof product.joongnaPid === 'string' ? product.joongnaPid : '',
     fruitsPid: typeof product.fruitsPid === 'string' ? product.fruitsPid : '',
     charanPid: typeof product.charanPid === 'string' ? product.charanPid : '',
+    marketMeta: parseProductMarketMeta(product.marketMeta),
   };
 }
 
@@ -491,6 +619,7 @@ function mapPgRowToProduct(row: any): ProductItem {
     joongnaPid: String(row.joongna_pid || ''),
     fruitsPid: String(row.fruits_pid || ''),
     charanPid: String(row.charan_pid || ''),
+    marketMeta: parseProductMarketMeta(row.market_meta_json),
     createdAt: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString(),
     updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : new Date().toISOString(),
   };
@@ -534,6 +663,9 @@ function mapPgRowToPcHelperJob(row: any): PcHelperJob {
       ? rawAction
       : 'upload';
   const fruitsMode: FruitsUploadMode = row.fruits_mode === 'ldplayer' ? 'ldplayer' : 'web';
+  const followUpAction: '' | 'upload' =
+    String(row.follow_up_action || '').trim() === 'upload' ? 'upload' : '';
+  const isRotationFollowUp = Boolean(row.is_rotation_follow_up);
   const rawStatus = String(row.status || 'queued');
   const status: PcHelperJob['status'] =
     rawStatus === 'running' ||
@@ -549,6 +681,8 @@ function mapPgRowToPcHelperJob(row: any): PcHelperJob {
     market,
     action,
     fruitsMode,
+    followUpAction,
+    isRotationFollowUp,
     status,
     items,
     payloads,
@@ -565,6 +699,8 @@ function cloneLocalPcHelperJob(job: PcHelperJob): PcHelperJob {
   return {
     ...job,
     fruitsMode: job.fruitsMode === 'ldplayer' ? 'ldplayer' : 'web',
+    followUpAction: job.followUpAction === 'upload' ? 'upload' : '',
+    isRotationFollowUp: Boolean(job.isRotationFollowUp),
     items: Array.isArray(job.items) ? job.items.map((it) => ({ ...it })) : [],
     payloads: Array.isArray(job.payloads)
       ? job.payloads.map((pl) => ({
@@ -831,6 +967,7 @@ export const dbStore = {
       marketFooterText: '',
       kakaoId: '',
       pcHelperPairToken: '',
+      automationConfig: normalizeMarketAutomationConfig(null),
       isSuspended: false,
       createdAt: nowIso,
     };
@@ -1076,6 +1213,7 @@ export const dbStore = {
       marketFooterText: '',
       kakaoId: cleanKakaoId,
       pcHelperPairToken: '',
+      automationConfig: normalizeMarketAutomationConfig(null),
       isSuspended: false,
       createdAt: nowIso,
     };
@@ -1441,6 +1579,74 @@ export const dbStore = {
   },
 
   /**
+   * 멀티마켓 예약 자동화(매일 상단업 · 미판매 장기상품 자동 순환) 설정 저장
+   * - 입력값을 단일 정규화 함수로 검증·클램핑한 뒤 PostgreSQL과 로컬 JSON에 동일 규격으로 영구 저장합니다.
+   */
+  async updateUserAutomationConfig(
+    userId: number,
+    config: MarketAutomationConfig
+  ): Promise<UserProfile> {
+    const normalized = normalizeMarketAutomationConfig(config);
+
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        `UPDATE users
+            SET automation_config_json = $1
+          WHERE id = $2
+          RETURNING *`,
+        [JSON.stringify(normalized), userId]
+      );
+      if (!res.rows[0]) {
+        throw new Error('계정 정보를 찾을 수 없습니다.');
+      }
+      return stripUserSecret(mapPgRowToUser(res.rows[0]));
+    }
+
+    const db = ensureLocalDbLoaded();
+    const target = db.users.find((u) => u.id === userId);
+    if (!target) {
+      throw new Error('계정 정보를 찾을 수 없습니다.');
+    }
+    target.automationConfig = normalized;
+    persistLocalDb();
+    return stripUserSecret(target);
+  },
+
+  /**
+   * 매일 상단업 또는 미판매 장기상품 자동 순환 스케줄이 1개 이상 활성화된 정상(비정지) 회원 목록을 조회합니다.
+   * - 백그라운드 자동화 스케줄러가 매 틱(1분)마다 실행 대상을 탐색할 때 사용합니다.
+   */
+  async listUsersWithAutomationEnabled(): Promise<UserProfile[]> {
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        `SELECT * FROM users
+          WHERE COALESCE(is_suspended, false) = false
+            AND automation_config_json IS NOT NULL
+            AND automation_config_json <> ''
+            AND automation_config_json <> '{}'
+          ORDER BY id ASC`
+      );
+      return res.rows
+        .map(mapPgRowToUser)
+        .filter((u) => {
+          const cfg = normalizeMarketAutomationConfig(u.automationConfig);
+          return cfg.dailyBump.enabled === true || cfg.staleRotation.enabled === true;
+        })
+        .map(stripUserSecret);
+    }
+
+    const db = ensureLocalDbLoaded();
+    return db.users
+      .filter((u) => {
+        if (u.isSuspended) return false;
+        const cfg = normalizeMarketAutomationConfig(u.automationConfig);
+        return cfg.dailyBump.enabled === true || cfg.staleRotation.enabled === true;
+      })
+      .sort((a, b) => a.id - b.id)
+      .map(stripUserSecret);
+  },
+
+  /**
    * 크레딧 차감·환불·충전 원자적 처리
    * - delta가 음수일 때 잔액이 부족하면 에러를 던져 초과 차감을 원천 방지합니다.
    * - 선차감 시 incrementUsage=true로 올린 누적 사용량은 실패 자동 환불 시 decrementUsage=true로 정확히 원복합니다.
@@ -1727,8 +1933,8 @@ export const dbStore = {
         `INSERT INTO products (
            user_id, username, product_code, seq_num, analysis_status, status,
            product_name, real_size, condition, defect, authenticity, sale_price,
-           images_json, thumbnail_url, style_code, price_research_json, include_code_in_title
-         ) VALUES ($1,$2,$3,$4,'analyzing','onsale',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+           images_json, thumbnail_url, style_code, price_research_json, include_code_in_title, market_meta_json
+         ) VALUES ($1,$2,$3,$4,'analyzing','onsale',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
          RETURNING *`,
         [
           params.userId,
@@ -1746,6 +1952,7 @@ export const dbStore = {
           '',
           '',
           includeCodeInTitle,
+          '{}',
         ]
       );
       markUserCatalogUpdated(params.userId);
@@ -1809,6 +2016,7 @@ export const dbStore = {
       joongnaPid: '',
       fruitsPid: '',
       charanPid: '',
+      marketMeta: {},
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -1905,6 +2113,10 @@ export const dbStore = {
         patch.charanPid !== undefined
           ? String(patch.charanPid ?? '').trim().slice(0, 100)
           : String(existing.charanPid || ''),
+      marketMeta:
+        patch.marketMeta !== undefined
+          ? parseProductMarketMeta(patch.marketMeta)
+          : parseProductMarketMeta(existing.marketMeta),
       thumbnailUrl:
         patch.thumbnailUrl !== undefined
           ? patch.thumbnailUrl
@@ -1958,8 +2170,9 @@ export const dbStore = {
            joongna_pid = $39,
            fruits_pid = $40,
            charan_pid = $41,
+           market_meta_json = $42,
            updated_at = CURRENT_TIMESTAMP
-         WHERE id = $42 AND user_id = $43
+         WHERE id = $43 AND user_id = $44
          RETURNING *`,
         [
           merged.productCode,
@@ -2003,6 +2216,7 @@ export const dbStore = {
           merged.joongnaPid || '',
           merged.fruitsPid || '',
           merged.charanPid || '',
+          serializeProductMarketMeta(merged.marketMeta),
           productId,
           userId,
         ]
@@ -2017,7 +2231,81 @@ export const dbStore = {
     db.products[idx] = merged;
     persistLocalDb();
     markUserCatalogUpdated(userId);
-    return merged;
+    return normalizeLocalProduct(merged);
+  },
+
+  /**
+   * 상품의 채널별 업로드·상단업·순환(삭제→재업로드) 이벤트 시각 및 누적 순환 횟수를 안전하게 병합 기록합니다.
+   * - 다른 채널의 기존 메타데이터를 덮어쓰지 않고 해당 채널 키만 원자적으로 갱신하며,
+   *   PostgreSQL에서는 `market_meta_json` 컬럼만 선택 갱신해 동시 상품 편집과 충돌하지 않도록 보호합니다.
+   */
+  async recordProductMarketEvent(
+    userId: number,
+    productId: number,
+    channel: WorkspaceChannelKey,
+    event: 'uploaded' | 'bumped' | 'rotated',
+    timestampIso?: string
+  ): Promise<ProductItem | null> {
+    if (!Number.isInteger(productId) || productId <= 0) return null;
+    if (!VALID_WORKSPACE_CHANNELS.has(channel)) return null;
+
+    const existing = await this.getProductById(userId, productId);
+    if (!existing) return null;
+
+    const ts =
+      typeof timestampIso === 'string' && timestampIso.trim()
+        ? timestampIso.trim()
+        : new Date().toISOString();
+    const prevMeta = parseProductMarketMeta(existing.marketMeta);
+
+    const uploadedAt: Partial<Record<WorkspaceChannelKey, string>> = {
+      ...(prevMeta.uploadedAt || {}),
+    };
+    const bumpedAt: Partial<Record<AutoUploadMarket, string>> = {
+      ...(prevMeta.bumpedAt || {}),
+    };
+    const rotatedCount: Partial<Record<WorkspaceChannelKey, number>> = {
+      ...(prevMeta.rotatedCount || {}),
+    };
+
+    if (event === 'uploaded') {
+      uploadedAt[channel] = ts;
+    } else if (event === 'bumped') {
+      if (VALID_AUTO_UPLOAD_MARKETS.has(channel as AutoUploadMarket)) {
+        bumpedAt[channel as AutoUploadMarket] = ts;
+      }
+    } else if (event === 'rotated') {
+      // 순환(삭제→재업로드) 완료 시 업로드 기준 시각을 갱신해 다음날 즉시 재순환되는 무한 루프를 방지합니다.
+      uploadedAt[channel] = ts;
+      rotatedCount[channel] = Math.max(0, Number(rotatedCount[channel] || 0)) + 1;
+    }
+
+    const nextMeta: ProductMarketMeta = {};
+    if (Object.keys(uploadedAt).length > 0) nextMeta.uploadedAt = uploadedAt;
+    if (Object.keys(bumpedAt).length > 0) nextMeta.bumpedAt = bumpedAt;
+    if (Object.keys(rotatedCount).length > 0) nextMeta.rotatedCount = rotatedCount;
+
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        `UPDATE products
+            SET market_meta_json = $1,
+                updated_at = CURRENT_TIMESTAMP
+          WHERE id = $2 AND user_id = $3
+          RETURNING *`,
+        [serializeProductMarketMeta(nextMeta), productId, userId]
+      );
+      markUserCatalogUpdated(userId);
+      return res.rows[0] ? mapPgRowToProduct(res.rows[0]) : null;
+    }
+
+    const db = ensureLocalDbLoaded();
+    const target = db.products.find((p) => p.id === productId && p.userId === userId);
+    if (!target) return null;
+    target.marketMeta = nextMeta;
+    target.updatedAt = new Date().toISOString();
+    persistLocalDb();
+    markUserCatalogUpdated(userId);
+    return normalizeLocalProduct(target);
   },
 
   async deleteProducts(userId: number, productIds: number[]): Promise<number> {
@@ -2852,26 +3140,32 @@ export const dbStore = {
     market: AutoUploadMarket;
     action: AutoUploadAction;
     fruitsMode?: FruitsUploadMode;
+    followUpAction?: '' | 'upload';
+    isRotationFollowUp?: boolean;
     items: PcHelperJobItemResult[];
     payloads: NormalizedMarketPayload[];
     logs?: string[];
   }): Promise<PcHelperJob> {
     const fruitsMode: FruitsUploadMode = params.fruitsMode === 'ldplayer' ? 'ldplayer' : 'web';
+    const followUpAction: '' | 'upload' = params.followUpAction === 'upload' ? 'upload' : '';
+    const isRotationFollowUp = Boolean(params.isRotationFollowUp);
     const initialLogs = Array.isArray(params.logs) ? params.logs.slice(-80) : [];
 
     if (hasPostgresConfig) {
       const ins = await queryPg(
         `INSERT INTO pc_helper_jobs (
-           user_id, market, action, fruits_mode, status,
+           user_id, market, action, fruits_mode, follow_up_action, is_rotation_follow_up, status,
            items_json, payloads_json, logs_json
          )
-         VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7)
+         VALUES ($1, $2, $3, $4, $5, $6, 'queued', $7, $8, $9)
          RETURNING *`,
         [
           params.userId,
           params.market,
           params.action,
           fruitsMode,
+          followUpAction,
+          isRotationFollowUp,
           JSON.stringify(params.items || []),
           JSON.stringify(params.payloads || []),
           JSON.stringify(initialLogs),
@@ -2902,6 +3196,8 @@ export const dbStore = {
       market: params.market,
       action: params.action,
       fruitsMode,
+      followUpAction,
+      isRotationFollowUp,
       status: 'queued',
       items: (params.items || []).map((it) => ({ ...it })),
       payloads: (params.payloads || []).map((pl) => ({ ...pl })),

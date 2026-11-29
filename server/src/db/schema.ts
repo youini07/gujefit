@@ -68,6 +68,7 @@ export async function initPostgresSchema(): Promise<void> {
       market_footer_text TEXT DEFAULT '',
       kakao_id VARCHAR(64) DEFAULT '',
       pc_helper_pair_token VARCHAR(120) DEFAULT '',
+      automation_config_json TEXT DEFAULT '{}',
       is_suspended BOOLEAN DEFAULT false,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
@@ -125,6 +126,7 @@ export async function initPostgresSchema(): Promise<void> {
       joongna_pid VARCHAR(100) DEFAULT '',
       fruits_pid VARCHAR(100) DEFAULT '',
       charan_pid VARCHAR(100) DEFAULT '',
+      market_meta_json TEXT DEFAULT '{}',
       style_code VARCHAR(120) DEFAULT '',
       price_research_json TEXT DEFAULT '',
       include_code_in_title BOOLEAN DEFAULT true,
@@ -221,6 +223,8 @@ export async function initPostgresSchema(): Promise<void> {
       market VARCHAR(30) DEFAULT 'bunjang',
       action VARCHAR(30) DEFAULT 'upload',
       fruits_mode VARCHAR(20) DEFAULT 'web',
+      follow_up_action VARCHAR(30) DEFAULT '',
+      is_rotation_follow_up BOOLEAN DEFAULT false,
       status VARCHAR(30) DEFAULT 'queued',
       items_json TEXT DEFAULT '[]',
       payloads_json TEXT DEFAULT '[]',
@@ -275,6 +279,20 @@ export async function initPostgresSchema(): Promise<void> {
      ALTER TABLE users
        ADD COLUMN IF NOT EXISTS pc_helper_pair_token VARCHAR(120) DEFAULT '';
      CREATE INDEX IF NOT EXISTS idx_users_pc_helper_pair_token ON users(pc_helper_pair_token);`
+  ).catch(() => {});
+
+  // 멀티마켓 예약 자동화(automation_config_json)·상품 마켓 이력(market_meta_json)·순환 후속작업 컬럼 무중단 마이그레이션
+  await queryPg(
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS automation_config_json TEXT DEFAULT '{}';`
+  ).catch(() => {});
+  await queryPg(
+    `ALTER TABLE products ADD COLUMN IF NOT EXISTS market_meta_json TEXT DEFAULT '{}';`
+  ).catch(() => {});
+  await queryPg(
+    `ALTER TABLE pc_helper_jobs ADD COLUMN IF NOT EXISTS follow_up_action VARCHAR(30) DEFAULT '';`
+  ).catch(() => {});
+  await queryPg(
+    `ALTER TABLE pc_helper_jobs ADD COLUMN IF NOT EXISTS is_rotation_follow_up BOOLEAN DEFAULT false;`
   ).catch(() => {});
 
   // 보호된 슈퍼관리자 아이디(youini07 등) 및 대표님 카카오 통합 계정(kakao_id = '5126425441')이

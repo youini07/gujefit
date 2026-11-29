@@ -47,6 +47,8 @@ export interface UserProfile {
   customCodeRule: string;
   marketFooterText: string;
   kakaoLinked?: boolean;
+  /** 멀티마켓 예약 자동화(매일 상단업 · 미판매 장기상품 자동 순환) 설정 */
+  automationConfig?: MarketAutomationConfig;
   isSuspended: boolean;
   createdAt: string;
 }
@@ -170,6 +172,8 @@ export interface ProductItem {
   joongnaPid?: string;
   fruitsPid?: string;
   charanPid?: string;
+  /** 채널별 업로드·상단업·순환 재업로드 시각 및 누적 횟수 메타 */
+  marketMeta?: ProductMarketMeta;
   createdAt: string;
   updatedAt: string;
 }
@@ -457,6 +461,10 @@ export interface PcHelperJob {
   market: AutoUploadMarket;
   action: AutoUploadAction;
   fruitsMode?: FruitsUploadMode;
+  /** 순환(삭제→재업로드) 1단계 삭제 작업 완료 시 자동 후속 업로드 큐 생성 여부 */
+  followUpAction?: '' | 'upload';
+  /** 순환(삭제→재업로드)의 2단계 후속 재업로드 작업 여부 (완료 시 rotated 이벤트 기록용) */
+  isRotationFollowUp?: boolean;
   status: 'queued' | 'running' | 'completed' | 'cancelled' | 'failed';
   items: PcHelperJobItemResult[];
   payloads: NormalizedMarketPayload[];
@@ -475,4 +483,206 @@ export interface PcHelperStatusResponse {
   downloadUrl: string;
   installerVersion: string;
   activeJobs: PcHelperJob[];
+}
+
+// ============================================================================
+// 멀티마켓 일괄 작업 · 판매완료 교차정리 · 매일 상단업 / 미판매 순환 자동화 스키마
+// ============================================================================
+
+export type WorkspaceChannelKey = 'gujero' | AutoUploadMarket;
+export type AutoUploadBatchAction = AutoUploadAction | 'rotate';
+
+export interface ProductMarketMeta {
+  /** 채널별 최근 업로드(또는 순환 재업로드) 시각 (ISO string) */
+  uploadedAt?: Partial<Record<WorkspaceChannelKey, string>>;
+  /** 4대 마켓별 최근 상단업(끌어올리기) 시각 (ISO string) */
+  bumpedAt?: Partial<Record<AutoUploadMarket, string>>;
+  /** 채널별 누적 순환(삭제→재업로드) 횟수 */
+  rotatedCount?: Partial<Record<WorkspaceChannelKey, number>>;
+}
+
+export interface DailyBumpScheduleConfig {
+  enabled: boolean;
+  /** 한국 표준시 HH:MM (예: "10:00") */
+  timeKst: string;
+  markets: AutoUploadMarket[];
+  /** 1일 1회 최대 상단업 건수 (1~50, 기본 10) */
+  maxItemsPerRun: number;
+  fruitsMode: FruitsUploadMode;
+  /** 중복 실행 방지용 최근 실행 KST 날짜 (YYYY-MM-DD) */
+  lastRunDateKst?: string;
+  /** 최근 실행 결과 요약 문자열 */
+  lastRunSummary?: string;
+}
+
+export interface StaleRotationScheduleConfig {
+  enabled: boolean;
+  /** 업로드 후 미판매 경과 일수 기준 (1~180일, 기본 14일) */
+  staleDays: number;
+  /** 한국 표준시 HH:MM (예: "11:00") */
+  timeKst: string;
+  markets: WorkspaceChannelKey[];
+  /** 1일 1회 최대 순환 건수 (1~30, 기본 5 — 계정 제재 방지) */
+  maxItemsPerRun: number;
+  fruitsMode: FruitsUploadMode;
+  lastRunDateKst?: string;
+  lastRunSummary?: string;
+}
+
+export interface MarketAutomationConfig {
+  dailyBump: DailyBumpScheduleConfig;
+  staleRotation: StaleRotationScheduleConfig;
+  /** PC 헬퍼 온라인일 때만 4대 마켓 예약 발동 (기본 true — 오프라인 시 연결 즉시 1회 지연 실행) */
+  requireHelperOnline: boolean;
+}
+
+export const DEFAULT_MARKET_AUTOMATION_CONFIG: MarketAutomationConfig = {
+  dailyBump: {
+    enabled: false,
+    timeKst: '10:00',
+    markets: ['bunjang', 'joongna', 'fruits', 'charan'],
+    maxItemsPerRun: 10,
+    fruitsMode: 'web',
+    lastRunDateKst: '',
+    lastRunSummary: '',
+  },
+  staleRotation: {
+    enabled: false,
+    staleDays: 14,
+    timeKst: '11:00',
+    markets: ['bunjang', 'joongna', 'fruits', 'charan'],
+    maxItemsPerRun: 5,
+    fruitsMode: 'web',
+    lastRunDateKst: '',
+    lastRunSummary: '',
+  },
+  requireHelperOnline: true,
+};
+
+const KST_HHMM_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const VALID_AUTO_UPLOAD_MARKETS: ReadonlySet<string> = new Set<AutoUploadMarket>([
+  'bunjang',
+  'joongna',
+  'fruits',
+  'charan',
+]);
+const VALID_WORKSPACE_CHANNELS: ReadonlySet<string> = new Set<WorkspaceChannelKey>([
+  'gujero',
+  'bunjang',
+  'joongna',
+  'fruits',
+  'charan',
+]);
+
+function clampAutomationInt(val: unknown, min: number, max: number, fallback: number): number {
+  if (val === undefined || val === null || val === '') return fallback;
+  const num = Number(val);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(num)));
+}
+
+function normalizeKstTime(val: unknown, fallback: string): string {
+  const trimmed = String(val ?? '').trim();
+  return KST_HHMM_REGEX.test(trimmed) ? trimmed : fallback;
+}
+
+function filterUniqueMarkets<T extends string>(
+  input: unknown,
+  validSet: ReadonlySet<string>,
+  fallback: readonly T[]
+): T[] {
+  if (!Array.isArray(input)) {
+    return [...fallback];
+  }
+  const seen = new Set<string>();
+  const result: T[] = [];
+  for (const item of input) {
+    const key = String(item ?? '').trim();
+    if (validSet.has(key) && !seen.has(key)) {
+      seen.add(key);
+      result.push(key as T);
+    }
+  }
+  return result;
+}
+
+/**
+ * DB 저장·API 입출력·프론트 폼 상태가 단일 기준(Single Source of Truth)을 공유하도록
+ * 멀티마켓 자동화 예약 설정을 안전하게 정규화·클램핑합니다.
+ */
+export function normalizeMarketAutomationConfig(
+  raw?: Partial<{
+    dailyBump: Partial<DailyBumpScheduleConfig> | null;
+    staleRotation: Partial<StaleRotationScheduleConfig> | null;
+    requireHelperOnline: boolean;
+  }> | null
+): MarketAutomationConfig {
+  const rawDaily =
+    raw?.dailyBump && typeof raw.dailyBump === 'object' ? raw.dailyBump : undefined;
+  const rawStale =
+    raw?.staleRotation && typeof raw.staleRotation === 'object' ? raw.staleRotation : undefined;
+
+  return {
+    dailyBump: {
+      enabled: Boolean(rawDaily?.enabled),
+      timeKst: normalizeKstTime(
+        rawDaily?.timeKst,
+        DEFAULT_MARKET_AUTOMATION_CONFIG.dailyBump.timeKst
+      ),
+      markets: filterUniqueMarkets<AutoUploadMarket>(
+        rawDaily?.markets,
+        VALID_AUTO_UPLOAD_MARKETS,
+        DEFAULT_MARKET_AUTOMATION_CONFIG.dailyBump.markets
+      ),
+      maxItemsPerRun: clampAutomationInt(
+        rawDaily?.maxItemsPerRun,
+        1,
+        50,
+        DEFAULT_MARKET_AUTOMATION_CONFIG.dailyBump.maxItemsPerRun
+      ),
+      fruitsMode: rawDaily?.fruitsMode === 'ldplayer' ? 'ldplayer' : 'web',
+      lastRunDateKst:
+        typeof rawDaily?.lastRunDateKst === 'string'
+          ? rawDaily.lastRunDateKst.trim().slice(0, 20)
+          : '',
+      lastRunSummary:
+        typeof rawDaily?.lastRunSummary === 'string'
+          ? rawDaily.lastRunSummary.trim().slice(0, 500)
+          : '',
+    },
+    staleRotation: {
+      enabled: Boolean(rawStale?.enabled),
+      staleDays: clampAutomationInt(
+        rawStale?.staleDays,
+        1,
+        180,
+        DEFAULT_MARKET_AUTOMATION_CONFIG.staleRotation.staleDays
+      ),
+      timeKst: normalizeKstTime(
+        rawStale?.timeKst,
+        DEFAULT_MARKET_AUTOMATION_CONFIG.staleRotation.timeKst
+      ),
+      markets: filterUniqueMarkets<WorkspaceChannelKey>(
+        rawStale?.markets,
+        VALID_WORKSPACE_CHANNELS,
+        DEFAULT_MARKET_AUTOMATION_CONFIG.staleRotation.markets
+      ),
+      maxItemsPerRun: clampAutomationInt(
+        rawStale?.maxItemsPerRun,
+        1,
+        30,
+        DEFAULT_MARKET_AUTOMATION_CONFIG.staleRotation.maxItemsPerRun
+      ),
+      fruitsMode: rawStale?.fruitsMode === 'ldplayer' ? 'ldplayer' : 'web',
+      lastRunDateKst:
+        typeof rawStale?.lastRunDateKst === 'string'
+          ? rawStale.lastRunDateKst.trim().slice(0, 20)
+          : '',
+      lastRunSummary:
+        typeof rawStale?.lastRunSummary === 'string'
+          ? rawStale.lastRunSummary.trim().slice(0, 500)
+          : '',
+    },
+    requireHelperOnline: raw?.requireHelperOnline !== false,
+  };
 }

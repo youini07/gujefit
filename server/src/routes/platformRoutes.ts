@@ -16,7 +16,107 @@ import {
   cafe24Adapter,
   naverSmartStoreAdapter,
 } from '../services/platforms/platformAdapters.js';
-import type { ExternalPlatformKey } from '../../../shared/types.js';
+import type { ExternalPlatformKey, ProductItem, UserProfile } from '../../../shared/types.js';
+
+/**
+ * 구제로(GUJERO) 등록 상품 순환(삭제 → 재업로드) 공용 실행기
+ * - 수동 라우트(`/gujero/rotate`)와 KST 미판매 장기상품 자동 순환 스케줄러가 동일한 검증·상태 갱신·메타 기록 로직을 공유합니다.
+ */
+export async function rotateProductsOnGujero(
+  user: UserProfile,
+  products: ProductItem[]
+): Promise<{
+  success: boolean;
+  liveMode: boolean;
+  rotatedIds: number[];
+  failed: Array<{ productCode: string; reason: string }>;
+  message: string;
+  error?: string;
+}> {
+  // 구제로에 현재 등록완료 상태이면서 아직 미판매이고 재업로드 가능한 상품만 안전하게 선별합니다.
+  const eligible = products.filter(
+    (p) =>
+      p.gujeroStatus === '등록완료' &&
+      p.status !== 'sold' &&
+      p.analysisStatus !== 'analyzing' &&
+      p.salePrice > 0 &&
+      Array.isArray(p.images) &&
+      p.images.length > 0
+  );
+
+  if (eligible.length === 0) {
+    const errorMessage =
+      '구제로에 등록완료된 미판매 상품 중 순환(삭제→재업로드) 가능한 항목이 없습니다.';
+    return {
+      success: false,
+      liveMode: isGujeroLiveConfigured(),
+      rotatedIds: [],
+      failed: [],
+      message: errorMessage,
+      error: errorMessage,
+    };
+  }
+
+  // 1단계: 기존 구제로 시트 행을 삭제 처리해 스토어프론트에서 우선 내립니다.
+  const deleteRes = await deleteProductsFromGujero({
+    user,
+    products: eligible,
+  });
+
+  if (!deleteRes.success || deleteRes.deletedIds.length === 0) {
+    const errorMessage =
+      deleteRes.error || deleteRes.message || '구제로 순환 1단계 삭제에 실패했습니다.';
+    return {
+      success: false,
+      liveMode: deleteRes.liveMode,
+      rotatedIds: [],
+      failed: [],
+      message: errorMessage,
+      error: errorMessage,
+    };
+  }
+
+  // 2단계 재업로드 중 부분 실패가 발생하더라도 실제 삭제된 상태와 DB 정합성이 어긋나지 않도록 먼저 반영합니다.
+  for (const pid of deleteRes.deletedIds) {
+    await dbStore.updateProduct(user.id, pid, { gujeroStatus: '삭제됨' });
+  }
+
+  const deletedIdSet = new Set(deleteRes.deletedIds);
+  const toReupload = eligible.filter((p) => deletedIdSet.has(p.id));
+
+  // 2단계: 삭제가 완료된 상품만 최신 등록일·이미지 캐시버스팅으로 재업로드합니다.
+  const uploadRes = await uploadProductsToGujero({
+    user,
+    products: toReupload,
+  });
+
+  if (!uploadRes.success || uploadRes.uploadedIds.length === 0) {
+    const errorMessage =
+      uploadRes.error || uploadRes.message || '구제로 순환 2단계 재업로드에 실패했습니다.';
+    return {
+      success: false,
+      liveMode: uploadRes.liveMode,
+      rotatedIds: [],
+      failed: uploadRes.failed,
+      message: errorMessage,
+      error: errorMessage,
+    };
+  }
+
+  for (const pid of uploadRes.uploadedIds) {
+    await dbStore.updateProduct(user.id, pid, { gujeroStatus: '등록완료' });
+    await dbStore.recordProductMarketEvent(user.id, pid, 'gujero', 'rotated');
+  }
+
+  const failSuffix = uploadRes.failed.length > 0 ? ` (${uploadRes.failed.length}건 제외)` : '';
+  return {
+    success: true,
+    liveMode: uploadRes.liveMode,
+    rotatedIds: uploadRes.uploadedIds,
+    failed: uploadRes.failed,
+    message: `구제로 ${uploadRes.uploadedIds.length}개 상품 순환(삭제→재업로드)이 완료되었습니다.${failSuffix}`,
+  };
+}
 
 export const platformRouter = Router();
 const uploadTemplate = multer({
@@ -100,11 +200,68 @@ platformRouter.post('/gujero/upload', requireAuth, async (req: AuthenticatedRequ
 
     for (const pid of result.uploadedIds) {
       await dbStore.updateProduct(userId, pid, { gujeroStatus: '등록완료' });
+      // 장기 미판매 자동 순환 기준 시각 계산을 위해 구제로 업로드 시각을 함께 기록합니다.
+      await dbStore.recordProductMarketEvent(userId, pid, 'gujero', 'uploaded');
     }
 
     res.json(result);
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || '구제로 업로드 처리 실패' });
+  }
+});
+
+// 구제로(GUJERO) 등록 상품 순환(삭제 → 재업로드) 수동 실행
+platformRouter.post('/gujero/rotate', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const userId = req.authUser!.userId;
+    const user = await dbStore.findUserById(userId);
+    if (!user) {
+      res.status(404).json({ success: false, error: '사용자를 찾을 수 없습니다.' });
+      return;
+    }
+
+    const hasExplicitIds = Array.isArray(req.body?.productIds);
+    const ids: number[] = hasExplicitIds
+      ? req.body.productIds
+          .map((n: any) => Number(n))
+          .filter((n: number) => Number.isInteger(n) && n > 0)
+      : [];
+
+    if (hasExplicitIds && ids.length === 0) {
+      res.status(400).json({
+        success: false,
+        error: '순환할 상품을 최소 1개 이상 선택해 주세요.',
+      });
+      return;
+    }
+
+    const allProducts = await dbStore.listProducts(userId);
+    const selected = hasExplicitIds
+      ? allProducts.filter((p) => ids.includes(p.id))
+      : allProducts.filter((p) => p.gujeroStatus === '등록완료' && p.status !== 'sold');
+
+    const result = await rotateProductsOnGujero(stripUserSecret(user), selected);
+    if (!result.success) {
+      res.status(400).json({
+        ...result,
+        success: false,
+        error: result.error || result.message || '구제로 순환 처리에 실패했습니다.',
+      });
+      return;
+    }
+
+    res.json({
+      success: true,
+      liveMode: result.liveMode,
+      rotatedIds: result.rotatedIds,
+      failed: result.failed,
+      message: result.message,
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      error: err?.message || '구제로 순환(삭제→재업로드) 처리 실패',
+    });
   }
 });
 

@@ -5,12 +5,13 @@ import {
 } from 'lucide-react';
 import { apiDownloadFile, apiFetch } from '../lib/api';
 import type {
-  AutoUploadAction, FruitsUploadMode, PcHelperJob, PcHelperStatusResponse, ProductItem, ProductStatus,
+  AutoUploadBatchAction, AutoUploadMarket, FruitsUploadMode, PcHelperJob, PcHelperStatusResponse, ProductItem, ProductStatus,
 } from '../../shared/types';
 import { AnalysisStudioView } from '../components/AnalysisStudioView';
 import { ProductImagesGalleryModal } from '../components/ProductImagesGalleryModal';
+import { SoldCleanupModal } from '../components/SoldCleanupModal';
 import {
-  CHANNEL_ACTION_LABELS, ProductChannelChips, WORKSPACE_CHANNELS,
+  CHANNEL_ACTION_LABELS, isProductRegisteredOnChannel, ProductChannelChips, WORKSPACE_CHANNELS,
   WorkspaceChannelBar, type WorkspaceChannelKey,
 } from '../components/WorkspaceChannelBar';
 import { useToast } from '../components/ToastContext';
@@ -41,6 +42,7 @@ export function ProductListPage({
   const [fruitsMode, setFruitsMode] = useState<FruitsUploadMode>('web');
   const [busyChannel, setBusyChannel] = useState<string | null>(null);
   const [galleryProduct, setGalleryProduct] = useState<ProductItem | null>(null);
+  const [soldModalState, setSoldModalState] = useState<{ product: ProductItem; cleanupOnly: boolean } | null>(null);
   const prevJobProgressRef = useRef('');
 
   // PC 헬퍼 상태와 작업 진행률을 5초마다 조회하고, 작업 완료·진행 변화 시 상품 목록을 자동 새로고침합니다.
@@ -152,56 +154,114 @@ export function ProductListPage({
     }
   };
 
-  // 5대 채널(구제로 · 번개장터 · 중고나라 · 후르츠 · 차란) 업로드·삭제·상단업·가격동기화 통합 핸들러
-  const handleChannelAction = useCallback(
-    async (channel: WorkspaceChannelKey, action: AutoUploadAction, productIds: number[]) => {
-      if (busyChannel || productIds.length === 0) return;
-      const channelLabel = WORKSPACE_CHANNELS.find((c) => c.key === channel)?.label || channel;
+  // 5대 채널(구제로 · 번개장터 · 중고나라 · 후르츠 · 차란) 다중 업로드·삭제·순환·상단업·가격동기화 통합 핸들러
+  const handleMultiChannelAction = useCallback(
+    async (channels: WorkspaceChannelKey[], action: AutoUploadBatchAction, productIds: number[]) => {
+      if (busyChannel || channels.length === 0 || productIds.length === 0) return;
+      const channelNames = channels
+        .map((ch) => WORKSPACE_CHANNELS.find((c) => c.key === ch)?.label || ch)
+        .join(' · ');
       const actionLabel = CHANNEL_ACTION_LABELS[action];
 
       if (action === 'delete') {
         const single = productIds.length === 1 ? products.find((p) => p.id === productIds[0]) : null;
         const confirmMsg = single
-          ? `${formatProductLabel(single)} 상품을 ${channelLabel}에서 삭제하시겠습니까?`
-          : `선택한 ${productIds.length}개 상품을 ${channelLabel}에서 삭제하시겠습니까?`;
+          ? `${formatProductLabel(single)} 상품을 ${channelNames}에서 삭제하시겠습니까?`
+          : `선택한 ${productIds.length}개 상품을 ${channelNames}에서 삭제하시겠습니까?`;
         if (!window.confirm(confirmMsg)) return;
-      }
-
-      setBusyChannel(`${channel}:${action}`);
-      try {
-        if (channel === 'gujero') {
-          if (action === 'upload') {
-            const res = await apiFetch<{ message: string }>('/api/platforms/gujero/upload', {
-              method: 'POST', body: JSON.stringify({ productIds }),
-            });
-            toast.success('구제로 자동 업로드 완료', res.message);
-            onRefresh();
-          } else if (action === 'delete') {
-            const res = await apiFetch<{ message: string }>('/api/platforms/gujero/delete', {
-              method: 'POST', body: JSON.stringify({ productIds }),
-            });
-            toast.success('구제로 삭제 완료', res.message);
-            onRefresh();
-          }
+      } else if (action === 'rotate') {
+        if (
+          !window.confirm(
+            `선택한 채널(${channelNames})에서 기존 게시물을 삭제한 뒤 최신 순으로 재업로드합니다. 진행할까요?`
+          )
+        ) {
           return;
         }
+      }
 
-        const res = await apiFetch<{ job: PcHelperJob; skippedReasons?: string[] }>('/api/pc-helper/jobs', {
-          method: 'POST',
-          body: JSON.stringify({
-            market: channel, action, productIds,
-            fruitsMode: channel === 'fruits' ? fruitsMode : undefined,
-          }),
-        });
-        const skipped = res.skippedReasons?.length ? ` (제외 ${res.skippedReasons.length}건)` : '';
-        toast.success(
-          `${channelLabel} ${actionLabel} 작업 등록 완료${skipped}`,
-          helperStatus?.connected ? 'PC 헬퍼에서 순차 실행됩니다.' : 'PC 헬퍼를 실행하면 자동으로 시작됩니다.'
-        );
+      const includeGujero = channels.includes('gujero');
+      const fourMarkets = channels.filter((ch): ch is AutoUploadMarket => ch !== 'gujero');
+
+      setBusyChannel(channels.length === 1 ? `${channels[0]}:${action}` : `batch:${action}`);
+      const summaryParts: string[] = [];
+      const errorParts: string[] = [];
+
+      try {
+        if (includeGujero) {
+          try {
+            if (action === 'upload') {
+              const res = await apiFetch<{ message: string }>('/api/platforms/gujero/upload', {
+                method: 'POST',
+                body: JSON.stringify({ productIds }),
+              });
+              summaryParts.push(`구제로: ${res.message}`);
+            } else if (action === 'delete') {
+              const res = await apiFetch<{ message: string }>('/api/platforms/gujero/delete', {
+                method: 'POST',
+                body: JSON.stringify({ productIds }),
+              });
+              summaryParts.push(`구제로: ${res.message}`);
+            } else if (action === 'rotate') {
+              const res = await apiFetch<{ rotatedIds: number[]; message: string }>(
+                '/api/platforms/gujero/rotate',
+                {
+                  method: 'POST',
+                  body: JSON.stringify({ productIds }),
+                }
+              );
+              summaryParts.push(
+                `구제로: ${res.message || `순환 재업로드 ${res.rotatedIds?.length ?? 0}건 완료`}`
+              );
+            }
+          } catch (err: any) {
+            errorParts.push(`구제로 (${err?.message || '처리 실패'})`);
+          }
+        }
+
+        if (fourMarkets.length > 0) {
+          try {
+            const res = await apiFetch<{
+              success: boolean;
+              jobs: PcHelperJob[];
+              totalQueuedItems: number;
+              skippedByMarket: Record<string, string[]>;
+            }>('/api/pc-helper/jobs/batch', {
+              method: 'POST',
+              body: JSON.stringify({
+                markets: fourMarkets,
+                action,
+                productIds,
+                fruitsMode: fourMarkets.includes('fruits') ? fruitsMode : undefined,
+              }),
+            });
+            const skippedCount = Object.values(res.skippedByMarket || {}).reduce(
+              (sum, list) => sum + (Array.isArray(list) ? list.length : 0),
+              0
+            );
+            const helperHint = helperStatus?.connected
+              ? 'PC 헬퍼에서 순차 실행됩니다.'
+              : 'PC 헬퍼 실행 시 자동 시작됩니다.';
+            summaryParts.push(
+              `마켓 작업 ${res.jobs.length}건(상품 ${res.totalQueuedItems}건${skippedCount > 0 ? `, 제외 ${skippedCount}건` : ''}) 등록 · ${helperHint}`
+            );
+          } catch (err: any) {
+            errorParts.push(err?.message || '4대 마켓 작업 등록 실패');
+          }
+        }
+
+        if (summaryParts.length > 0 && errorParts.length === 0) {
+          toast.success(`${channelNames} ${actionLabel} 완료`, summaryParts.join(' / '));
+        } else if (summaryParts.length > 0 && errorParts.length > 0) {
+          toast.info(
+            `${actionLabel} 일부 완료`,
+            `${summaryParts.join(' / ')} (오류: ${errorParts.join(', ')})`
+          );
+        } else if (errorParts.length > 0) {
+          toast.error(`${channelNames} ${actionLabel} 실패`, errorParts.join(' / '));
+        }
+
         await fetchHelperStatus();
         onRefresh();
-      } catch (err: any) {
-        toast.error(`${channelLabel} ${actionLabel} 실패`, err?.message);
       } finally {
         setBusyChannel(null);
       }
@@ -209,16 +269,34 @@ export function ProductListPage({
     [busyChannel, fetchHelperStatus, fruitsMode, helperStatus?.connected, onRefresh, products, toast]
   );
 
-  const handleCancelHelperJobs = useCallback(async () => {
-    const running = (helperStatus?.activeJobs || []).find((j) => j.status === 'queued' || j.status === 'running');
-    try {
-      await apiFetch('/api/pc-helper/jobs/cancel', { method: 'POST', body: JSON.stringify({ jobId: running?.id }) });
-      toast.info('PC 헬퍼 작업 중단 요청을 전송했습니다.');
-      await fetchHelperStatus();
-    } catch (err: any) {
-      toast.error('작업 중단 실패', err?.message);
-    }
-  }, [fetchHelperStatus, helperStatus?.activeJobs, toast]);
+  const handleSingleChannelAction = useCallback(
+    (channel: WorkspaceChannelKey, action: AutoUploadBatchAction, productIds: number[]) =>
+      handleMultiChannelAction([channel], action, productIds),
+    [handleMultiChannelAction]
+  );
+
+  const handleCancelHelperJobs = useCallback(
+    async (cancelAll = false) => {
+      const running = (helperStatus?.activeJobs || []).find(
+        (j) => j.status === 'running' || j.status === 'queued'
+      );
+      try {
+        await apiFetch('/api/pc-helper/jobs/cancel', {
+          method: 'POST',
+          body: JSON.stringify(cancelAll ? {} : { jobId: running?.id }),
+        });
+        toast.info(
+          cancelAll
+            ? '실행·대기 중인 모든 PC 헬퍼 작업을 중단했습니다.'
+            : 'PC 헬퍼 작업 중단 요청을 전송했습니다.'
+        );
+        await fetchHelperStatus();
+      } catch (err: any) {
+        toast.error('작업 중단 실패', err?.message);
+      }
+    },
+    [fetchHelperStatus, helperStatus?.activeJobs, toast]
+  );
 
   const handleBulkDelete = async () => {
     const ids = Array.from(selectedIds);
@@ -310,7 +388,7 @@ export function ProductListPage({
         busyChannel={busyChannel}
         fruitsMode={fruitsMode}
         onChangeFruitsMode={setFruitsMode}
-        onRunChannelAction={handleChannelAction}
+        onRunMultiChannelAction={handleMultiChannelAction}
         onCancelHelperJobs={handleCancelHelperJobs}
         onNavigateSettings={onNavigateSettings}
       />
@@ -342,7 +420,8 @@ export function ProductListPage({
           onOpenGallery={(p) => setGalleryProduct(p)}
           onOpenFitting={onFittingProduct}
           onTrySampleUpload={() => onOpenUploadModal('sample')}
-          onRunChannelAction={handleChannelAction}
+          onRunChannelAction={handleSingleChannelAction}
+          onRequestMarkSold={(p) => setSoldModalState({ product: p, cleanupOnly: false })}
           busyChannel={busyChannel}
         />
       ) : (
@@ -419,7 +498,7 @@ export function ProductListPage({
                           </div>
                         )}
                         <div className="mt-2">
-                          <ProductChannelChips product={p} compact busyChannel={busyChannel} onRunChannelAction={handleChannelAction} />
+                          <ProductChannelChips product={p} compact busyChannel={busyChannel} onRunChannelAction={handleSingleChannelAction} />
                         </div>
                       </td>
                       <td className="p-3.5 align-middle text-xs text-slate-600 whitespace-nowrap">
@@ -446,13 +525,23 @@ export function ProductListPage({
                             <Edit3 className="w-3.5 h-3.5 shrink-0" /><span>상세</span>
                           </button>
                           {p.status !== 'sold' ? (
-                            <button type="button" onClick={() => void handleStatusChange(p, 'sold')} className="h-8 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer">
+                            <button type="button" onClick={() => setSoldModalState({ product: p, cleanupOnly: false })} className="h-8 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer">
                               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" /><span>판매완료</span>
                             </button>
                           ) : (
-                            <button type="button" onClick={() => void handleStatusChange(p, 'onsale')} className="h-8 px-2.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer">
-                              <RotateCcw className="w-3.5 h-3.5 shrink-0" /><span>복귀</span>
-                            </button>
+                            <>
+                              {(() => {
+                                const remainingRegCount = WORKSPACE_CHANNELS.filter((c) => isProductRegisteredOnChannel(p, c.key)).length;
+                                return remainingRegCount > 0 ? (
+                                  <button type="button" onClick={() => setSoldModalState({ product: p, cleanupOnly: true })} className="h-8 px-2.5 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer">
+                                    <Trash2 className="w-3.5 h-3.5 shrink-0" /><span>타 마켓 삭제 ({remainingRegCount})</span>
+                                  </button>
+                                ) : null;
+                              })()}
+                              <button type="button" onClick={() => void handleStatusChange(p, 'onsale')} className="h-8 px-2.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer">
+                                <RotateCcw className="w-3.5 h-3.5 shrink-0" /><span>복귀</span>
+                              </button>
+                            </>
                           )}
                         </div>
                       </td>
@@ -469,6 +558,18 @@ export function ProductListPage({
         product={galleryProduct ? products.find((p) => p.id === galleryProduct.id) || galleryProduct : null}
         onClose={() => setGalleryProduct(null)}
         onUpdated={() => onRefresh()}
+      />
+
+      <SoldCleanupModal
+        product={soldModalState ? products.find((p) => p.id === soldModalState.product.id) || soldModalState.product : null}
+        cleanupOnly={soldModalState?.cleanupOnly}
+        helperConnected={Boolean(helperStatus?.connected)}
+        fruitsMode={fruitsMode}
+        onClose={() => setSoldModalState(null)}
+        onCompleted={() => {
+          void fetchHelperStatus();
+          onRefresh();
+        }}
       />
     </div>
   );
