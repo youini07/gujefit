@@ -13,6 +13,10 @@ import {
   withUserLock,
 } from '../services/ai/analysisQueue.js';
 import { aiGroupPhotosOnServer } from '../services/ai/productAiService.js';
+import {
+  isServerlessNukkiConfigured,
+  runServerlessNukkiOnServer,
+} from '../services/ai/serverlessNukkiService.js';
 import { generateDetailCutsForCloudProduct } from '../services/image/detailCutService.js';
 import { syncProductChangeToGujero } from '../services/platforms/gujeroService.js';
 import { parseSafeKrwInteger } from '../../../shared/priceUtils.js';
@@ -428,6 +432,59 @@ productRouter.put('/:id', requireAuth, async (req: AuthenticatedRequest, res) =>
     res.json({ success: true, product: updated });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || '상품 수정 실패' });
+  }
+});
+
+// Google Cloud Run L4 GPU 최상급 배경 제거(누끼) 프록시 (크레딧 차감 0원 무료)
+// - 워커 미연동 시 HTTP 503 + fallbackRecommended: true를 반환해 브라우저 누끼로 즉시 폴백합니다.
+productRouter.post('/nukki-gpu', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    if (!isServerlessNukkiConfigured()) {
+      res.status(503).json({
+        success: false,
+        fallbackRecommended: true,
+        error: 'GPU 누끼 워커 미연동',
+      });
+      return;
+    }
+
+    const rawImage = String(req.body?.imageBase64 || req.body?.dataUrl || '').trim();
+    if (!rawImage) {
+      res.status(400).json({
+        success: false,
+        error: '배경을 제거할 이미지 데이터(imageBase64 또는 dataUrl)가 필요합니다.',
+      });
+      return;
+    }
+
+    const bgColorHex = String(req.body?.bgColorHex || '#FFFFFF').trim() || '#FFFFFF';
+    const result = await runServerlessNukkiOnServer({
+      imageBase64: rawImage,
+      bgColorHex,
+    });
+
+    if (!result.success || !result.dataUrl) {
+      res.status(502).json({
+        success: false,
+        fallbackRecommended: true,
+        error: result.error || 'GPU 누끼 처리에 실패했습니다.',
+        elapsedMs: result.elapsedMs,
+      });
+      return;
+    }
+
+    res.json({
+      success: true,
+      dataUrl: result.dataUrl,
+      engine: result.engine,
+      elapsedMs: result.elapsedMs,
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      fallbackRecommended: true,
+      error: err?.message || 'GPU 누끼 처리 중 서버 오류가 발생했습니다.',
+    });
   }
 });
 

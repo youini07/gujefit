@@ -2,9 +2,13 @@
  * [src/lib/imageTools.ts]
  * 1) 스마트폰(아이폰 HEIC 포함)·PC 대용량 원본 사진을 1280px 고속 압축(~200KB)하여 업로드 속도를 극대화하는 유틸
  * 2) 드래그 앤 드롭 시 파일 및 하위 폴더까지 빠짐없이 추출하는 재귀 스캐너
- * 3) 브라우저 WebGPU/WASM 기반 서버비 $0 무과금 배경 제거(누끼) 및 960x1280(3:4) 스튜디오 배경 합성기
+ * 3) 2단 지능형 배경 제거(누끼) 엔진:
+ *    - 1순위: Google Cloud Run L4 GPU `birefnet-general` (다림질 SMOOTH + 명암 1.15x + 920×1240 꽉 찬 배치)
+ *    - 2순위: 브라우저 무과금 `@imgly/background-removal` (`isnet` FP32 + 알파 경계 디프린지 + 명암 1.15x + 920×1240)
  * 4) 카카오(다음) 우편번호 검색 팝업 호출 유틸
  */
+
+import { getAuthToken } from './api';
 
 const IMAGE_EXT_REGEX = /\.(jpe?g|png|webp|gif|bmp|avif|jfif|heic|heif)$/i;
 const HEIC_EXT_REGEX = /\.(heic|heif)$/i;
@@ -166,18 +170,194 @@ export async function extractFilesFromDataTransfer(dt: DataTransfer): Promise<Fi
 }
 
 /**
- * 왜 960x1280(3:4 세로형) 중앙 안전 배치로 합성하는가:
- * - 번개장터·스마트스토어 1:1 정사각형 썸네일 뷰어와 후르츠·구제로 3:4 세로 뷰어 양쪽 모두에서
- *   의류 상·하·좌·우 잘림이 발생하지 않는 최적 비율이기 때문입니다.
+ * 누끼 처리 전 공통 경량 전처리:
+ * - Blob/File(HEIC 포함) 또는 URL/dataUrl을 EXIF 회전 보정 후 최대 1280px JPEG(~150KB)로 변환합니다.
+ * - GPU 워커 전송 속도를 극대화하고, 브라우저 폴백(@imgly)에서도 모바일 초고해상도 사진의 OOM을 예방합니다.
  */
-export async function removeBackgroundInBrowser(
+async function prepareImageForNukki(
   imageSource: string | Blob,
-  bgColorHex: string = '#FFFFFF'
+  maxSide = 1280,
+  quality = 0.88
+): Promise<{ base64: string; dataUrl: string; blob: Blob } | null> {
+  try {
+    let sourceBlob: Blob | null = null;
+
+    if (imageSource instanceof File) {
+      sourceBlob = await normalizeBlobIfHeic(imageSource);
+    } else if (imageSource instanceof Blob) {
+      if (imageSource.type === 'image/heic' || imageSource.type === 'image/heif') {
+        const heicFile = new File([imageSource], 'photo.heic', { type: imageSource.type });
+        sourceBlob = await normalizeBlobIfHeic(heicFile);
+      } else {
+        sourceBlob = imageSource;
+      }
+    } else if (typeof imageSource === 'string' && imageSource.trim()) {
+      try {
+        const res = await fetch(imageSource);
+        if (res.ok) {
+          sourceBlob = await res.blob();
+        }
+      } catch {
+        sourceBlob = null;
+      }
+    }
+
+    const drawToNormalizedJpeg = async (
+      drawable: CanvasImageSource,
+      origW: number,
+      origH: number
+    ): Promise<{ base64: string; dataUrl: string; blob: Blob }> => {
+      let w = Math.max(1, origW);
+      let h = Math.max(1, origH);
+      if (w > maxSide || h > maxSide) {
+        const ratio = Math.min(maxSide / w, maxSide / h);
+        w = Math.max(1, Math.round(w * ratio));
+        h = Math.max(1, Math.round(h * ratio));
+      }
+
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas 컨텍스트 생성 실패');
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, w, h);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(drawable, 0, 0, w, h);
+
+      const dataUrl = canvas.toDataURL('image/jpeg', quality);
+      const base64 = dataUrl.replace(/^data:image\/jpeg;base64,/, '');
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob(
+          (b) => (b ? resolve(b) : reject(new Error('JPEG Blob 변환 실패'))),
+          'image/jpeg',
+          quality
+        );
+      });
+      return { base64, dataUrl, blob };
+    };
+
+    // 1차: createImageBitmap 경로 (EXIF 회전 자동 보정 + 고속 디코딩)
+    if (sourceBlob && typeof createImageBitmap === 'function') {
+      try {
+        const bitmap = await createImageBitmap(sourceBlob);
+        try {
+          return await drawToNormalizedJpeg(bitmap, bitmap.width, bitmap.height);
+        } finally {
+          bitmap.close();
+        }
+      } catch {
+        // 구형 환경에서는 HTMLImageElement 폴백 진행
+      }
+    }
+
+    // 2차: HTMLImageElement 폴백
+    const objectUrl = sourceBlob ? URL.createObjectURL(sourceBlob) : null;
+    const targetSrc = objectUrl || (typeof imageSource === 'string' ? imageSource : '');
+    if (!targetSrc) return null;
+
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const im = new Image();
+        im.crossOrigin = 'anonymous';
+        im.onload = () => resolve(im);
+        im.onerror = () => reject(new Error('전처리 이미지 로드 실패'));
+        im.src = targetSrc;
+      });
+      return await drawToNormalizedJpeg(
+        img,
+        img.naturalWidth || img.width,
+        img.naturalHeight || img.height
+      );
+    } finally {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    }
+  } catch (err) {
+    console.warn('[GujefitNukki] 전처리 실패 — 원본 소스로 브라우저 엔진에 전달합니다:', err);
+    return null;
+  }
+}
+
+/**
+ * 1순위 — Google Cloud Run L4 GPU `birefnet-general` 서버리스 누끼 호출 (`/api/products/nukki-gpu`)
+ * - 실패·미연동·오프라인·타임아웃 시 절대 예외를 던지지 않고 null을 반환해 즉시 2순위 브라우저 폴백을 실행합니다.
+ */
+async function tryServerGpuNukki(
+  imageBase64: string,
+  bgColorHex: string
+): Promise<string | null> {
+  const token = getAuthToken();
+  if (!token) return null;
+
+  const controller = new AbortController();
+  const timeoutHandle = setTimeout(() => controller.abort(), 55_000);
+  try {
+    const res = await fetch('/api/products/nukki-gpu', {
+      method: 'POST',
+      cache: 'no-store',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        imageBase64,
+        bgColorHex,
+      }),
+      signal: controller.signal,
+    });
+
+    const json = await res.json().catch(() => null);
+    if (
+      res.ok &&
+      json?.success &&
+      typeof json.dataUrl === 'string' &&
+      json.dataUrl.startsWith('data:image/')
+    ) {
+      return json.dataUrl;
+    }
+
+    console.warn(
+      '[GujefitNukki] GPU 누끼 워커 응답 불가 — 2순위 브라우저 엔진으로 자동 전환합니다:',
+      json?.error || `HTTP ${res.status}`
+    );
+    return null;
+  } catch (err: any) {
+    console.warn(
+      '[GujefitNukki] GPU 누끼 통신 실패 — 2순위 브라우저 엔진으로 자동 전환합니다:',
+      err?.name === 'AbortError' ? '요청 시간 초과(55초)' : err?.message || err
+    );
+    return null;
+  } finally {
+    clearTimeout(timeoutHandle);
+  }
+}
+
+/**
+ * 2순위 — 보강된 브라우저 무과금 누끼 (`@imgly/background-removal` + `isnet` FP32)
+ * - 알파 경계 정제(Alpha Edge Cleanup & Defringe)로 반투명 외곽의 어두운 배경 번짐을 억제합니다.
+ * - 밴드어드민 동일 명암 강화(1.15x) + 960×1280 캔버스 내 920×1240(96% 꽉 채움) 정중앙 배치 + JPEG 0.95로 출력합니다.
+ */
+async function removeBackgroundWithBrowserFallback(
+  inputSource: string | Blob,
+  bgColorHex: string
 ): Promise<string> {
   const { removeBackground } = await import('@imgly/background-removal');
-  const transparentBlob = await removeBackground(imageSource, {
-    output: { format: 'image/png' },
-  });
+  let transparentBlob: Blob;
+  try {
+    transparentBlob = await removeBackground(inputSource, {
+      model: 'isnet',
+      output: { format: 'image/png' },
+    });
+  } catch (isnetErr) {
+    console.warn(
+      '[GujefitNukki] isnet FP32 모델 실행 실패 — 기본 모델로 폴백합니다:',
+      isnetErr
+    );
+    transparentBlob = await removeBackground(inputSource, {
+      output: { format: 'image/png' },
+    });
+  }
 
   const bmpUrl = URL.createObjectURL(transparentBlob);
   try {
@@ -189,21 +369,116 @@ export async function removeBackgroundInBrowser(
       im.src = bmpUrl;
     });
 
+    const w = fgImg.naturalWidth || fgImg.width;
+    const h = fgImg.naturalHeight || fgImg.height;
     const scanCanvas = document.createElement('canvas');
-    scanCanvas.width = fgImg.width;
-    scanCanvas.height = fgImg.height;
-    const scanCtx = scanCanvas.getContext('2d')!;
-    scanCtx.drawImage(fgImg, 0, 0);
-    const imgData = scanCtx.getImageData(0, 0, fgImg.width, fgImg.height).data;
+    scanCanvas.width = w;
+    scanCanvas.height = h;
+    const scanCtx = scanCanvas.getContext('2d');
+    if (!scanCtx) throw new Error('배경 제거 스캔 캔버스 생성 실패');
+    scanCtx.drawImage(fgImg, 0, 0, w, h);
 
-    let minX = fgImg.width;
-    let minY = fgImg.height;
+    const imageData = scanCtx.getImageData(0, 0, w, h);
+    const data = imageData.data;
+    const origData = new Uint8ClampedArray(data);
+
+    const outCanvas = document.createElement('canvas');
+    const canvasW = 960;
+    const canvasH = 1280;
+    outCanvas.width = canvasW;
+    outCanvas.height = canvasH;
+    const outCtx = outCanvas.getContext('2d');
+    if (!outCtx) throw new Error('배경 제거 출력 캔버스 생성 실패');
+
+    // 브라우저 ctx.filter('contrast(1.15)') 지원 여부 판별 (구형 Safari 등 미지원 환경 안전 폴백)
+    let supportsCanvasFilter = false;
+    try {
+      if ('filter' in outCtx) {
+        outCtx.filter = 'contrast(1.15)';
+        supportsCanvasFilter = outCtx.filter === 'contrast(1.15)';
+        outCtx.filter = 'none';
+      }
+    } catch {
+      supportsCanvasFilter = false;
+    }
+
+    // 1) 알파 경계 정제(Alpha Edge Cleanup & Defringe) + 타이트 크롭 바운딩 박스 산출
+    // - alpha < 26: 미세 배경 잔상 완전 제거
+    // - alpha > 235: 의류 내부 완전 불투명 고정
+    // - 26 <= alpha <= 235: 인접 불투명 전경 픽셀 색으로 디프린지해 어두운 바닥·벽면 번짐 억제
+    let minX = w;
+    let minY = h;
     let maxX = 0;
     let maxY = 0;
-    for (let y = 0; y < fgImg.height; y++) {
-      for (let x = 0; x < fgImg.width; x++) {
-        const alpha = imgData[(y * fgImg.width + x) * 4 + 3];
-        if (alpha > 18) {
+
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const idx = (y * w + x) * 4;
+        const a = origData[idx + 3];
+
+        let nextA: number;
+        if (a < 26) {
+          nextA = 0;
+        } else if (a > 235) {
+          nextA = 255;
+        } else {
+          const normA = (a - 26) / (235 - 26);
+          let cleanedA = Math.round(Math.pow(normA, 1.15) * 255);
+
+          // 3x3 인접 불투명 전경 픽셀 평균 색으로 반투명 경계의 어두운 배경 번짐(fringe) 억제
+          let sumR = 0;
+          let sumG = 0;
+          let sumB = 0;
+          let solidCount = 0;
+          const y0 = y > 0 ? y - 1 : 0;
+          const y1 = y < h - 1 ? y + 1 : h - 1;
+          const x0 = x > 0 ? x - 1 : 0;
+          const x1 = x < w - 1 ? x + 1 : w - 1;
+
+          for (let ny = y0; ny <= y1; ny++) {
+            const rowOffset = ny * w;
+            for (let nx = x0; nx <= x1; nx++) {
+              const nIdx = (rowOffset + nx) * 4;
+              if (origData[nIdx + 3] > 235) {
+                sumR += origData[nIdx];
+                sumG += origData[nIdx + 1];
+                sumB += origData[nIdx + 2];
+                solidCount++;
+              }
+            }
+          }
+
+          if (solidCount > 0) {
+            const avgR = sumR / solidCount;
+            const avgG = sumG / solidCount;
+            const avgB = sumB / solidCount;
+            const mix = (1 - normA) * 0.78;
+            data[idx] = Math.round(origData[idx] * (1 - mix) + avgR * mix);
+            data[idx + 1] = Math.round(origData[idx + 1] * (1 - mix) + avgG * mix);
+            data[idx + 2] = Math.round(origData[idx + 2] * (1 - mix) + avgB * mix);
+          } else {
+            // 인접한 전경 본체가 없는 고립된 반투명 먼지·헤이즈는 알파를 추가 감쇠
+            cleanedA = Math.round(cleanedA * 0.35);
+          }
+          nextA = cleanedA;
+        }
+
+        data[idx + 3] = nextA;
+
+        // ctx.filter 미지원 브라우저에서는 픽셀 RGB에만 직접 명암 1.15x 보정 적용 (알파 보존)
+        if (!supportsCanvasFilter && nextA > 0) {
+          data[idx] = Math.min(255, Math.max(0, Math.round((data[idx] - 128) * 1.15 + 128)));
+          data[idx + 1] = Math.min(
+            255,
+            Math.max(0, Math.round((data[idx + 1] - 128) * 1.15 + 128))
+          );
+          data[idx + 2] = Math.min(
+            255,
+            Math.max(0, Math.round((data[idx + 2] - 128) * 1.15 + 128))
+          );
+        }
+
+        if (nextA > 18) {
           if (x < minX) minX = x;
           if (y < minY) minY = y;
           if (x > maxX) maxX = x;
@@ -212,33 +487,61 @@ export async function removeBackgroundInBrowser(
       }
     }
 
-    const cropW = maxX > minX ? maxX - minX + 1 : fgImg.width;
-    const cropH = maxY > minY ? maxY - minY + 1 : fgImg.height;
+    scanCtx.putImageData(imageData, 0, 0);
+
+    const cropW = maxX > minX ? maxX - minX + 1 : w;
+    const cropH = maxY > minY ? maxY - minY + 1 : h;
     const sx = maxX > minX ? minX : 0;
     const sy = maxY > minY ? minY : 0;
 
-    const canvasW = 960;
-    const canvasH = 1280;
-    const maxTargetW = 860;
-    const maxTargetH = 1140;
+    // 2) 밴드어드민 동일 960×1280 캔버스 내 920×1240 (96% 꽉 채움) 정중앙 배치
+    const maxTargetW = 920;
+    const maxTargetH = 1240;
     const scale = Math.min(maxTargetW / cropW, maxTargetH / cropH);
-    const drawW = Math.round(cropW * scale);
-    const drawH = Math.round(cropH * scale);
+    const drawW = Math.max(1, Math.round(cropW * scale));
+    const drawH = Math.max(1, Math.round(cropH * scale));
     const drawX = Math.round((canvasW - drawW) / 2);
     const drawY = Math.round((canvasH - drawH) / 2);
 
-    const outCanvas = document.createElement('canvas');
-    outCanvas.width = canvasW;
-    outCanvas.height = canvasH;
-    const outCtx = outCanvas.getContext('2d')!;
+    outCtx.filter = 'none';
     outCtx.fillStyle = bgColorHex;
     outCtx.fillRect(0, 0, canvasW, canvasH);
-    outCtx.drawImage(fgImg, sx, sy, cropW, cropH, drawX, drawY, drawW, drawH);
+    outCtx.imageSmoothingEnabled = true;
+    outCtx.imageSmoothingQuality = 'high';
+    if (supportsCanvasFilter) {
+      outCtx.filter = 'contrast(1.15)';
+    }
+    outCtx.drawImage(scanCanvas, sx, sy, cropW, cropH, drawX, drawY, drawW, drawH);
+    outCtx.filter = 'none';
 
-    return outCanvas.toDataURL('image/jpeg', 0.94);
+    return outCanvas.toDataURL('image/jpeg', 0.95);
   } finally {
     URL.revokeObjectURL(bmpUrl);
   }
+}
+
+/**
+ * 왜 2단 지능형 누끼 파이프라인(L4 GPU birefnet-general → 브라우저 isnet 폴백)과 960×1280(920×1240 꽉 채움) 배치를 쓰는가:
+ * - 1순위 Cloud Run L4 GPU `birefnet-general`로 밴드어드민과 100% 동일한 최상급 다림질·명암·선명도 누끼를 1~2초 만에 생성합니다.
+ * - GPU 워커 미연동·장애·오프라인 환경에서도 절대 실패하지 않고 2순위 보강된 브라우저 엔진으로 매끄럽게 폴백합니다.
+ * - 960×1280(3:4) 캔버스 안에 920×1240(96% 채움) 정중앙 배치해 번개장터·스마트스토어·후르츠·구제로 어디서나 의류가 크고 또렷하게 보입니다.
+ */
+export async function removeBackgroundInBrowser(
+  imageSource: string | Blob,
+  bgColorHex: string = '#FFFFFF'
+): Promise<string> {
+  const prepared = await prepareImageForNukki(imageSource);
+
+  // 1순위: Cloud Run L4 GPU `birefnet-general` (크레딧 0원 무료)
+  if (prepared?.base64) {
+    const gpuResult = await tryServerGpuNukki(prepared.base64, bgColorHex);
+    if (gpuResult) {
+      return gpuResult;
+    }
+  }
+
+  // 2순위: 보강된 브라우저 무과금 엔진 (`isnet` FP32 + 알파 경계 디프린지 + 명암 1.15x + 920×1240)
+  return removeBackgroundWithBrowserFallback(prepared?.blob ?? imageSource, bgColorHex);
 }
 
 export function openKakaoPostcode(

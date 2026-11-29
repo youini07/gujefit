@@ -33,7 +33,7 @@ import torch
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
-from PIL import Image, ImageFilter, ImageOps
+from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 
 SERVICE_NAME = "gujefit-vton-cloudrun"
 WEIGHTS_DIR = (
@@ -47,15 +47,19 @@ REPO_DIR = (
 
 
 class _VtonRuntimeState:
-    """앱 수명 주기 동안 선로딩된 VTON 파이프라인과 스레드 안전 락을 보관합니다."""
+    """앱 수명 주기 동안 선로딩된 VTON 파이프라인 · 누끼 세션과 스레드 안전 락을 보관합니다."""
 
     def __init__(self) -> None:
         self.pipeline: Any = None
         self.sig_params: set[str] = set()
         self.gpu_name: str = "initializing"
         self.load_lock = threading.Lock()
-        # GPU VRAM 초과(OOM)를 원천 차단하기 위해 추론 호출을 직렬화합니다.
+        # GPU VRAM 초과(OOM)를 원천 차단하기 위해 VTON/누끼 추론 호출을 직렬화합니다.
         self.inference_lock = threading.Lock()
+        # birefnet-general 누끼(배경제거) 세션 지연 초기화 상태 및 락
+        self.nukki_session: Any = None
+        self.nukki_lock = threading.Lock()
+        self.nukki_engine: str = "birefnet-general-gpu"
 
 
 _state = _VtonRuntimeState()
@@ -122,6 +126,50 @@ def _load_pipeline() -> None:
         print(
             f"[GujefitVTON] 파이프라인 준비 완료 ({elapsed}s) | 지원 인자: {sorted(_state.sig_params)}"
         )
+
+
+def _get_nukki_session() -> Any:
+    """
+    birefnet-general 배경 제거(누끼) 세션을 최초 요청 시 1회 지연 초기화합니다.
+    - 컨테이너 기동 시 VTON 선로딩 시간은 유지하고, 누끼 요청이 처음 들어올 때 L4 GPU(CUDA)에 적재합니다.
+    - CUDA 초기화에 실패하는 예외 환경에서도 CPUExecutionProvider로 안전 폴백합니다.
+    """
+    if _state.nukki_session is not None:
+        return _state.nukki_session
+
+    with _state.nukki_lock:
+        if _state.nukki_session is not None:
+            return _state.nukki_session
+
+        t0 = time.time()
+        from rembg import new_session
+
+        use_cuda = torch.cuda.is_available()
+        providers = (
+            ["CUDAExecutionProvider", "CPUExecutionProvider"]
+            if use_cuda
+            else ["CPUExecutionProvider"]
+        )
+        try:
+            session = new_session("birefnet-general", providers=providers)
+            _state.nukki_engine = (
+                "birefnet-general-gpu" if use_cuda else "birefnet-general-cpu"
+            )
+        except Exception as cuda_exc:
+            print(
+                f"[GujefitNukki] CUDA 세션 초기화 실패, CPUExecutionProvider로 폴백합니다: {cuda_exc}"
+            )
+            session = new_session(
+                "birefnet-general", providers=["CPUExecutionProvider"]
+            )
+            _state.nukki_engine = "birefnet-general-cpu"
+
+        _state.nukki_session = session
+        elapsed = round(time.time() - t0, 2)
+        print(
+            f"[GujefitNukki] birefnet-general 세션 준비 완료 ({elapsed}s) | engine={_state.nukki_engine}"
+        )
+        return _state.nukki_session
 
 
 @asynccontextmanager
@@ -364,6 +412,125 @@ def _run_tryon_sync(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         )
 
 
+def _parse_hex_rgb(
+    raw_hex: Any, default: tuple[int, int, int] = (255, 255, 255)
+) -> tuple[int, int, int]:
+    """#FFFFFF / #FFF 형식의 HEX 배경색 문자열을 RGB 튜플로 안전하게 변환합니다."""
+    text = str(raw_hex or "").strip().lstrip("#")
+    if len(text) == 3:
+        text = "".join(ch * 2 for ch in text)
+    if len(text) != 6:
+        return default
+    try:
+        return (int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16))
+    except ValueError:
+        return default
+
+
+def _run_nukki_sync(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """
+    밴드어드민 최상급 누끼 파이프라인(birefnet-general + post_process_mask + 다림질 SMOOTH + 명암 1.15x + 920×1240 꽉 찬 3:4 배치)을
+    스레드풀 내부에서 실행하며, _state.inference_lock으로 VTON과 GPU VRAM 동시 충돌을 원천 차단합니다.
+    """
+    t0 = time.time()
+    try:
+        # 1) 입력 이미지 디코딩 (EXIF 회전 보정 후 RGB 로드 + 1280px 고속 리사이즈)
+        img_b64 = str(payload.get("imageBase64") or payload.get("dataUrl") or "").strip()
+        img_url = str(payload.get("imageUrl") or "").strip()
+        if img_b64:
+            main_img = _decode_base64_rgb(img_b64)
+        elif img_url:
+            main_img = _fetch_url_rgb(img_url)
+        else:
+            return (
+                400,
+                {
+                    "success": False,
+                    "error": "배경을 제거할 이미지(imageBase64 또는 imageUrl)가 필요합니다.",
+                },
+            )
+
+        main_img.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
+
+        # 2) birefnet-general GPU 추론 (VTON과 동일 inference_lock으로 직렬화해 VRAM OOM 차단)
+        from rembg import remove
+
+        with _state.inference_lock:
+            try:
+                session = _get_nukki_session()
+                nukki_img = remove(main_img, session=session, post_process_mask=True)
+            finally:
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+
+        # 3) 알파 채널을 보존한 상태로 RGB에만 다림질(SMOOTH) + 명암(1.15x) 보정 적용
+        nukki_rgba = nukki_img.convert("RGBA")
+        rgb = nukki_rgba.convert("RGB")
+        alpha = nukki_rgba.split()[3]
+        rgb = rgb.filter(ImageFilter.SMOOTH)
+        rgb = ImageEnhance.Contrast(rgb).enhance(1.15)
+        nukki_rgba = Image.merge("RGBA", (*rgb.split(), alpha))
+
+        # 4) 알파 > 18 마스크 기준 타이트 크롭 (미세 잔여 투명 여백 제거)
+        bbox = alpha.point(lambda a: 255 if a > 18 else 0).getbbox()
+        if bbox:
+            nukki_rgba = nukki_rgba.crop(bbox)
+
+        # 5) 배경색 파싱 + 960×1280 캔버스에 920×1240 (96% 꽉 채움) LANCZOS 정중앙 배치
+        bg_rgb = _parse_hex_rgb(payload.get("bgColorHex"), (255, 255, 255))
+        canvas_w, canvas_h = 960, 1280
+        target_w, target_h = 920, 1240
+
+        crop_w, crop_h = nukki_rgba.size
+        scale = min(target_w / max(1, crop_w), target_h / max(1, crop_h))
+        draw_w = max(1, round(crop_w * scale))
+        draw_h = max(1, round(crop_h * scale))
+
+        resized_fg = nukki_rgba.resize((draw_w, draw_h), Image.Resampling.LANCZOS)
+        paste_x = (canvas_w - draw_w) // 2
+        paste_y = (canvas_h - draw_h) // 2
+
+        canvas = Image.new("RGB", (canvas_w, canvas_h), bg_rgb)
+        canvas.paste(resized_fg, (paste_x, paste_y), mask=resized_fg.split()[3])
+
+        # 6) 고화질 JPEG(quality=95) base64 인코딩 및 응답 반환
+        buf = io.BytesIO()
+        canvas.save(buf, format="JPEG", quality=95, optimize=True)
+        result_b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
+        elapsed_sec = round(time.time() - t0, 2)
+
+        return (
+            200,
+            {
+                "success": True,
+                "imageBase64": result_b64,
+                "mimeType": "image/jpeg",
+                "width": canvas_w,
+                "height": canvas_h,
+                "elapsedSec": elapsed_sec,
+                "engine": _state.nukki_engine,
+                "gpu": _state.gpu_name,
+            },
+        )
+    except ValueError as val_exc:
+        return (
+            400,
+            {
+                "success": False,
+                "error": f"누끼 입력 이미지 처리 오류: {val_exc}",
+            },
+        )
+    except Exception as exc:
+        traceback.print_exc()
+        return (
+            500,
+            {
+                "success": False,
+                "error": f"birefnet-general GPU 누끼 처리 중 오류가 발생했습니다: {exc}",
+            },
+        )
+
+
 @app.get("/health")
 @app.get("/")
 async def health_check() -> dict[str, Any]:
@@ -373,6 +540,8 @@ async def health_check() -> dict[str, Any]:
         "service": SERVICE_NAME,
         "gpu": _state.gpu_name,
         "pipelineLoaded": bool(_state.pipeline is not None),
+        "nukkiModel": "birefnet-general",
+        "nukkiLoaded": bool(_state.nukki_session is not None),
     }
 
 
@@ -408,6 +577,40 @@ async def tryon_endpoint(request: Request) -> JSONResponse:
         )
 
     status_code, body = await run_in_threadpool(_run_tryon_sync, payload)
+    return JSONResponse(status_code=status_code, content=body)
+
+
+@app.post("/nukki")
+async def nukki_endpoint(request: Request) -> JSONResponse:
+    """
+    구제핏 Express 백엔드(serverlessNukkiService.ts)에서 호출하는 L4 GPU 최상급 배경 제거(누끼) 엔드포인트입니다.
+    기존 VTON과 동일한 Bearer 시크릿 인증 및 GPU 직렬화 락을 공유합니다.
+    """
+    auth_error = _verify_bearer_secret(request)
+    if auth_error is not None:
+        return auth_error
+
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "success": False,
+                "error": "유효한 JSON 요청 본문이 필요합니다.",
+            },
+        )
+
+    if not isinstance(payload, dict):
+        return JSONResponse(
+            status_code=400,
+            content={
+                "success": False,
+                "error": "유효한 JSON 요청 본문이 필요합니다.",
+            },
+        )
+
+    status_code, body = await run_in_threadpool(_run_nukki_sync, payload)
     return JSONResponse(status_code=status_code, content=body)
 
 

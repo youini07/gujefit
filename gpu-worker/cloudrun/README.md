@@ -136,3 +136,20 @@ Google Cloud Run GPU는 **실제 요청을 처리하는 초(second) 단위로만
    - Cloud Run IAM 대신 구제핏 서버(`serverlessVtonService.ts`)가 매 요청 헤더에 `Authorization: Bearer <VTON_WORKER_SECRET>`을 실어 보내고, 워커(`app.py`)가 `hmac.compare_digest` 상수 시간 비교로 검증합니다. 시크릿이 없으면 즉시 HTTP 401로 차단되므로 외부에서 무단 호출할 수 없습니다.
 2. **비공개 GitHub 저장소라 `git clone` 시 비밀번호를 물어보면 어떻게 하나요?**
    - Cloud Shell 우측 상단 점 세 개(`⋮`) → **파일 업로드** 메뉴로 `app.py`와 `Dockerfile` 2개 파일만 폴더에 올린 뒤, 해당 폴더에서 2단계의 `gcloud services enable ...` 이하 명령어만 실행하시면 동일하게 배포됩니다.
+
+---
+
+## 기존 시크릿 유지하며 `birefnet-general` 누끼 기능 업데이트 (1줄 복붙)
+
+이미 Cloud Run에 `gujefit-vton` 워커와 Railway 환경변수(`VTON_WORKER_URL`, `VTON_WORKER_SECRET`)가 연결되어 있다면, **기존 `VTON_WORKER_SECRET`을 전혀 건드리지 않고 새 컨테이너 이미지만 교체**하면 됩니다. Railway 설정은 **0건 수정**으로 기존 VTON 착샷과 신규 L4 GPU `birefnet-general` 누끼(`/nukki`)가 즉시 함께 활성화됩니다.
+
+*(미국 중부 `us-central1`에 배포하셨다면 첫 줄의 `REGION=asia-southeast1`만 `REGION=us-central1`로 바꿔 실행하세요. 신규 `birefnet-general` 약 973MB 가중치가 이미지에 내장되므로 Cloud Build 타임아웃을 여유 있게 20분으로 지정합니다.)*
+
+```bash
+REGION=asia-southeast1 && PROJECT_ID=$(gcloud config get-value project) && rm -rf ~/gujefit-vton-deploy && git clone --depth 1 https://github.com/youini07/gujefit.git ~/gujefit-vton-deploy && cd ~/gujefit-vton-deploy/gpu-worker/cloudrun && { gcloud artifacts repositories describe cloud-run-source-deploy --location="$REGION" >/dev/null 2>&1 || gcloud artifacts repositories create cloud-run-source-deploy --repository-format=docker --location="$REGION"; } && IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/cloud-run-source-deploy/gujefit-vton:nukki-$(date +%Y%m%d%H%M)" && gcloud builds submit --tag "$IMAGE" --timeout=20m . && gcloud run deploy gujefit-vton --image="$IMAGE" --region="$REGION" --gpu=1 --gpu-type=nvidia-l4 --no-gpu-zonal-redundancy --cpu=4 --memory=16Gi --concurrency=1 --min-instances=0 --max-instances=3 --timeout=180 --allow-unauthenticated --quiet && SERVICE_URL=$(gcloud run services describe gujefit-vton --region="$REGION" --format='value(status.url)') && echo "업데이트 완료 (기존 VTON_WORKER_SECRET 유지): ${SERVICE_URL}" && curl -s "${SERVICE_URL}/health"
+```
+
+- **왜 Railway를 다시 설정할 필요가 없나요?**
+  - `gcloud run deploy --image="$IMAGE"`에 `--set-env-vars`나 `--clear-env-vars`를 넣지 않으면 Cloud Run이 기존에 저장된 `VTON_WORKER_SECRET`을 100% 그대로 유지합니다.
+  - 구제핏 백엔드(`serverlessNukkiService.ts`)는 별도의 `NUKKI_WORKER_URL`이 없어도 기존 `VTON_WORKER_URL`의 경로를 `/nukki`로 자동 치환하고 동일한 `VTON_WORKER_SECRET`으로 인증하므로 즉시 연동됩니다.
+  - 마지막 `curl -s "${SERVICE_URL}/health"` 응답에 `"ok": true`, `"pipelineLoaded": true`, `"nukkiModel": "birefnet-general"`이 출력되면 배포 성공입니다.

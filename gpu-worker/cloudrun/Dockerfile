@@ -51,6 +51,18 @@ RUN git clone --depth 1 https://github.com/fashn-AI/fashn-vton-1.5.git /opt/fash
 RUN mkdir -p /opt/fashn_weights \
     && python /opt/fashn-vton-1.5/scripts/download_weights.py --weights-dir /opt/fashn_weights
 
+# 배경 제거(누끼) 최상급 모델(rembg + birefnet-general) 설치
+# - rembg 설치 과정에서 CPU용 onnxruntime이 덮어쓰이지 않도록 제거 후 onnxruntime-gpu(CUDAExecutionProvider)를 100% 보존합니다.
+ENV U2NET_HOME=/opt/u2net
+RUN pip install --no-cache-dir "rembg" \
+    && (pip uninstall -y onnxruntime || true) \
+    && pip install --no-cache-dir --force-reinstall --no-deps onnxruntime-gpu
+
+# 약 973MB birefnet-general 가중치를 /opt/u2net에 사전 다운로드 내장 (콜드스타트 외부 다운로드 0초)
+# - 빌드 머신에는 GPU가 없으므로 CPUExecutionProvider로 가중치 파일만 캐싱하고, 런타임 L4 GPU에서는 CUDAExecutionProvider로 기동합니다.
+RUN mkdir -p /opt/u2net \
+    && python -c "from rembg import new_session; new_session('birefnet-general', providers=['CPUExecutionProvider']); print('birefnet-general cached')"
+
 # 앱 코드는 마지막에 복사해 코드만 수정할 때 무거운 가중치 레이어 캐시를 재사용
 COPY app.py /app/app.py
 
