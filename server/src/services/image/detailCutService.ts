@@ -298,7 +298,7 @@ export async function generateDetailCutsForCloudProduct(params: {
       const jpegBuf = await canvas.getBuffer('image/jpeg', { quality: 92 });
       const uploaded = await uploadImageBuffer({
         username: params.product.username,
-        folderKey: params.product.productCode,
+        folderKey: params.product.productCode.trim() || `seq_${params.product.seqNum}`,
         buffer: jpegBuf,
         mimeType: 'image/jpeg',
         filePrefix: `detail_cut_${i + 1}`,

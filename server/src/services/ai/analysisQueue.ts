@@ -187,7 +187,7 @@ async function runSingleAnalysisTask(params: AnalysisTaskParams): Promise<void> 
             }
             const uploaded = await uploadBase64Image({
               username: product.username,
-              folderKey: product.productCode,
+              folderKey: product.productCode.trim() || `seq_${product.seqNum}`,
               base64OrDataUrl: nukkiRes.dataUrl,
               filePrefix: '00_main_nukki',
               reqOrigin: params.reqOrigin,
@@ -316,18 +316,20 @@ async function runSingleAnalysisTask(params: AnalysisTaskParams): Promise<void> 
     }
 
     // Step 4: 전체 병렬 파이프라인 성능 메트릭 출력
+    const perfCode = finalCode.trim() || String(product.seqNum);
     console.log(
-      `[AnalysisPerf] Product#${product.productCode} total=${Date.now() - totalStartedAt}ms (ai=${aiMs}ms, detailCuts=${detailMs}ms/${detailItems.length}장, nukki=${nukkiMs}ms/${nukkiStatus})`
+      `[AnalysisPerf] Product#${perfCode} total=${Date.now() - totalStartedAt}ms (ai=${aiMs}ms, detailCuts=${detailMs}ms/${detailItems.length}장, nukki=${nukkiMs}ms/${nukkiStatus})`
     );
   } catch (err: any) {
     const errMsg = err?.message || 'AI 분석 실패';
+    const fallbackCode = product.productCode.trim() || String(product.seqNum);
     // 크레딧 100% 자동 환불 및 선증가된 분석 사용량 원복 보장
     await dbStore
       .adjustCredits({
         userId: user.id,
         creditType: 'analysis',
         delta: 1,
-        reason: `상품 #${product.productCode} AI 분석 실패 자동 환불`,
+        reason: `상품 #${fallbackCode} AI 분석 실패 자동 환불`,
         decrementUsage: true,
       })
       .catch(() => {});
@@ -336,8 +338,10 @@ async function runSingleAnalysisTask(params: AnalysisTaskParams): Promise<void> 
       analysisStatus: 'failed',
       analysisError: errMsg,
       productName:
-        product.productName.startsWith('✨') || product.productName.startsWith('🔄')
-          ? `수동 입력 대기 (#${product.productCode})`
+        product.productName.startsWith('✨') ||
+        product.productName.startsWith('🔄') ||
+        product.productName.startsWith('AI 분석 대기 중')
+          ? `수동 입력 대기 (#${fallbackCode})`
           : product.productName,
     });
   } finally {

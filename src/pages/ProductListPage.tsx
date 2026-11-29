@@ -46,9 +46,13 @@ export function ProductListPage({
   const [statusFilter, setStatusFilter] = useState<'onsale' | 'sold' | 'all'>('onsale');
   const [query, setQuery] = useState('');
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [codeDrafts, setCodeDrafts] = useState<Record<number, string>>({});
   const [priceDrafts, setPriceDrafts] = useState<Record<number, string>>({});
   const [uploadingGujero, setUploadingGujero] = useState(false);
   const [galleryProduct, setGalleryProduct] = useState<ProductItem | null>(null);
+
+  const formatProductLabel = (p: ProductItem) =>
+    p.productCode ? `${p.productCode} (#${p.seqNum})` : `코드 #${p.seqNum}`;
 
   const filtered = useMemo(() => {
     return products.filter((p) => {
@@ -57,7 +61,10 @@ export function ProductListPage({
       const q = query.trim().toLowerCase();
       if (!q) return true;
       return (
-        p.productCode.toLowerCase().includes(q) ||
+        String(p.seqNum).includes(q) ||
+        `#${p.seqNum}`.includes(q) ||
+        (p.productCode || '').toLowerCase().includes(q) ||
+        (p.styleCode || '').toLowerCase().includes(q) ||
         p.productName.toLowerCase().includes(q) ||
         p.brand.toLowerCase().includes(q) ||
         p.category.toLowerCase().includes(q) ||
@@ -81,6 +88,25 @@ export function ProductListPage({
     setSelectedIds(allChecked ? new Set() : new Set(visibleIds));
   };
 
+  // 테이블 뷰에서 사업장 보관용 관리품번을 즉시 인라인 수정·저장합니다.
+  const handleSaveInlineCode = async (p: ProductItem) => {
+    const raw = codeDrafts[p.id];
+    if (raw === undefined) return;
+    const trimmed = raw.trim();
+    if (trimmed === (p.productCode || '').trim()) return;
+    try {
+      await apiFetch(`/api/products/${p.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ productCode: trimmed }),
+      });
+      setCodeDrafts((prev) => ({ ...prev, [p.id]: trimmed }));
+      toast.success(`코드 #${p.seqNum} 관리품번이 저장되었습니다.`);
+      onRefresh();
+    } catch (err: any) {
+      toast.error('관리품번 수정 실패', err?.message);
+    }
+  };
+
   const handleSaveInlinePrice = async (p: ProductItem) => {
     const raw = priceDrafts[p.id];
     if (raw === undefined) return;
@@ -91,7 +117,7 @@ export function ProductListPage({
         method: 'PUT',
         body: JSON.stringify({ salePrice: clean }),
       });
-      toast.success(`#${p.productCode} 판매가가 ${clean.toLocaleString()}원으로 저장되었습니다.`);
+      toast.success(`${formatProductLabel(p)} 판매가가 ${clean.toLocaleString()}원으로 저장되었습니다.`);
       onRefresh();
     } catch (err: any) {
       toast.error('가격 수정 실패', err?.message);
@@ -106,8 +132,8 @@ export function ProductListPage({
       });
       toast.success(
         nextStatus === 'sold'
-          ? `#${p.productCode} 판매완료 처리됨 (주문·배송 탭에 자동 추가 & 구제로 품절 반영)`
-          : `#${p.productCode} 판매중 상태로 복귀되었습니다.`
+          ? `${formatProductLabel(p)} 판매완료 처리됨 (주문·배송 탭에 자동 추가 & 구제로 품절 반영)`
+          : `${formatProductLabel(p)} 판매중 상태로 복귀되었습니다.`
       );
       onRefresh();
     } catch (err: any) {
@@ -271,13 +297,13 @@ export function ProductListPage({
           )}
         </div>
 
-        <div className="relative sm:w-72">
+        <div className="relative sm:w-80">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="관리코드, 상품명, 브랜드, 소재 검색..."
+            placeholder="코드, 관리품번, 케어라벨 품번, 상품명, 브랜드 검색..."
             className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-emerald-600"
           />
         </div>
@@ -335,7 +361,8 @@ export function ProductListPage({
                       className="w-4 h-4 accent-emerald-600 cursor-pointer"
                     />
                   </th>
-                  <th className="p-3.5">관리코드</th>
+                  <th className="p-3.5 w-16 whitespace-nowrap">코드</th>
+                  <th className="p-3.5 w-32">관리품번</th>
                   <th className="p-3.5">대표사진</th>
                   <th className="p-3.5 min-w-[240px]">상품명 · 브랜드 · 소재</th>
                   <th className="p-3.5">사이즈 · 색상</th>
@@ -346,6 +373,8 @@ export function ProductListPage({
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filtered.map((p) => {
                   const isChecked = selectedIds.has(p.id);
+                  const draftCode =
+                    codeDrafts[p.id] !== undefined ? codeDrafts[p.id] : p.productCode || '';
                   const draftPrice =
                     priceDrafts[p.id] !== undefined
                       ? priceDrafts[p.id]
@@ -368,8 +397,23 @@ export function ProductListPage({
                           className="w-4 h-4 accent-emerald-600 cursor-pointer"
                         />
                       </td>
-                      <td className="p-3.5 font-mono text-xs font-extrabold text-slate-700 whitespace-nowrap">
-                        #{p.productCode}
+                      <td className="p-3.5 w-16 font-mono text-xs font-extrabold text-slate-900 whitespace-nowrap">
+                        #{p.seqNum}
+                      </td>
+                      <td className="p-3.5 w-32">
+                        <input
+                          type="text"
+                          value={draftCode}
+                          onChange={(e) =>
+                            setCodeDrafts((prev) => ({ ...prev, [p.id]: e.target.value }))
+                          }
+                          onBlur={() => void handleSaveInlineCode(p)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                          }}
+                          placeholder="관리품번 입력"
+                          className="w-28 px-2 py-1 rounded-lg border border-slate-300 text-xs font-mono font-bold text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600"
+                        />
                       </td>
                       <td className="p-3.5">
                         <div
@@ -409,8 +453,15 @@ export function ProductListPage({
                         >
                           {p.productName}
                         </div>
-                        {p.material && (
-                          <div className="text-[11px] text-slate-500 mt-0.5">소재: {p.material}</div>
+                        {(p.material || (p.styleCode || '').trim()) && (
+                          <div className="flex items-center gap-2 flex-wrap text-[11px] text-slate-500 mt-0.5">
+                            {p.material && <span>소재: {p.material}</span>}
+                            {(p.styleCode || '').trim() && (
+                              <span className="font-mono text-[11px] text-slate-500">
+                                품번: {(p.styleCode || '').trim()}
+                              </span>
+                            )}
+                          </div>
                         )}
                       </td>
                       <td className="p-3.5 text-xs text-slate-600 whitespace-nowrap">

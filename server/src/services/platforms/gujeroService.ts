@@ -57,6 +57,14 @@ export function isGujeroLiveConfigured(): boolean {
 }
 
 /**
+ * 관리품번(productCode)이 미입력된 상품도 구제로 마스터코드·R2 경로·오류 리포트가 비지 않도록
+ * 순번 코드(seqNum) 또는 상품 ID로 안전 폴백합니다.
+ */
+function resolveEffectiveProductCode(product: ProductItem): string {
+  return String(product.productCode || '').trim() || String(product.seqNum || product.id);
+}
+
+/**
  * 구제로 시트 이미지 열(U: 대표, V: 공백, W: 누끼 우선 썸네일, AC: 슬라이드 전체) 매핑
  * - `main_nukki`는 제품목록 썸네일(W열)에 우선 배치하고, 상세 슬라이드(AC) 및 대표(U)는 일반 갤러리(원본 1번 우선)로 분리해
  *   상세페이지 첫 화면 누끼 중복 노출을 방지합니다.
@@ -96,7 +104,7 @@ function buildGujeroWebsiteRow(params: {
   detailUrls: string[];
 }): string[] {
   const { product, vendorId, discountPercent, mainImageUrl, thumbUrl, detailUrls } = params;
-  const rawCode = String(product.productCode || product.id).trim();
+  const rawCode = resolveEffectiveProductCode(product);
   const masterCode = rawCode.startsWith(`${vendorId}-`) ? rawCode : `${vendorId}-${rawCode}`;
 
   const discountedPrice = computeSafeGujeroDiscountedPrice(product.salePrice, discountPercent);
@@ -208,16 +216,17 @@ export async function uploadProductsToGujero(params: {
   const failed: Array<{ productCode: string; reason: string }> = [];
 
   for (const p of params.products) {
+    const effectiveCode = resolveEffectiveProductCode(p);
     if (p.analysisStatus === 'analyzing') {
-      failed.push({ productCode: p.productCode, reason: 'AI 분석 진행 중인 상품입니다.' });
+      failed.push({ productCode: effectiveCode, reason: 'AI 분석 진행 중인 상품입니다.' });
       continue;
     }
     if (parseSafeKrwInteger(p.salePrice) <= 0) {
-      failed.push({ productCode: p.productCode, reason: '판매가격이 설정되지 않았습니다.' });
+      failed.push({ productCode: effectiveCode, reason: '판매가격이 설정되지 않았습니다.' });
       continue;
     }
     if (!Array.isArray(p.images) || p.images.length === 0) {
-      failed.push({ productCode: p.productCode, reason: '등록된 상품 이미지가 없습니다.' });
+      failed.push({ productCode: effectiveCode, reason: '등록된 상품 이미지가 없습니다.' });
       continue;
     }
     candidates.push(p);
@@ -276,8 +285,8 @@ export async function uploadProductsToGujero(params: {
   const batchUpdates: Array<{ range: string; values: string[][] }> = [];
 
   for (const p of candidates) {
+    const rawCode = resolveEffectiveProductCode(p);
     try {
-      const rawCode = String(p.productCode || p.id).trim();
       const masterCode = rawCode.startsWith(`${vendorId}-`) ? rawCode : `${vendorId}-${rawCode}`;
       const safeMasterCode = masterCode.replace(/[^a-zA-Z0-9_-]/g, '_');
 
@@ -351,7 +360,7 @@ export async function uploadProductsToGujero(params: {
       }
       succeededIds.push(p.id);
     } catch (err: any) {
-      failed.push({ productCode: p.productCode, reason: err?.message || 'R2/시트 변환 오류' });
+      failed.push({ productCode: rawCode, reason: err?.message || 'R2/시트 변환 오류' });
     }
   }
 
@@ -411,7 +420,7 @@ export async function syncProductChangeToGujero(params: {
 
   try {
     const vendorId = (params.user.gujeroVendorId || params.user.username).trim();
-    const rawCode = String(params.product.productCode || params.product.id).trim();
+    const rawCode = resolveEffectiveProductCode(params.product);
     const masterCode = rawCode.startsWith(`${vendorId}-`) ? rawCode : `${vendorId}-${rawCode}`;
     const discountedPrice = computeSafeGujeroDiscountedPrice(
       params.product.salePrice,

@@ -261,7 +261,7 @@ productRouter.post(
         });
 
         if (skipAi) {
-          const manualTitle = String(req.body?.productName || `빈티지 상품 #${draft.productCode}`).trim();
+          const manualTitle = String(req.body?.productName || `빈티지 상품 #${draft.seqNum}`).trim();
           return (
             (await dbStore.updateProduct(userId, draft.id, {
               analysisStatus: 'done',
@@ -314,11 +314,12 @@ productRouter.post('/:id/reanalyze', requireAuth, async (req: AuthenticatedReque
       return;
     }
 
+    const displayCode = product.productCode.trim() || String(product.seqNum || product.id);
     await dbStore.adjustCredits({
       userId,
       creditType: 'analysis',
       delta: -1,
-      reason: `상품 #${product.productCode} AI 재분석`,
+      reason: `상품 #${displayCode} AI 재분석`,
       incrementUsage: true,
     });
 
@@ -389,7 +390,7 @@ productRouter.post('/:id/nukki', requireAuth, async (req: AuthenticatedRequest, 
 
     const uploaded = await uploadBase64Image({
       username: product.username,
-      folderKey: product.productCode,
+      folderKey: product.productCode.trim() || `seq_${product.seqNum}`,
       base64OrDataUrl: dataUrl,
       filePrefix: 'main_nukki',
       reqOrigin: resolveReqOrigin(req),
@@ -502,7 +503,6 @@ productRouter.put('/:id', requireAuth, async (req: AuthenticatedRequest, res) =>
 
     const patch: Record<string, any> = {};
     const stringFields = [
-      'productCode',
       'status',
       'gender',
       'targetGroup',
@@ -532,8 +532,12 @@ productRouter.put('/:id', requireAuth, async (req: AuthenticatedRequest, res) =>
         patch[key] = String(req.body[key]);
       }
     }
+    // 관리품번(productCode)과 케어라벨 품번(styleCode)은 빈 문자열('')로 지우는 수정도 명시적으로 허용합니다.
+    if (req.body?.productCode !== undefined) {
+      patch.productCode = String(req.body.productCode ?? '').trim().slice(0, 60);
+    }
     if (req.body?.styleCode !== undefined) {
-      patch.styleCode = String(req.body.styleCode || '').trim().slice(0, 100);
+      patch.styleCode = String(req.body.styleCode ?? '').trim().slice(0, 100);
     }
     if (req.body?.salePrice !== undefined) {
       patch.salePrice = parseSafeKrwInteger(req.body.salePrice);

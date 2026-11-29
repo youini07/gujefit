@@ -104,7 +104,8 @@ function StudioProductCard({
     if (saving) return;
     setSaving(true);
     try {
-      const nextCode = draft.productCode.trim() || product.productCode;
+      // 관리품번은 사용자가 의도적으로 비울 수 있으므로 빈 문자열('') 그대로 저장합니다.
+      const nextCode = (draft.productCode || '').trim();
       await apiFetch(`/api/products/${product.id}`, {
         method: 'PUT',
         body: JSON.stringify({
@@ -126,7 +127,7 @@ function StudioProductCard({
         }),
       });
       setDirty(false);
-      toast.success(`관리코드 #${nextCode} 상품 데이터가 저장되었습니다.`);
+      toast.success(`코드 #${product.seqNum} 상품 데이터가 저장되었습니다.`);
       onRefresh();
     } catch (err: any) {
       toast.error('저장 실패', err?.message);
@@ -211,7 +212,7 @@ function StudioProductCard({
   const handleReanalyze = async () => {
     try {
       await apiFetch(`/api/products/${product.id}/reanalyze`, { method: 'POST' });
-      toast.info(`#${product.productCode} AI 재분석을 시작합니다.`);
+      toast.info(`코드 #${product.seqNum} AI 재분석을 시작합니다.`);
       onRefresh();
     } catch (err: any) {
       toast.error('재분석 요청 실패', err?.message);
@@ -224,7 +225,11 @@ function StudioProductCard({
     draft.targetGroup || draft.gender
   );
   const previewFinalTitle = autoCodeInTitle
-    ? formatMarketTitleWithCode(draft.productName, draft.productCode, 50)
+    ? formatMarketTitleWithCode(
+        draft.productName,
+        (draft.productCode || '').trim() || String(product.seqNum),
+        50
+      )
     : draft.productName;
 
   const hasHttpsThumbnail =
@@ -266,8 +271,13 @@ function StudioProductCard({
       <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 mb-3 border-b border-slate-100">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white font-mono text-[11px] font-extrabold whitespace-nowrap shrink-0">
-            관리코드 #{draft.productCode || product.productCode}
+            코드 #{product.seqNum}
           </span>
+          {(draft.productCode || '').trim() && (
+            <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-slate-700 font-mono text-[11px] font-bold whitespace-nowrap shrink-0">
+              관리품번 {(draft.productCode || '').trim()}
+            </span>
+          )}
           {product.analysisStatus === 'analyzing' ? (
             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold">
               <RefreshCw className="w-3 h-3 animate-spin" />
@@ -404,17 +414,17 @@ function StudioProductCard({
             </div>
           </div>
 
-          {/* 2행: 관리코드 & 품번(케어라벨) & 색상 & 브랜드 */}
+          {/* 2행: 관리품번 & 품번(케어라벨) & 색상 & 브랜드 */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <div>
               <label className="block text-[11px] font-extrabold text-slate-700 mb-1">
-                관리코드
+                관리품번 (보관관리)
               </label>
               <input
                 type="text"
                 value={draft.productCode || ''}
                 onChange={(e) => updateField('productCode', e.target.value)}
-                placeholder="예: A001"
+                placeholder="예: A-01, MC9-001"
                 className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs sm:text-sm font-mono font-bold text-slate-900 focus:outline-none focus:border-emerald-600"
               />
             </div>
@@ -426,7 +436,7 @@ function StudioProductCard({
                 type="text"
                 value={draft.styleCode || ''}
                 onChange={(e) => updateField('styleCode', e.target.value)}
-                placeholder="예: NF0A3C8D"
+                placeholder="제조사 품번 · 시세검색"
                 className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs sm:text-sm font-mono font-semibold text-slate-900 focus:outline-none focus:border-emerald-600"
               />
             </div>

@@ -16,6 +16,14 @@ import type { ProductItem } from '../../../../shared/types.js';
 
 export type ExcelExportTarget = 'bunjang' | 'naver_smartstore' | 'cafe24';
 
+/**
+ * 관리품번(productCode)이 비어 있는 상품도 오픈마켓 SKU·상품명 코드 표기가 비지 않도록
+ * 순번 코드(seqNum) 또는 상품 ID로 안전 폴백합니다.
+ */
+function resolveEffectiveProductCode(product: ProductItem): string {
+  return String(product.productCode || '').trim() || String(product.seqNum || product.id);
+}
+
 function escapeHtml(str: string): string {
   return String(str || '')
     .replace(/&/g, '&amp;')
@@ -40,6 +48,7 @@ function extractCleanTags(rawHashtags: string, maxCount = 5): string[] {
  * 스마트스토어 · 카페24 자사몰용 깔끔한 반응형 상품 상세페이지 HTML 자동 생성기
  */
 export function buildRichProductDetailHtml(product: ProductItem): string {
+  const effectiveCode = resolveEffectiveProductCode(product);
   const realParts = String(product.realSize || '')
     .split(',')
     .map((s) => s.trim())
@@ -68,7 +77,7 @@ export function buildRichProductDetailHtml(product: ProductItem): string {
   <div style="border:1px solid #e2e8f0;border-radius:12px;padding:20px;margin-bottom:24px;background:#f8fafc;">
     <h2 style="margin:0 0 14px 0;font-size:20px;font-weight:800;color:#0f172a;">PRODUCT INFORMATION</h2>
     <table style="width:100%;border-collapse:collapse;font-size:14px;">
-      <tr><td style="padding:8px 0;color:#64748b;width:120px;">상품코드</td><td style="padding:8px 0;font-weight:700;">${escapeHtml(product.productCode)}</td></tr>
+      <tr><td style="padding:8px 0;color:#64748b;width:120px;">상품코드</td><td style="padding:8px 0;font-weight:700;">${escapeHtml(effectiveCode)}</td></tr>
       <tr><td style="padding:8px 0;color:#64748b;">브랜드</td><td style="padding:8px 0;font-weight:700;">${escapeHtml(product.brand || 'VINTAGE')}</td></tr>
       ${product.color ? `<tr><td style="padding:8px 0;color:#64748b;">색상</td><td style="padding:8px 0;">${escapeHtml(product.color)}</td></tr>` : ''}
       ${product.material ? `<tr><td style="padding:8px 0;color:#64748b;">소재(케어라벨)</td><td style="padding:8px 0;">${escapeHtml(product.material)}</td></tr>` : ''}
@@ -120,8 +129,9 @@ export function generatePlatformExcelBuffer(params: {
     ];
 
     const rows = products.map((p) => {
+      const effectiveCode = resolveEffectiveProductCode(p);
       const catInfo = resolvePlatformCategoryCodes(p.category, p.gender);
-      const title = formatMarketTitleWithCode(p.productName, p.productCode, 40);
+      const title = formatMarketTitleWithCode(p.productName, effectiveCode, 40);
       const price = parseSafeKrwInteger(p.salePrice);
       const tags = extractCleanTags(p.hashtags, 5).join(',');
       const allUrls = p.images.map((i) => i.url).filter(Boolean);
@@ -129,7 +139,7 @@ export function generatePlatformExcelBuffer(params: {
       const extraUrls = allUrls.slice(1, 12).join('||');
 
       return [
-        p.productCode,
+        effectiveCode,
         title,
         catInfo.bunjangCode,
         catInfo.bunjangLabel,
@@ -188,8 +198,9 @@ export function generatePlatformExcelBuffer(params: {
     ];
 
     const rows = products.map((p) => {
+      const effectiveCode = resolveEffectiveProductCode(p);
       const catInfo = resolvePlatformCategoryCodes(p.category, p.gender);
-      const rawTitle = formatMarketTitleWithCode(p.productName, p.productCode, 95);
+      const rawTitle = formatMarketTitleWithCode(p.productName, effectiveCode, 95);
       const safeTitle = sanitizeSmartStoreTitle(rawTitle);
       const rawPrice = parseSafeKrwInteger(p.salePrice);
       const rounded10Price = Math.max(100, Math.round(rawPrice / 10) * 10);
@@ -199,7 +210,7 @@ export function generatePlatformExcelBuffer(params: {
       const isNew = String(p.condition || '').includes('새상품');
 
       return [
-        p.productCode,
+        effectiveCode,
         catInfo.naverCategoryId,
         safeTitle,
         isNew ? '신상품' : '중고상품',
@@ -245,6 +256,7 @@ export function generatePlatformExcelBuffer(params: {
   ];
 
   const rows = products.map((p) => {
+    const effectiveCode = resolveEffectiveProductCode(p);
     const catInfo = resolvePlatformCategoryCodes(p.category, p.gender);
     const salePrice = parseSafeKrwInteger(p.salePrice);
     const origPrice = parseSafeKrwInteger(p.originalPrice) || salePrice;
@@ -252,7 +264,7 @@ export function generatePlatformExcelBuffer(params: {
 
     return [
       '', // 신규 등록 시 카페24 자동 부여를 위해 공란
-      p.productCode,
+      effectiveCode,
       'Y',
       'Y',
       catInfo.cafe24CategoryNo,
@@ -307,6 +319,7 @@ export function fillUploadedExcelTemplateBuffer(params: {
   const preservedTopRows = aoa.slice(0, headerRowIdx + 1);
 
   const mappedDataRows = params.products.map((p) => {
+    const effectiveCode = resolveEffectiveProductCode(p);
     const catInfo = resolvePlatformCategoryCodes(p.category, p.gender);
     const allUrls = p.images.map((i) => i.url).filter(Boolean);
     const mainUrl = allUrls[0] || p.thumbnailUrl || '';
@@ -318,13 +331,13 @@ export function fillUploadedExcelTemplateBuffer(params: {
       if (!h) return '';
       if (h === '상품코드') return ''; // 카페24 신규등록 공란 보존
       if (h.includes('자체상품코드') || h.includes('판매자상품코드') || h.includes('관리코드')) {
-        return p.productCode;
+        return effectiveCode;
       }
       if (h.includes('영문상품명')) return p.nameEN || '';
       if (h.includes('상품명') || h === '제목') {
         return params.target === 'bunjang'
-          ? formatMarketTitleWithCode(p.productName, p.productCode, 40)
-          : sanitizeSmartStoreTitle(formatMarketTitleWithCode(p.productName, p.productCode, 95));
+          ? formatMarketTitleWithCode(p.productName, effectiveCode, 40)
+          : sanitizeSmartStoreTitle(formatMarketTitleWithCode(p.productName, effectiveCode, 95));
       }
       if (h.includes('카테고리')) {
         if (params.target === 'bunjang') return catInfo.bunjangCode;

@@ -37,7 +37,8 @@ export function ProductEditDrawer({
       const res = await apiFetch<{ product: ProductItem }>(`/api/products/${form.id}`, {
         method: 'PUT',
         body: JSON.stringify({
-          productCode: form.productCode,
+          productCode: (form.productCode || '').trim(),
+          styleCode: (form.styleCode || '').trim(),
           productName: form.productName,
           brand: form.brand,
           category: form.category,
@@ -142,7 +143,12 @@ export function ProductEditDrawer({
       >
         <div className="flex items-center justify-between border-b border-slate-100 pb-4">
           <div>
-            <div className="text-xs font-bold text-emerald-700">관리코드 #{form.productCode}</div>
+            <div className="text-xs font-bold text-emerald-700 font-mono">
+              코드 #{form.seqNum}
+              {(form.productCode || '').trim()
+                ? ` · 관리품번 ${(form.productCode || '').trim()}`
+                : ''}
+            </div>
             <h3 className="text-lg font-extrabold text-slate-900">상품 데이터 & 이미지 상세 편집</h3>
           </div>
           <button
@@ -237,21 +243,36 @@ export function ProductEditDrawer({
             />
           </div>
           <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">
+              관리품번 (사업장 보관코드)
+            </label>
+            <input
+              type="text"
+              value={form.productCode || ''}
+              onChange={(e) => setForm({ ...form, productCode: e.target.value })}
+              placeholder="예: A-01, MC9-001"
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">
+              품번 (케어라벨 · 제조사)
+            </label>
+            <input
+              type="text"
+              value={form.styleCode || ''}
+              onChange={(e) => setForm({ ...form, styleCode: e.target.value })}
+              placeholder="예: NF0A3C8D (시세검색 기준)"
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-mono"
+            />
+          </div>
+          <div>
             <label className="block text-xs font-bold text-slate-700 mb-1">판매가격 (원)</label>
             <input
               type="number"
               value={form.salePrice || ''}
               onChange={(e) => setForm({ ...form, salePrice: Number(e.target.value) })}
               className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold text-emerald-700"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">관리코드 (상품코드)</label>
-            <input
-              type="text"
-              value={form.productCode}
-              onChange={(e) => setForm({ ...form, productCode: e.target.value })}
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-mono"
             />
           </div>
           <div>
@@ -301,7 +322,7 @@ export function ProductEditDrawer({
               className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
             />
           </div>
-          <div>
+          <div className="sm:col-span-2">
             <label className="block text-xs font-bold text-slate-700 mb-1">소재 (케어라벨)</label>
             <input
               type="text"

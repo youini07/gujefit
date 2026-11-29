@@ -76,6 +76,14 @@ export function ProductUploadModal({
 
   if (!isOpen) return null;
 
+  const updateGroupField = <K extends keyof UploadProductGroup>(
+    groupIdx: number,
+    key: K,
+    value: UploadProductGroup[K]
+  ) => {
+    setGroups((prev) => prev.map((it, idx) => (idx === groupIdx ? { ...it, [key]: value } : it)));
+  };
+
   const resetAndClose = () => {
     if (submitting || isAnalyzingLocal) return;
     userTouchedGroupsRef.current = false;
@@ -771,73 +779,68 @@ export function ProductUploadModal({
                         ))}
                       </div>
 
-                      {/* 그룹별 선택 입력(관리코드 · 판매가 · 실측 · 하자메모) */}
+                      {/* 그룹별 선택 입력(관리품번 · 판매가 · 실측 · 하자메모) */}
                       <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1">
-                        <input
-                          type="text"
-                          value={group.productCode}
-                          onChange={(e) =>
-                            setGroups((prev) =>
-                              prev.map((it, idx) =>
-                                idx === gIdx ? { ...it, productCode: e.target.value } : it
-                              )
-                            )
-                          }
-                          placeholder="관리코드 (미입력시 자동)"
-                          className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono"
-                        />
-                        <input
-                          type="text"
-                          value={group.salePrice}
-                          onChange={(e) =>
-                            setGroups((prev) =>
-                              prev.map((it, idx) =>
-                                idx === gIdx ? { ...it, salePrice: e.target.value } : it
-                              )
-                            )
-                          }
-                          placeholder="판매가 (원, 선택)"
-                          className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs"
-                        />
-                        <input
-                          type="number"
-                          value={group.chestWidth}
-                          onChange={(e) =>
-                            setGroups((prev) =>
-                              prev.map((it, idx) =>
-                                idx === gIdx ? { ...it, chestWidth: e.target.value } : it
-                              )
-                            )
-                          }
-                          placeholder="가슴/허리 단면(cm)"
-                          className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs"
-                        />
-                        <input
-                          type="number"
-                          value={group.totalLength}
-                          onChange={(e) =>
-                            setGroups((prev) =>
-                              prev.map((it, idx) =>
-                                idx === gIdx ? { ...it, totalLength: e.target.value } : it
-                              )
-                            )
-                          }
-                          placeholder="총장(cm)"
-                          className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs"
-                        />
-                        <input
-                          type="text"
-                          value={group.defect}
-                          onChange={(e) =>
-                            setGroups((prev) =>
-                              prev.map((it, idx) =>
-                                idx === gIdx ? { ...it, defect: e.target.value } : it
-                              )
-                            )
-                          }
-                          placeholder="하자 메모 (선택)"
-                          className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs"
-                        />
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 mb-0.5 truncate">
+                            관리품번 (보관관리 · 선택)
+                          </label>
+                          <input
+                            type="text"
+                            value={group.productCode}
+                            onChange={(e) => updateGroupField(gIdx, 'productCode', e.target.value)}
+                            placeholder="예: A-01, MC9-001 (미입력 시 비움)"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono focus:outline-none focus:border-emerald-600"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 mb-0.5 truncate">
+                            판매가 (원 · 선택)
+                          </label>
+                          <input
+                            type="text"
+                            value={group.salePrice}
+                            onChange={(e) => updateGroupField(gIdx, 'salePrice', e.target.value)}
+                            placeholder="판매가 (원, 선택)"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs focus:outline-none focus:border-emerald-600"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 mb-0.5 truncate">
+                            가슴/허리 단면 (cm)
+                          </label>
+                          <input
+                            type="number"
+                            value={group.chestWidth}
+                            onChange={(e) => updateGroupField(gIdx, 'chestWidth', e.target.value)}
+                            placeholder="가슴/허리 단면(cm)"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs focus:outline-none focus:border-emerald-600"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 mb-0.5 truncate">
+                            총장 (cm)
+                          </label>
+                          <input
+                            type="number"
+                            value={group.totalLength}
+                            onChange={(e) => updateGroupField(gIdx, 'totalLength', e.target.value)}
+                            placeholder="총장(cm)"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs focus:outline-none focus:border-emerald-600"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 mb-0.5 truncate">
+                            하자 메모 (선택)
+                          </label>
+                          <input
+                            type="text"
+                            value={group.defect}
+                            onChange={(e) => updateGroupField(gIdx, 'defect', e.target.value)}
+                            placeholder="하자 메모 (선택)"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs focus:outline-none focus:border-emerald-600"
+                          />
+                        </div>
                       </div>
                     </div>
 

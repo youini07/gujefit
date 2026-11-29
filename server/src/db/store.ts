@@ -1579,11 +1579,12 @@ export const dbStore = {
         [params.userId]
       );
       const nextSeq = Number(seqRes.rows[0]?.max_seq || 0) + 1;
+      // 관리품번(productCode)은 사용자가 직접 입력했거나 접두사가 지정된 경우에만 채우고, 미입력 시 빈 문자열로 유지합니다.
       const tempCode = cleanManualCode
         ? cleanManualCode
         : params.manualCodePrefix
           ? `${params.manualCodePrefix}-${String(nextSeq).padStart(4, '0')}`
-          : String(nextSeq);
+          : '';
       const thumb = params.images[0]?.url || '';
       const ins = await queryPg(
         `INSERT INTO products (
@@ -1597,7 +1598,7 @@ export const dbStore = {
           params.username,
           tempCode,
           nextSeq,
-          `✨ AI 분석 대기 중... (#${tempCode})`,
+          `AI 분석 대기 중... (#${nextSeq})`,
           params.realSize,
           params.condition || '사용감 적음',
           params.defect,
@@ -1617,11 +1618,12 @@ export const dbStore = {
     const userProducts = db.products.filter((p) => p.userId === params.userId);
     const maxSeq = userProducts.reduce((acc, p) => Math.max(acc, p.seqNum || 0), 0);
     const nextSeq = maxSeq + 1;
+    // PostgreSQL 경로와 100% 동일하게 관리품번 미입력 시 빈 문자열('')로 유지합니다.
     const tempCode = cleanManualCode
       ? cleanManualCode
       : params.manualCodePrefix
         ? `${params.manualCodePrefix}-${String(nextSeq).padStart(4, '0')}`
-        : String(nextSeq);
+        : '';
 
     const draft: ProductItem = {
       id: ++db.seq.product,
@@ -1640,7 +1642,7 @@ export const dbStore = {
       styleCode: '',
       authenticity: params.authenticity || '정가품모름',
       category: '',
-      productName: `✨ AI 분석 대기 중... (#${tempCode})`,
+      productName: `AI 분석 대기 중... (#${nextSeq})`,
       size: '',
       realSize: params.realSize || '',
       condition: params.condition || '사용감 적음',
@@ -1726,9 +1728,14 @@ export const dbStore = {
     const merged: ProductItem = {
       ...existing,
       ...patch,
+      // 관리품번을 빈 문자열('')로 명시적으로 비우는 수정도 허용해 기존 값이 되살아나지 않도록 합니다.
+      productCode:
+        patch.productCode !== undefined
+          ? String(patch.productCode ?? '').trim().slice(0, 60)
+          : String(existing.productCode || ''),
       styleCode:
         patch.styleCode !== undefined
-          ? String(patch.styleCode || '').trim().slice(0, 120)
+          ? String(patch.styleCode ?? '').trim().slice(0, 120)
           : String(existing.styleCode || ''),
       priceResearch:
         patch.priceResearch !== undefined
@@ -1864,6 +1871,10 @@ export const dbStore = {
     product: ProductItem,
     salePlatform: string = '번개장터'
   ): Promise<ShippingOrderItem> {
+    // 관리품번(productCode)이 비어 있는 상품도 배송 주문에서 식별 코드가 비지 않도록 순번 코드(seqNum)로 폴백합니다.
+    const orderProductCode =
+      String(product.productCode || '').trim() || String(product.seqNum || product.id);
+
     if (hasPostgresConfig) {
       const existing = await queryPg(
         'SELECT * FROM orders_shipping WHERE user_id = $1 AND product_id = $2 LIMIT 1',
@@ -1874,7 +1885,7 @@ export const dbStore = {
           `UPDATE orders_shipping SET product_code = $1, product_name = $2, thumbnail_url = $3, sold_price = $4
            WHERE id = $5 RETURNING *`,
           [
-            product.productCode,
+            orderProductCode,
             product.productName,
             product.thumbnailUrl,
             product.salePrice,
@@ -1890,7 +1901,7 @@ export const dbStore = {
         [
           userId,
           product.id,
-          product.productCode,
+          orderProductCode,
           product.productName,
           product.thumbnailUrl,
           salePlatform,
@@ -1903,7 +1914,7 @@ export const dbStore = {
     const db = ensureLocalDbLoaded();
     const existing = db.orders.find((o) => o.userId === userId && o.productId === product.id);
     if (existing) {
-      existing.productCode = product.productCode;
+      existing.productCode = orderProductCode;
       existing.productName = product.productName;
       existing.thumbnailUrl = product.thumbnailUrl;
       existing.soldPrice = product.salePrice;
@@ -1914,7 +1925,7 @@ export const dbStore = {
       id: ++db.seq.order,
       userId,
       productId: product.id,
-      productCode: product.productCode,
+      productCode: orderProductCode,
       productName: product.productName,
       thumbnailUrl: product.thumbnailUrl,
       salePlatform,

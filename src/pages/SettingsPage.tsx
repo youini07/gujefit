@@ -172,7 +172,7 @@ export function SettingsPage({
           상점 · AI 프롬프트 맞춤 설정
         </h2>
         <p className="text-xs lg:text-sm text-slate-500 mt-0.5">
-          계정 연동, 직원 공용 로그인 정보, 상품코드 규칙 및 AI 분석 지침을 관리합니다.
+          계정 연동, 직원 공용 로그인 정보, 관리품번 규칙 및 AI 분석 지침을 관리합니다.
         </p>
       </div>
 
@@ -336,7 +336,7 @@ export function SettingsPage({
             상점 정보 · AI 분석 지침
           </h3>
           <p className="text-xs text-slate-500 mt-0.5">
-            상품코드 채번 규칙, 공통 하단 안내문, AI 분석 지침을 설정합니다.
+            관리품번 자동 부여 규칙, 공통 하단 안내문, AI 분석 지침을 설정합니다.
           </p>
         </div>
 
@@ -352,15 +352,18 @@ export function SettingsPage({
 
         <div>
           <label className="block text-xs font-bold text-slate-700 mb-1.5">
-            커스텀 상품코드 자동 채번 규칙 (선택)
+            관리품번 자동 부여 규칙 (사업장 보관관리용)
           </label>
           <textarea
             rows={3}
             value={customCodeRule}
             onChange={(e) => setCustomCodeRule(e.target.value)}
-            placeholder="예: 남성 아우터는 MO-0001, 남성 상의는 MT-0001, 여성 의류는 W-0001 형식으로 분류 (비워두면 1, 2, 3 순차 번호)"
+            placeholder="예: 남성 아우터는 MO-0001, 남성 상의는 MT-0001, 여성 의류는 W-0001 형식으로 부여 (비워두면 관리품번 미지정 · 고정 코드 #1, #2, #3 사용)"
             className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600"
           />
+          <p className="mt-1.5 text-[11px] text-slate-500">
+            비워두면 관리품번은 비어 있으며, 상품 목록이나 스튜디오에서 직접 입력할 수 있습니다.
+          </p>
         </div>
 
         <div>

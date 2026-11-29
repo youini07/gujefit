@@ -217,12 +217,14 @@ fittingRouter.post('/generate', requireAuth, async (req: AuthenticatedRequest, r
     // 4) 모든 사전 검증 통과 후 트랙별 크레딧 선차감
     const creditCost = getTrackCreditCost(track);
     const trackLabel = track === 'standard_vton' ? '스피드 VTON' : '프리미엄 Gemini';
+    const safeCode = product.productCode.trim() || String(product.seqNum || product.id);
+    const safeFolderKey = product.productCode.trim() || `seq_${product.seqNum}`;
 
     await dbStore.adjustCredits({
       userId,
       creditType: 'fitting',
       delta: -creditCost,
-      reason: `상품 #${product.productCode} AI 모델착샷 생성 (${trackLabel})`,
+      reason: `상품 #${safeCode} AI 모델착샷 생성 (${trackLabel})`,
       incrementUsage: true,
     });
 
@@ -257,7 +259,7 @@ fittingRouter.post('/generate', requireAuth, async (req: AuthenticatedRequest, r
 
       const uploaded = await uploadBase64Image({
         username,
-        folderKey: product.productCode,
+        folderKey: safeFolderKey,
         base64OrDataUrl: genRes.imageBase64,
         mimeType: genRes.mimeType || (track === 'standard_vton' ? 'image/jpeg' : 'image/png'),
         filePrefix: track === 'standard_vton' ? 'ai_vton' : 'ai_fitting',
@@ -296,7 +298,7 @@ fittingRouter.post('/generate', requireAuth, async (req: AuthenticatedRequest, r
           userId,
           creditType: 'fitting',
           delta: creditCost,
-          reason: `상품 #${product.productCode} AI 착샷 실패 자동 환불 (${trackLabel}, +${creditCost})`,
+          reason: `상품 #${safeCode} AI 착샷 실패 자동 환불 (${trackLabel}, +${creditCost})`,
           decrementUsage: true,
         })
         .catch(() => {});

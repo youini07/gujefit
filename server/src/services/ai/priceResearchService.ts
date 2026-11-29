@@ -1215,8 +1215,9 @@ ${visionPagesText ? `- 유사 웹페이지 목록:\n${visionPagesText}` : ''}
     searchedAt: new Date().toISOString(),
   };
 
+  const safeCode = product.productCode.trim() || String(product.seqNum || product.id);
   console.log(
-    `[PriceResearch] Product#${product.productCode} strategy=${matchStrategy} code=${
+    `[PriceResearch] Product#${safeCode} strategy=${matchStrategy} code=${
       workingStyleCode || '-'
     } vision=${usedVisionWebDetection} search=${usedGoogleSearchGrounding} used=${
       trimmedUsed.length
