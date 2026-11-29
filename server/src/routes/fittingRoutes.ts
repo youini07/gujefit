@@ -36,7 +36,9 @@ import type {
   FittingStylingMoodKey,
   FittingTrack,
   GarmentVolumeTier,
+  ProductFittingHistoryItem,
   ProductImageItem,
+  ProductItem,
 } from '../../../shared/types.js';
 
 /**
@@ -358,6 +360,133 @@ function buildAutoCollectedPresetLabel(meta: FittingPresetMetadata): string {
   return `${meta.gender} ${lvTag} · ${moodShort} · ${cleanBg}`.slice(0, 100);
 }
 
+const MAX_PRODUCT_FITTING_HISTORY = 30;
+const GENERIC_FITTING_LABELS = new Set([
+  '',
+  'AI 모델 착용샷',
+  '스탠다드 VTON',
+  '프리미엄 실사',
+]);
+
+function mergeMatchedFittingHistoryItem(
+  incoming: ProductFittingHistoryItem,
+  existing: ProductFittingHistoryItem
+): ProductFittingHistoryItem {
+  const incomingLabel = String(incoming.label || '').trim();
+  const existingLabel = String(existing.label || '').trim();
+  const resolvedLabel = !GENERIC_FITTING_LABELS.has(incomingLabel)
+    ? incomingLabel
+    : !GENERIC_FITTING_LABELS.has(existingLabel)
+      ? existingLabel
+      : incomingLabel || existingLabel || 'AI 모델 착용샷';
+
+  const mergedOptionsMeta =
+    incoming.optionsMeta && existing.optionsMeta
+      ? { ...existing.optionsMeta, ...incoming.optionsMeta }
+      : incoming.optionsMeta || existing.optionsMeta || null;
+
+  return {
+    // 이미 저장된 이력의 ID·트랙·생성 시각을 우선 보존해 UI 키 및 삭제 API 정합성을 유지합니다.
+    id: existing.id || incoming.id,
+    imageUrl: incoming.imageUrl,
+    track: existing.track || incoming.track,
+    label: resolvedLabel,
+    appliedFitSummary: incoming.appliedFitSummary || existing.appliedFitSummary,
+    appliedBgLabel: incoming.appliedBgLabel || existing.appliedBgLabel,
+    modelUsed: incoming.modelUsed || existing.modelUsed,
+    elapsedMs: incoming.elapsedMs ?? existing.elapsedMs,
+    creditCost: incoming.creditCost ?? existing.creditCost,
+    volumeTier: incoming.volumeTier || existing.volumeTier,
+    optionsMeta: mergedOptionsMeta,
+    createdAt: existing.createdAt || incoming.createdAt,
+  };
+}
+
+/**
+ * 상품별 AI 착샷 이력 병합 헬퍼
+ * - 기존 `product.fittingHistory` 전체를 보존하고, 이력 기능 도입 이전에 `product.images`에
+ *   저장되어 있던 `role === 'ai_fitting'` 컷들도 결정적 ID로 자동 백필해 과거 1번 착샷 유실을 원천 방지합니다.
+ * - `incomingItems`를 최신순으로 앞에 배치하고 `imageUrl` 기준으로 중복 제거(풍부한 메타데이터 보존) 후 최대 30건으로 제한합니다.
+ */
+function mergeProductFittingHistory(
+  product: ProductItem,
+  incomingItems: ProductFittingHistoryItem[]
+): ProductFittingHistoryItem[] {
+  const existingHistory = Array.isArray(product.fittingHistory) ? product.fittingHistory : [];
+  const orderedUrls: string[] = [];
+  const byUrl = new Map<string, ProductFittingHistoryItem>();
+
+  const normalizeEntry = (raw: ProductFittingHistoryItem): ProductFittingHistoryItem | null => {
+    const cleanUrl = String(raw?.imageUrl || '').trim();
+    if (!cleanUrl) return null;
+    const track: FittingTrack = raw.track === 'standard_vton' ? 'standard_vton' : 'premium_gemini';
+    const fallbackId = `fh_${crypto.createHash('sha1').update(cleanUrl).digest('hex').slice(0, 10)}`;
+    return {
+      ...raw,
+      id: String(raw.id || '').trim() || fallbackId,
+      imageUrl: cleanUrl,
+      track,
+      label:
+        String(raw.label || '').trim() ||
+        (track === 'standard_vton' ? '스탠다드 VTON' : '프리미엄 실사'),
+      createdAt:
+        typeof raw.createdAt === 'string' && raw.createdAt.trim()
+          ? raw.createdAt.trim()
+          : new Date().toISOString(),
+    };
+  };
+
+  // 1) 신규(또는 방금 적용된) 항목을 최신순으로 선등록합니다.
+  for (const raw of incomingItems) {
+    const normalized = normalizeEntry(raw);
+    if (!normalized) continue;
+    const prev = byUrl.get(normalized.imageUrl);
+    if (!prev) {
+      orderedUrls.push(normalized.imageUrl);
+      byUrl.set(normalized.imageUrl, normalized);
+    } else {
+      byUrl.set(normalized.imageUrl, mergeMatchedFittingHistoryItem(prev, normalized));
+    }
+  }
+
+  // 2) 기존 DB 이력을 순서대로 합칩니다. 동일 URL이 이미 선등록된 경우 최신 위치는 유지하되 기존 메타데이터를 보존합니다.
+  for (const raw of existingHistory) {
+    const normalized = normalizeEntry(raw);
+    if (!normalized) continue;
+    const prev = byUrl.get(normalized.imageUrl);
+    if (!prev) {
+      orderedUrls.push(normalized.imageUrl);
+      byUrl.set(normalized.imageUrl, normalized);
+    } else {
+      byUrl.set(normalized.imageUrl, mergeMatchedFittingHistoryItem(prev, normalized));
+    }
+  }
+
+  // 3) 이력 컬럼 도입 이전에 product.images에 남아 있던 ai_fitting 컷을 미등록 URL에 한해 결정적 ID로 자동 백필합니다.
+  for (const im of product.images || []) {
+    if (im.role !== 'ai_fitting') continue;
+    const cleanUrl = String(im.url || '').trim();
+    if (!cleanUrl || byUrl.has(cleanUrl)) continue;
+    const deterministicId =
+      String(im.id || '').trim() ||
+      `fh_img_${crypto.createHash('sha1').update(cleanUrl).digest('hex').slice(0, 10)}`;
+    orderedUrls.push(cleanUrl);
+    byUrl.set(cleanUrl, {
+      id: deterministicId,
+      imageUrl: cleanUrl,
+      track: 'premium_gemini',
+      label: String(im.label || '').trim() || 'AI 모델 착용샷',
+      optionsMeta: null,
+      createdAt: product.updatedAt || product.createdAt || new Date().toISOString(),
+    });
+  }
+
+  return orderedUrls
+    .slice(0, MAX_PRODUCT_FITTING_HISTORY)
+    .map((url) => byUrl.get(url)!)
+    .filter(Boolean);
+}
+
 // 투트랙 착샷 스튜디오 가용성 · 트랙별 크레딧 단가 · 모델 뱅크 및 롤아웃 현황 조회
 fittingRouter.get('/status', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
@@ -604,6 +733,29 @@ fittingRouter.post('/generate', requireAuth, async (req: AuthenticatedRequest, r
         setGeneratedPresetMeta(uploaded.url, appliedOptions);
       }
 
+      // 생성 완료된 모든 착샷 컷을 상품별 영구 착샷 이력에 즉시 기록해 브라우저 새로고침·대표 변경 시에도 유실되지 않게 합니다.
+      const newHistoryItem: ProductFittingHistoryItem = {
+        id: `fh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        imageUrl: uploaded.url,
+        track,
+        label:
+          String(genRes.appliedBgLabel || '').trim() ||
+          (track === 'standard_vton' ? '스탠다드 VTON' : '프리미엄 실사'),
+        appliedFitSummary: genRes.appliedFitSummary,
+        appliedBgLabel: genRes.appliedBgLabel,
+        modelUsed: genRes.modelUsed,
+        elapsedMs: genRes.elapsedMs,
+        creditCost,
+        volumeTier,
+        optionsMeta: appliedOptions || null,
+        createdAt: new Date().toISOString(),
+      };
+      const latestProduct = (await dbStore.getProductById(userId, productId)) || product;
+      const nextHistory = mergeProductFittingHistory(latestProduct, [newHistoryItem]);
+      const updatedProduct = await dbStore.updateProduct(userId, productId, {
+        fittingHistory: nextHistory,
+      });
+
       const updatedUser = await dbStore.findUserById(userId);
       res.json({
         success: true,
@@ -630,6 +782,9 @@ fittingRouter.post('/generate', requireAuth, async (req: AuthenticatedRequest, r
           : null,
         volumeTier,
         fittingCredits: updatedUser?.fittingCredits ?? 0,
+        historyItem: newHistoryItem,
+        fittingHistory: updatedProduct?.fittingHistory || nextHistory,
+        product: updatedProduct,
       });
     } catch (genErr: any) {
       await dbStore
@@ -651,7 +806,7 @@ fittingRouter.post('/generate', requireAuth, async (req: AuthenticatedRequest, r
   }
 });
 
-// 생성된 AI 모델 착샷을 상품 1번 대표 이미지로 확정 반영 (원본 정면 보존 + 관리자 검수 대기 프리셋 자동수집)
+// 생성된 AI 모델 착샷을 상품 1번 대표 이미지로 확정 반영 (기존 착샷 이력 100% 보존 + 마켓 중복 업로드 방지 + 관리자 검수 대기 프리셋 자동수집)
 fittingRouter.post('/apply', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
     const userId = req.authUser!.userId;
@@ -665,6 +820,61 @@ fittingRouter.post('/apply', requireAuth, async (req: AuthenticatedRequest, res)
       return;
     }
 
+    const existingHistoryItem = (product.fittingHistory || []).find(
+      (item) => item.imageUrl === imageUrl
+    );
+    const cachedMeta = getGeneratedPresetMeta(imageUrl);
+    const clientMeta = sanitizeClientPresetMetadata(req.body?.appliedOptions, {
+      gender: product.gender,
+      category: product.category,
+      productName: product.productName,
+    });
+    const historyMeta = sanitizeClientPresetMetadata(existingHistoryItem?.optionsMeta, {
+      gender: product.gender,
+      category: product.category,
+      productName: product.productName,
+    });
+
+    const resolvedTrack: FittingTrack = existingHistoryItem?.track
+      ? existingHistoryItem.track
+      : String(req.body?.track || '').trim() === 'standard_vton'
+        ? 'standard_vton'
+        : 'premium_gemini';
+
+    const appliedHistorySeed: ProductFittingHistoryItem = {
+      id:
+        existingHistoryItem?.id ||
+        `fh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      imageUrl,
+      track: resolvedTrack,
+      label:
+        (existingHistoryItem?.label && !GENERIC_FITTING_LABELS.has(existingHistoryItem.label)
+          ? existingHistoryItem.label
+          : label) ||
+        cachedMeta?.bgLabel ||
+        'AI 모델 착용샷',
+      appliedFitSummary:
+        existingHistoryItem?.appliedFitSummary ||
+        (typeof req.body?.appliedFitSummary === 'string' && req.body.appliedFitSummary.trim()
+          ? req.body.appliedFitSummary.trim()
+          : cachedMeta?.fitSummary || undefined),
+      appliedBgLabel:
+        existingHistoryItem?.appliedBgLabel ||
+        (typeof req.body?.appliedBgLabel === 'string' && req.body.appliedBgLabel.trim()
+          ? req.body.appliedBgLabel.trim()
+          : cachedMeta?.bgLabel || undefined),
+      modelUsed: existingHistoryItem?.modelUsed,
+      elapsedMs: existingHistoryItem?.elapsedMs,
+      creditCost: existingHistoryItem?.creditCost,
+      volumeTier:
+        existingHistoryItem?.volumeTier || cachedMeta?.volumeTier || clientMeta?.volumeTier,
+      optionsMeta: existingHistoryItem?.optionsMeta || cachedMeta || clientMeta || null,
+      createdAt: existingHistoryItem?.createdAt || new Date().toISOString(),
+    };
+
+    // product.images를 교체하기 전에 기존 ai_fitting 이미지와 fittingHistory를 모두 병합 보존합니다.
+    const nextHistory = mergeProductFittingHistory(product, [appliedHistorySeed]);
+
     const fittingItem: ProductImageItem = {
       id: `fit_${Date.now()}`,
       url: imageUrl,
@@ -674,30 +884,29 @@ fittingRouter.post('/apply', requireAuth, async (req: AuthenticatedRequest, res)
       mimeType: imageUrl.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg',
     };
 
+    // 마켓(구제로·번장·중고나라·후르츠·차란)에 미선택 옛 착샷이 중복 업로드되지 않도록
+    // product.images에서는 기존 ai_fitting 슬롯을 정리하고 1번 대표 착샷 1장만 유지합니다.
     const keptOthers = product.images
-      .filter((i) => i.url !== imageUrl)
+      .filter((i) => i.role !== 'ai_fitting' && i.url !== imageUrl)
       .map((i) => ({ ...i, isMain: false }));
     const nextImages = [fittingItem, ...keptOthers];
 
     const updated = await dbStore.updateProduct(userId, productId, {
       images: nextImages,
       thumbnailUrl: imageUrl,
+      fittingHistory: nextHistory,
     });
 
     // 고객이 확정 적용한 나노바나나 고품질 착샷을 관리자 검수 대기('pending', 비공개) 후보로 안전하게 자동수집합니다.
     // 자동수집 오류가 대표 이미지 반영 응답을 실패시키지 않도록 독립 try/catch로 완전히 격리합니다.
     try {
-      const cachedMeta = getGeneratedPresetMeta(imageUrl);
-      const clientMeta = sanitizeClientPresetMetadata(req.body?.appliedOptions, {
-        gender: product.gender,
-        category: product.category,
-        productName: product.productName,
-      });
+      // 클라이언트가 appliedOptions를 보내지 않은 경우(이력 컷 재적용 등)에도 DB 이력의 optionsMeta를 우선 폴백합니다.
+      const fallbackMeta = clientMeta || historyMeta;
       const meta: FittingPresetMetadata | null = cachedMeta
-        ? clientMeta
-          ? { ...clientMeta, ...cachedMeta }
+        ? fallbackMeta
+          ? { ...fallbackMeta, ...cachedMeta }
           : cachedMeta
-        : clientMeta;
+        : fallbackMeta;
 
       if (meta && meta.framing !== 'mirror_selfie') {
         const existingArchive = await dbStore.findModelArchiveByImageUrl(imageUrl);
@@ -724,11 +933,86 @@ fittingRouter.post('/apply', requireAuth, async (req: AuthenticatedRequest, res)
       console.warn('[FittingApply] 프리셋 후보 자동수집 생략:', collectErr);
     }
 
-    res.json({ success: true, product: updated });
+    res.json({
+      success: true,
+      product: updated,
+      fittingHistory: updated?.fittingHistory || nextHistory,
+    });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || '착샷 반영 실패' });
   }
 });
+
+// 상품별 AI 착샷 이력 단건 삭제 (현재 1번 대표사진으로 적용 중인 컷은 오삭제 방지를 위해 400 차단)
+fittingRouter.delete(
+  '/history/:productId/:historyId',
+  requireAuth,
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const userId = req.authUser!.userId;
+      const productId = Number(req.params.productId);
+      const historyId = String(req.params.historyId || '').trim();
+
+      if (!Number.isInteger(productId) || productId <= 0 || !historyId) {
+        res.status(400).json({
+          success: false,
+          error: '유효한 상품 ID 또는 착샷 이력 ID가 아닙니다.',
+        });
+        return;
+      }
+
+      const product = await dbStore.getProductById(userId, productId);
+      if (!product) {
+        res.status(404).json({ success: false, error: '대상 상품을 찾을 수 없습니다.' });
+        return;
+      }
+
+      const mergedHistory = mergeProductFittingHistory(product, []);
+      const target = mergedHistory.find((item) => item.id === historyId);
+      if (!target) {
+        res.status(404).json({ success: false, error: '삭제할 착샷 이력을 찾을 수 없습니다.' });
+        return;
+      }
+
+      if (
+        product.images[0]?.role === 'ai_fitting' &&
+        product.images[0]?.url === target.imageUrl
+      ) {
+        res.status(400).json({
+          success: false,
+          error: '현재 1번 대표사진으로 적용 중인 컷은 다른 컷을 대표로 바꾼 뒤 삭제해 주세요.',
+        });
+        return;
+      }
+
+      const nextHistory = mergedHistory.filter((item) => item.id !== historyId);
+      const hasLeftoverDuplicateImage = product.images.some(
+        (im, idx) => idx > 0 && im.role === 'ai_fitting' && im.url === target.imageUrl
+      );
+
+      const updatePatch: Partial<Omit<ProductItem, 'id' | 'userId' | 'username' | 'createdAt'>> = {
+        fittingHistory: nextHistory,
+      };
+      if (hasLeftoverDuplicateImage) {
+        updatePatch.images = product.images.filter(
+          (im, idx) => !(idx > 0 && im.role === 'ai_fitting' && im.url === target.imageUrl)
+        );
+      }
+
+      const updated = await dbStore.updateProduct(userId, productId, updatePatch);
+      res.json({
+        success: true,
+        fittingHistory: updated?.fittingHistory || nextHistory,
+        product: updated,
+      });
+    } catch (err: any) {
+      res.status(500).json({
+        success: false,
+        error: err?.message || '착샷 이력 삭제 중 오류가 발생했습니다.',
+      });
+    }
+  }
+);
 
 // 고객 착샷 스튜디오 프리셋 갤러리용 승인 완료 공용 프리셋 목록 조회
 fittingRouter.get('/presets', requireAuth, async (_req: AuthenticatedRequest, res) => {

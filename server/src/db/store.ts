@@ -24,6 +24,7 @@ import {
   type FittingPresetSourceType,
   type FittingPresetStatus,
   type FittingRolloutSettings,
+  type FittingTrack,
   type FruitsUploadMode,
   type GarmentVolumeTier,
   type MarketAutomationConfig,
@@ -32,6 +33,7 @@ import {
   type PcHelperJobItemResult,
   type PlatformConnectionConfig,
   type PriceResearchResult,
+  type ProductFittingHistoryItem,
   type ProductImageItem,
   type ProductItem,
   type ProductMarketMeta,
@@ -286,7 +288,7 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
           u.automationConfig = parseAutomationConfigJson(u.automationConfig);
         }
       }
-      // 구버전 로컬 JSON 상품 레코드에 신규 필드(styleCode·priceResearch·includeCodeInTitle·4대 마켓 PID·marketMeta)가 없어도 안전하게 보정합니다.
+      // 구버전 로컬 JSON 상품 레코드에 신규 필드(styleCode·priceResearch·includeCodeInTitle·4대 마켓 PID·marketMeta·fittingHistory)가 없어도 안전하게 보정합니다.
       if (Array.isArray(parsed.products)) {
         for (const p of parsed.products) {
           if (typeof p.styleCode !== 'string') p.styleCode = '';
@@ -297,6 +299,7 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
           if (typeof p.fruitsPid !== 'string') p.fruitsPid = '';
           if (typeof p.charanPid !== 'string') p.charanPid = '';
           p.marketMeta = parseProductMarketMeta(p.marketMeta);
+          p.fittingHistory = parseProductFittingHistory(p.fittingHistory);
         }
       }
       if (Array.isArray(parsed.pcHelperJobs)) {
@@ -573,6 +576,7 @@ function normalizeLocalProduct(product: ProductItem): ProductItem {
     ...product,
     includeCodeInTitle: product.includeCodeInTitle !== false,
     styleCode: typeof product.styleCode === 'string' ? product.styleCode : '',
+    fittingHistory: parseProductFittingHistory(product.fittingHistory),
     priceResearch: parsePriceResearchJson(product.priceResearch),
     bunjangPid: typeof product.bunjangPid === 'string' ? product.bunjangPid : '',
     joongnaPid: typeof product.joongnaPid === 'string' ? product.joongnaPid : '',
@@ -627,6 +631,7 @@ function mapPgRowToProduct(row: any): ProductItem {
     descTH: String(row.desc_th || ''),
     images,
     thumbnailUrl: String(row.thumbnail_url || images[0]?.url || ''),
+    fittingHistory: parseProductFittingHistory(row.fitting_history_json),
     priceResearch: parsePriceResearchJson(row.price_research_json),
     gujeroStatus: (row.gujero_status as any) || '',
     naverProductNo: String(row.naver_product_no || ''),
@@ -892,6 +897,101 @@ function serializePresetOptionsMeta(
     return JSON.stringify(value);
   } catch {
     return '{}';
+  }
+}
+
+/**
+ * PostgreSQL `fitting_history_json` 문자열 또는 로컬 JSON 배열을 안전하게 ProductFittingHistoryItem[]으로 복원합니다.
+ * - 손상된 JSON 문자열이나 비정상 항목이 들어와도 상품 목록 전체 조회가 실패하지 않도록 방어합니다.
+ */
+function parseProductFittingHistory(raw: unknown): ProductFittingHistoryItem[] {
+  let sourceArr: unknown[] | null = null;
+  if (Array.isArray(raw)) {
+    sourceArr = raw;
+  } else if (typeof raw === 'string') {
+    const text = raw.trim();
+    if (text) {
+      try {
+        const parsed = JSON.parse(text);
+        if (Array.isArray(parsed)) sourceArr = parsed;
+      } catch {
+        sourceArr = null;
+      }
+    }
+  }
+  if (!sourceArr || sourceArr.length === 0) return [];
+
+  const result: ProductFittingHistoryItem[] = [];
+  for (let idx = 0; idx < sourceArr.length; idx++) {
+    const entry = sourceArr[idx];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const src = entry as Record<string, unknown>;
+    const imageUrl = String(src.imageUrl || '').trim();
+    if (!imageUrl) continue;
+
+    const track: FittingTrack =
+      String(src.track || '').trim() === 'standard_vton' ? 'standard_vton' : 'premium_gemini';
+    const id = String(src.id || '').trim() || `fh_restored_${idx}`;
+    const label =
+      String(src.label || '').trim() ||
+      (track === 'standard_vton' ? '스탠다드 VTON' : '프리미엄 실사');
+    const createdAt =
+      typeof src.createdAt === 'string' && src.createdAt.trim()
+        ? src.createdAt.trim()
+        : new Date().toISOString();
+
+    const item: ProductFittingHistoryItem = {
+      id,
+      imageUrl,
+      track,
+      label,
+      createdAt,
+    };
+    if (typeof src.appliedFitSummary === 'string' && src.appliedFitSummary.trim()) {
+      item.appliedFitSummary = src.appliedFitSummary.trim();
+    }
+    if (typeof src.appliedBgLabel === 'string' && src.appliedBgLabel.trim()) {
+      item.appliedBgLabel = src.appliedBgLabel.trim();
+    }
+    if (typeof src.modelUsed === 'string' && src.modelUsed.trim()) {
+      item.modelUsed = src.modelUsed.trim();
+    }
+    if (src.elapsedMs !== undefined && src.elapsedMs !== null && src.elapsedMs !== '') {
+      const elapsedMs = Number(src.elapsedMs);
+      if (Number.isFinite(elapsedMs) && elapsedMs >= 0) {
+        item.elapsedMs = Math.round(elapsedMs);
+      }
+    }
+    if (src.creditCost !== undefined && src.creditCost !== null && src.creditCost !== '') {
+      const creditCost = Number(src.creditCost);
+      if (Number.isFinite(creditCost) && creditCost >= 0) {
+        item.creditCost = Math.round(creditCost);
+      }
+    }
+    if (
+      src.volumeTier !== undefined &&
+      VALID_VOLUME_TIERS.has(String(src.volumeTier) as GarmentVolumeTier)
+    ) {
+      item.volumeTier = String(src.volumeTier) as GarmentVolumeTier;
+    }
+    if (src.optionsMeta !== undefined) {
+      item.optionsMeta = parsePresetOptionsMeta(src.optionsMeta);
+    }
+    result.push(item);
+  }
+  return result;
+}
+
+/**
+ * ProductFittingHistoryItem[] 배열을 PostgreSQL TEXT 컬럼 저장용 JSON 문자열로 직렬화합니다.
+ */
+function serializeProductFittingHistory(
+  value: ProductFittingHistoryItem[] | null | undefined
+): string {
+  try {
+    return JSON.stringify(parseProductFittingHistory(value));
+  } catch {
+    return '[]';
   }
 }
 
@@ -2036,8 +2136,8 @@ export const dbStore = {
         `INSERT INTO products (
            user_id, username, product_code, seq_num, analysis_status, status,
            product_name, real_size, condition, defect, authenticity, sale_price,
-           images_json, thumbnail_url, style_code, price_research_json, include_code_in_title, market_meta_json
-         ) VALUES ($1,$2,$3,$4,'analyzing','onsale',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+           images_json, thumbnail_url, style_code, price_research_json, include_code_in_title, market_meta_json, fitting_history_json
+         ) VALUES ($1,$2,$3,$4,'analyzing','onsale',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
          RETURNING *`,
         [
           params.userId,
@@ -2056,6 +2156,7 @@ export const dbStore = {
           '',
           includeCodeInTitle,
           '{}',
+          '[]',
         ]
       );
       markUserCatalogUpdated(params.userId);
@@ -2110,6 +2211,7 @@ export const dbStore = {
       descTH: '',
       images: params.images,
       thumbnailUrl: params.images[0]?.url || '',
+      fittingHistory: [],
       priceResearch: null,
       gujeroStatus: '',
       naverProductNo: '',
@@ -2220,6 +2322,10 @@ export const dbStore = {
         patch.marketMeta !== undefined
           ? parseProductMarketMeta(patch.marketMeta)
           : parseProductMarketMeta(existing.marketMeta),
+      fittingHistory:
+        patch.fittingHistory !== undefined
+          ? parseProductFittingHistory(patch.fittingHistory)
+          : parseProductFittingHistory(existing.fittingHistory),
       thumbnailUrl:
         patch.thumbnailUrl !== undefined
           ? patch.thumbnailUrl
@@ -2274,8 +2380,9 @@ export const dbStore = {
            fruits_pid = $40,
            charan_pid = $41,
            market_meta_json = $42,
+           fitting_history_json = $43,
            updated_at = CURRENT_TIMESTAMP
-         WHERE id = $43 AND user_id = $44
+         WHERE id = $44 AND user_id = $45
          RETURNING *`,
         [
           merged.productCode,
@@ -2320,6 +2427,7 @@ export const dbStore = {
           merged.fruitsPid || '',
           merged.charanPid || '',
           serializeProductMarketMeta(merged.marketMeta),
+          serializeProductFittingHistory(merged.fittingHistory),
           productId,
           userId,
         ]

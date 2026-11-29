@@ -449,7 +449,7 @@ export function MobileApp({
         onClose={() => setQuickUploadItem(null)}
       />
       <AiFittingModal
-        product={fittingItem}
+        product={fittingItem ? products.find((p) => p.id === fittingItem.id) || fittingItem : null}
         onClose={() => setFittingItem(null)}
         onApplied={() => onRefreshAll()}
       />

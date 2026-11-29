@@ -161,6 +161,8 @@ export interface ProductItem {
   descTH: string;
   images: ProductImageItem[];
   thumbnailUrl: string;
+  /** 상품별 AI 모델 착샷 생성·적용 이력 (최신순, 마켓 업로드용 images와 분리 보관) */
+  fittingHistory?: ProductFittingHistoryItem[];
   /** 캐시된 2단계 추천가격 검색 결과 (재검색 전까지 DB에 영구 보관) */
   priceResearch?: PriceResearchResult | null;
   gujeroStatus: '' | '등록완료' | '삭제됨' | '실패';
@@ -393,6 +395,26 @@ export interface ArchivedFittingModel {
   imageUrl: string;
   presetStatus?: FittingPresetStatus;
   sourceType?: FittingPresetSourceType;
+  optionsMeta?: Partial<FittingPresetMetadata> | null;
+  createdAt: string;
+}
+
+/**
+ * 상품별 AI 모델 착샷 생성·적용 이력 항목
+ * - 마켓 업로드용 `ProductItem.images`에는 현재 선택된 1번 대표 착샷 1장만 유지해 중복 업로드를 방지하고,
+ *   생성·적용된 모든 착샷 컷은 이 이력 배열에 영구 보관해 언제든 비교·대표 전환·개별 삭제할 수 있게 합니다.
+ */
+export interface ProductFittingHistoryItem {
+  id: string;
+  imageUrl: string;
+  track: FittingTrack;
+  label: string;
+  appliedFitSummary?: string;
+  appliedBgLabel?: string;
+  modelUsed?: string;
+  elapsedMs?: number;
+  creditCost?: number;
+  volumeTier?: GarmentVolumeTier;
   optionsMeta?: Partial<FittingPresetMetadata> | null;
   createdAt: string;
 }

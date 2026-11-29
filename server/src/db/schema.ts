@@ -130,6 +130,7 @@ export async function initPostgresSchema(): Promise<void> {
       style_code VARCHAR(120) DEFAULT '',
       price_research_json TEXT DEFAULT '',
       include_code_in_title BOOLEAN DEFAULT true,
+      fitting_history_json TEXT DEFAULT '[]',
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
@@ -296,6 +297,10 @@ export async function initPostgresSchema(): Promise<void> {
   ).catch(() => {});
   await queryPg(
     `ALTER TABLE products ADD COLUMN IF NOT EXISTS market_meta_json TEXT DEFAULT '{}';`
+  ).catch(() => {});
+  // 상품별 AI 모델 착샷 생성·적용 이력(fitting_history_json) 컬럼 무중단 마이그레이션
+  await queryPg(
+    `ALTER TABLE products ADD COLUMN IF NOT EXISTS fitting_history_json TEXT DEFAULT '[]';`
   ).catch(() => {});
   await queryPg(
     `ALTER TABLE pc_helper_jobs ADD COLUMN IF NOT EXISTS follow_up_action VARCHAR(30) DEFAULT '';`

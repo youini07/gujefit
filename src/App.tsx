@@ -291,7 +291,7 @@ function RootController() {
             />
 
             <AiFittingModal
-              product={fittingProduct}
+              product={fittingProduct ? products.find((p) => p.id === fittingProduct.id) || fittingProduct : null}
               onClose={() => setFittingProduct(null)}
               onApplied={() => void loadFullData()}
             />
