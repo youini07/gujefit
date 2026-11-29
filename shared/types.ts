@@ -134,6 +134,32 @@ export interface PlatformConnectionConfig {
   lastSyncedAt?: string;
 }
 
+/**
+ * 투트랙 AI 모델 착샷 엔진 구분
+ * - standard_vton: 서버리스 GPU(Modal FASHN VTON v1.5) 기반 고속·저비용 착샷 (베이스 모델 뱅크 활용)
+ * - premium_gemini: Gemini 멀티모달 기반 정밀 스타일링·실측 비례 착샷
+ */
+export type FittingTrack = 'standard_vton' | 'premium_gemini';
+
+/**
+ * 의류 부피감(실루엣) 등급
+ * - 스탠다드 VTON 합성 시 베이스 모델의 착장 부피와 상품 두께감을 매칭해
+ *   어깨선 무너짐이나 부자연스러운 팽창을 방지하기 위해 4단계로 구분합니다.
+ */
+export type GarmentVolumeTier = 'inner_light' | 'slim_outer' | 'mid_outer' | 'heavy_outer';
+
+/**
+ * 서버리스 VTON 워커 추론 레시피 프리셋
+ * - 원단 디테일 보존, 드레이프 자연스러움, 행거/바닥컷 보정 등 촬영 특성에 맞는
+ *   최적 추론 파라미터 조합을 명시적으로 선택하기 위함입니다.
+ */
+export type VtonRecipeKey =
+  | 'balanced_flat'
+  | 'ultra_detail_50'
+  | 'soft_natural_drape'
+  | 'slim_base_clean'
+  | 'structured_hanger';
+
 export interface AiFittingOptions {
   gender: '남성' | '여성' | '자동(상품성별)';
   heightCm: number;
@@ -141,6 +167,12 @@ export interface AiFittingOptions {
   backgroundTheme: 'minimal_studio' | 'warm_wood' | 'street_daylight' | 'concrete_loft' | 'mirror_room';
   zipperState: 'auto' | 'closed' | 'open';
   stylingMood: 'auto' | 'clean_minimal' | 'street_casual' | 'amekaji_vintage' | 'preppy_classic';
+  /** 미지정 시 서버 기본 정책을 적용해 기존 클라이언트 호출과의 하위 호환을 유지합니다. */
+  track?: FittingTrack;
+  /** 스탠다드 VTON에서 사용할 베이스 모델 아카이브 ID (개인 또는 공용 모델 뱅크) */
+  baseModelId?: number;
+  /** 스탠다드 VTON 추론 레시피 키 */
+  vtonRecipe?: VtonRecipeKey;
 }
 
 export interface ArchivedFittingModel {
@@ -150,6 +182,31 @@ export interface ArchivedFittingModel {
   gender: string;
   heightCm: number;
   bodyType: string;
+  volumeTier: GarmentVolumeTier;
+  bgLabel: string;
+  zipperState: 'closed' | 'open';
+  isPublic: boolean;
   imageUrl: string;
   createdAt: string;
+}
+
+/**
+ * 착샷 스튜디오 초기 로드 시 엔진 가용성·트랙별 크레딧·모델 뱅크 현황을
+ * 단일 응답으로 내려주어 프론트엔드 UI 분기를 일관되게 처리하기 위한 공유 타입입니다.
+ */
+export interface FittingStatusResponse {
+  success: boolean;
+  vtonConfigured: boolean;
+  geminiConfigured: boolean;
+  credits: {
+    standard: number;
+    premium: number;
+  };
+  archiveCounts: {
+    mine: number;
+    publicBank: number;
+    total: number;
+  };
+  userRole: UserRole;
+  fittingCredits: number;
 }

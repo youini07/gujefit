@@ -136,6 +136,10 @@ export async function initPostgresSchema(): Promise<void> {
       gender VARCHAR(20) DEFAULT '남성',
       height_cm INTEGER DEFAULT 176,
       body_type VARCHAR(30) DEFAULT 'level_2',
+      volume_tier VARCHAR(30) DEFAULT 'slim_outer',
+      bg_label VARCHAR(100) DEFAULT '',
+      zipper_state VARCHAR(20) DEFAULT 'closed',
+      is_public BOOLEAN DEFAULT false,
       image_url TEXT NOT NULL,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
@@ -152,6 +156,7 @@ export async function initPostgresSchema(): Promise<void> {
     );
   `);
 
+  // 기존 운영 PostgreSQL 테이블에 신규 컬럼을 무중단으로 보강 (이미 존재하는 컬럼은 안전하게 건너뜀)
   await queryPg(
     `ALTER TABLE users
        ALTER COLUMN analysis_credits SET DEFAULT ${INITIAL_FREE_ANALYSIS_CREDITS},
@@ -159,7 +164,12 @@ export async function initPostgresSchema(): Promise<void> {
      ALTER TABLE products
        ADD COLUMN IF NOT EXISTS target_group VARCHAR(30) DEFAULT '남성',
        ADD COLUMN IF NOT EXISTS color VARCHAR(80) DEFAULT '',
-       ADD COLUMN IF NOT EXISTS material VARCHAR(160) DEFAULT '';`
+       ADD COLUMN IF NOT EXISTS material VARCHAR(160) DEFAULT '';
+     ALTER TABLE ai_model_archives
+       ADD COLUMN IF NOT EXISTS volume_tier VARCHAR(30) DEFAULT 'slim_outer',
+       ADD COLUMN IF NOT EXISTS bg_label VARCHAR(100) DEFAULT '',
+       ADD COLUMN IF NOT EXISTS zipper_state VARCHAR(20) DEFAULT 'closed',
+       ADD COLUMN IF NOT EXISTS is_public BOOLEAN DEFAULT false;`
   ).catch(() => {});
 
   // 기본 최고관리자 계정 자동 준비

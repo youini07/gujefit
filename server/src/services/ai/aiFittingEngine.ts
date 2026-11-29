@@ -53,6 +53,8 @@ export interface GenerateVirtualTryOnResult {
   appliedBgLabel?: string;
   appliedFitSummary?: string;
   modelUsed?: string;
+  /** 착샷 생성 총 소요 시간(ms) — Track 1/Track 2 성능 비교 및 모니터링 지표로 사용합니다. */
+  elapsedMs?: number;
   error?: string;
 }
 
@@ -123,6 +125,7 @@ export function validateTopOnlyForVirtualTryOn(productMeta: FittingProductMeta):
 export async function generateVirtualTryOnOnServer(
   params: GenerateVirtualTryOnParams
 ): Promise<GenerateVirtualTryOnResult> {
+  const startedAt = Date.now();
   const mappedOptions = mapGujefitOptionsToBandadmin(params.options);
   const trackingMeta = {
     userId: params.userId,
@@ -140,11 +143,14 @@ export async function generateVirtualTryOnOnServer(
     trackingMeta
   );
 
+  const elapsedMs = Date.now() - startedAt;
+
   if (!res?.success || !res?.imageBase64) {
     const rawErr = String(res?.error || '');
     const isQuotaErr = /HTTP 429|exceeded your current quota|RESOURCE_EXHAUSTED|billing/i.test(rawErr);
     return {
       success: false,
+      elapsedMs,
       error: isQuotaErr
         ? 'Gemini API 이미지 생성 할당량이 부족합니다(HTTP 429). 유료 결제가 연동된 GEMINI_API_KEY 설정을 확인해 주세요. (차감된 착샷 크레딧은 자동 환불되었습니다.)'
         : rawErr ||
@@ -159,5 +165,6 @@ export async function generateVirtualTryOnOnServer(
     appliedBgLabel: res.appliedBgLabel ? String(res.appliedBgLabel) : undefined,
     appliedFitSummary: res.appliedFitSummary ? String(res.appliedFitSummary) : undefined,
     modelUsed: res.modelUsed ? String(res.modelUsed) : undefined,
+    elapsedMs,
   };
 }

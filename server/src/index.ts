@@ -91,7 +91,7 @@ export async function createServerApp() {
   }
   app.use('/uploads', express.static(LOCAL_UPLOADS_DIR, { maxAge: '7d' }));
 
-  // 헬스체크 (Railway 배포 헬스체크 및 DB·R2·Gemini 연결 상태 실시간 진단)
+  // 헬스체크 (Railway 배포 헬스체크 및 DB·R2·Gemini·VTON 워커 연결 상태 실시간 진단)
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
@@ -101,6 +101,8 @@ export async function createServerApp() {
       r2Bucket: isR2Configured ? R2_BUCKET_NAME : null,
       publicBaseUrl: getPublicBaseUrl(),
       geminiConfigured: Boolean((process.env.GEMINI_API_KEY || '').trim()),
+      // 서버리스 VTON 워커 URL 설정 여부만 불리언으로 노출해 시크릿/내부 주소 유출을 방지합니다.
+      vtonWorkerConfigured: Boolean((process.env.VTON_WORKER_URL || '').trim()),
       timestamp: new Date().toISOString(),
     });
   });

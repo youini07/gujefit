@@ -8,6 +8,7 @@ import {
   INITIAL_FREE_FITTING_CREDITS,
   type ArchivedFittingModel,
   type ExternalPlatformKey,
+  type GarmentVolumeTier,
   type PlatformConnectionConfig,
   type ProductImageItem,
   type ProductItem,
@@ -246,6 +247,65 @@ function mapPgRowToOrder(row: any): ShippingOrderItem {
     shippingStatus: row.shipping_status === 'shipped' ? 'shipped' : 'pending',
     soldAt: row.sold_at ? new Date(row.sold_at).toISOString() : new Date().toISOString(),
     shippedAt: row.shipped_at ? new Date(row.shipped_at).toISOString() : '',
+  };
+}
+
+const VALID_VOLUME_TIERS = new Set<GarmentVolumeTier>([
+  'inner_light',
+  'slim_outer',
+  'mid_outer',
+  'heavy_outer',
+]);
+
+/**
+ * 구버전 레코드나 외부 입력에 예상치 못한 값이 들어와도 허용된 4단계 부피감 등급으로 안전 정규화합니다.
+ */
+function normalizeVolumeTier(value: unknown): GarmentVolumeTier {
+  const candidate = String(value || '') as GarmentVolumeTier;
+  return VALID_VOLUME_TIERS.has(candidate) ? candidate : 'slim_outer';
+}
+
+/**
+ * PostgreSQL ai_model_archives 행을 공유 도메인 타입으로 변환합니다.
+ * 무중단 컬럼 추가 직후 NULL이 남아 있을 수 있으므로 모든 신규 필드에 안전 기본값을 적용합니다.
+ */
+function mapPgRowToModelArchive(r: any): ArchivedFittingModel {
+  return {
+    id: Number(r.id),
+    userId: Number(r.user_id),
+    label: String(r.label || ''),
+    gender: String(r.gender || '남성'),
+    heightCm: Number(r.height_cm || 176),
+    bodyType: String(r.body_type || 'level_2'),
+    volumeTier: normalizeVolumeTier(r.volume_tier),
+    bgLabel: String(r.bg_label || ''),
+    zipperState: r.zipper_state === 'open' ? 'open' : 'closed',
+    isPublic: Boolean(r.is_public),
+    imageUrl: String(r.image_url || ''),
+    createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
+  };
+}
+
+/**
+ * 기존 로컬 JSON DB에 저장된 구버전 모델 아카이브(신규 4개 필드 누락)를
+ * 별도 마이그레이션 스크립트 없이도 PostgreSQL과 100% 동일한 스키마로 읽히도록 보정합니다.
+ */
+function normalizeLocalModelArchive(
+  r: Partial<ArchivedFittingModel> & { id: number; userId: number }
+): ArchivedFittingModel {
+  return {
+    id: Number(r.id),
+    userId: Number(r.userId),
+    label: String(r.label || ''),
+    gender: String(r.gender || '남성'),
+    heightCm: Number(r.heightCm || 176),
+    bodyType: String(r.bodyType || 'level_2'),
+    volumeTier: normalizeVolumeTier(r.volumeTier),
+    bgLabel: String(r.bgLabel || ''),
+    zipperState: r.zipperState === 'open' ? 'open' : 'closed',
+    isPublic: Boolean(r.isPublic),
+    imageUrl: String(r.imageUrl || ''),
+    createdAt: r.createdAt ? String(r.createdAt) : new Date().toISOString(),
   };
 }
 
@@ -1053,59 +1113,85 @@ export const dbStore = {
   },
 
   // ==================== AI MODEL ARCHIVES & TOKEN USAGE ====================
-  async listModelArchives(userId: number): Promise<ArchivedFittingModel[]> {
+  /**
+   * 모델 아카이브 목록 조회
+   * - includePublic=true이면 스탠다드 VTON 공용 베이스 모델 뱅크를 함께 반환하되,
+   *   셀러가 직접 저장한 개인 모델이 항상 목록 최상단에 노출되도록 정렬 우선순위를 부여합니다.
+   */
+  async listModelArchives(userId: number, includePublic = false): Promise<ArchivedFittingModel[]> {
     if (hasPostgresConfig) {
-      const res = await queryPg(
-        'SELECT * FROM ai_model_archives WHERE user_id = $1 ORDER BY id DESC',
-        [userId]
-      );
-      return res.rows.map((r) => ({
-        id: Number(r.id),
-        userId: Number(r.user_id),
-        label: String(r.label || ''),
-        gender: String(r.gender || '남성'),
-        heightCm: Number(r.height_cm || 176),
-        bodyType: String(r.body_type || 'level_2'),
-        imageUrl: String(r.image_url || ''),
-        createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
-      }));
+      const res = includePublic
+        ? await queryPg(
+            `SELECT * FROM ai_model_archives
+             WHERE user_id = $1 OR is_public = true
+             ORDER BY CASE WHEN user_id = $1 THEN 0 ELSE 1 END, id DESC`,
+            [userId]
+          )
+        : await queryPg(
+            'SELECT * FROM ai_model_archives WHERE user_id = $1 ORDER BY id DESC',
+            [userId]
+          );
+      return res.rows.map(mapPgRowToModelArchive);
     }
+
     const db = ensureLocalDbLoaded();
-    return db.modelArchives
-      .filter((a) => a.userId === userId)
-      .sort((a, b) => b.id - a.id);
+    const filtered = (db.modelArchives || []).filter((a) =>
+      includePublic ? a.userId === userId || Boolean(a.isPublic) : a.userId === userId
+    );
+    const sorted = includePublic
+      ? filtered.sort((a, b) => {
+          const ownDiff = (a.userId === userId ? 0 : 1) - (b.userId === userId ? 0 : 1);
+          return ownDiff !== 0 ? ownDiff : b.id - a.id;
+        })
+      : filtered.sort((a, b) => b.id - a.id);
+    return sorted.map(normalizeLocalModelArchive);
   },
 
-  async createModelArchive(params: Omit<ArchivedFittingModel, 'id' | 'createdAt'>): Promise<ArchivedFittingModel> {
+  async createModelArchive(
+    params: Omit<ArchivedFittingModel, 'id' | 'createdAt'>
+  ): Promise<ArchivedFittingModel> {
+    // PG와 로컬 JSON 모두 동일한 정규화 값을 저장해 듀얼 DB 간 데이터 일관성을 유지합니다.
+    const volumeTier = normalizeVolumeTier(params.volumeTier);
+    const bgLabel = String(params.bgLabel || '');
+    const zipperState: 'closed' | 'open' = params.zipperState === 'open' ? 'open' : 'closed';
+    const isPublic = Boolean(params.isPublic);
+
     if (hasPostgresConfig) {
       const res = await queryPg(
-        `INSERT INTO ai_model_archives (user_id, label, gender, height_cm, body_type, image_url)
-         VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
+        `INSERT INTO ai_model_archives (
+           user_id, label, gender, height_cm, body_type,
+           volume_tier, bg_label, zipper_state, is_public, image_url
+         )
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
         [
           params.userId,
           params.label,
           params.gender,
           params.heightCm,
           params.bodyType,
+          volumeTier,
+          bgLabel,
+          zipperState,
+          isPublic,
           params.imageUrl,
         ]
       );
-      const r = res.rows[0];
-      return {
-        id: Number(r.id),
-        userId: Number(r.user_id),
-        label: String(r.label),
-        gender: String(r.gender),
-        heightCm: Number(r.height_cm),
-        bodyType: String(r.body_type),
-        imageUrl: String(r.image_url),
-        createdAt: new Date(r.created_at).toISOString(),
-      };
+      return mapPgRowToModelArchive(res.rows[0]);
     }
     const db = ensureLocalDbLoaded();
+    if (!Array.isArray(db.modelArchives)) db.modelArchives = [];
     const rec: ArchivedFittingModel = {
-      ...params,
       id: ++db.seq.archive,
+      userId: params.userId,
+      label: params.label,
+      gender: params.gender,
+      heightCm: params.heightCm,
+      bodyType: params.bodyType,
+      volumeTier,
+      bgLabel,
+      zipperState,
+      isPublic,
+      imageUrl: params.imageUrl,
       createdAt: new Date().toISOString(),
     };
     db.modelArchives.push(rec);
@@ -1113,17 +1199,30 @@ export const dbStore = {
     return rec;
   },
 
-  async deleteModelArchive(userId: number, archiveId: number): Promise<void> {
+  /**
+   * 모델 아카이브 삭제
+   * - 일반 사용자는 본인 소유 모델만 삭제 가능하며, 관리자가 공용 모델 뱅크를 정리할 때만
+   *   allowAdminDelete=true로 user_id 제약을 우회합니다.
+   */
+  async deleteModelArchive(
+    userId: number,
+    archiveId: number,
+    allowAdminDelete = false
+  ): Promise<void> {
     if (hasPostgresConfig) {
-      await queryPg('DELETE FROM ai_model_archives WHERE id = $1 AND user_id = $2', [
-        archiveId,
-        userId,
-      ]);
+      if (allowAdminDelete) {
+        await queryPg('DELETE FROM ai_model_archives WHERE id = $1', [archiveId]);
+      } else {
+        await queryPg('DELETE FROM ai_model_archives WHERE id = $1 AND user_id = $2', [
+          archiveId,
+          userId,
+        ]);
+      }
       return;
     }
     const db = ensureLocalDbLoaded();
-    db.modelArchives = db.modelArchives.filter(
-      (a) => !(a.id === archiveId && a.userId === userId)
+    db.modelArchives = (db.modelArchives || []).filter((a) =>
+      allowAdminDelete ? a.id !== archiveId : !(a.id === archiveId && a.userId === userId)
     );
     persistLocalDb();
   },
