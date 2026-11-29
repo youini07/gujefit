@@ -64,6 +64,8 @@ export interface AdminUserUsageStats {
 }
 
 export interface AdminUserRow extends UserProfile {
+  /** 관리자 콘솔 전용 카카오 연동 로그인 아이디 (예: kakao_5126425441) */
+  kakaoLoginId?: string;
   usageStats: AdminUserUsageStats;
 }
 

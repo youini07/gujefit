@@ -7,12 +7,13 @@ import {
 
 /**
  * 보호된 슈퍼관리자 아이디 집합을 반환합니다.
- * - 기본 마스터 계정(`admin`, `youini07`, 대표님 카카오 통합 계정 `kakao_5126425441`)과
+ * - 기본 마스터 계정(`youini07`, 대표님 카카오 통합 계정 `kakao_5126425441`)과
  *   환경변수(`ADMIN_USERNAME`, `SUPER_ADMIN_USERNAMES`)를 모두 소문자 정규화해
  *   프로덕션 PG·로컬 JSON·관리자 API가 동일한 보호 기준을 공유하도록 합니다.
+ * - 미사용 기본 더미 계정(`admin`)은 환경변수로 명시하지 않는 한 기본 보호 대상에서 제외합니다.
  */
 export function getProtectedSuperAdminUsernames(): Set<string> {
-  const names = new Set<string>(['admin', 'youini07', 'kakao_5126425441']);
+  const names = new Set<string>(['youini07', 'kakao_5126425441']);
   const envAdmin = (process.env.ADMIN_USERNAME || '').trim().toLowerCase();
   if (envAdmin) {
     names.add(envAdmin);
@@ -212,32 +213,162 @@ export async function initPostgresSchema(): Promise<void> {
      CREATE INDEX IF NOT EXISTS idx_users_kakao_id ON users(kakao_id);`
   ).catch(() => {});
 
-  // 기본 최고관리자 계정 자동 준비
+  // 보호된 슈퍼관리자 아이디(youini07 등) 및 대표님 카카오 통합 계정(kakao_id = '5126425441')이
+  // 일반 회원이거나 정지 상태라면 자동 승격 및 무제한 크레딧 상태를 항상 보장합니다.
+  const superAdminUsernames = Array.from(getProtectedSuperAdminUsernames());
+  await queryPg(
+    `UPDATE users
+        SET role = 'admin',
+            plan_tier = 'pro',
+            is_suspended = false,
+            analysis_credits = GREATEST(analysis_credits, 99999),
+            fitting_credits = GREATEST(fitting_credits, 99999)
+      WHERE LOWER(username) = ANY($1::text[])
+         OR kakao_id = '5126425441'`,
+    [superAdminUsernames]
+  );
+
+  // 관리자 계정이 단 1명도 없는 완전 초기 DB일 때만 기본 최고관리자 계정을 자동 시딩합니다.
+  // 이미 youini07 등 관리자가 존재하면 재배포·재시작해도 기본 admin 계정이 재부활하지 않습니다.
   const adminUser = (process.env.ADMIN_USERNAME || 'admin').trim();
   const adminEmail = (process.env.ADMIN_EMAIL || 'admin@gujefit.com').trim();
   const adminPw = process.env.ADMIN_PASSWORD || 'admin1234!';
-  const existing = await queryPg('SELECT id FROM users WHERE username = $1 LIMIT 1', [adminUser]);
-  if (existing.rows.length === 0) {
+  const existingAdmin = await queryPg(`SELECT id FROM users WHERE role = 'admin' LIMIT 1`);
+  if (existingAdmin.rows.length === 0) {
     const pwHash = await bcrypt.hash(adminPw, 10);
     await queryPg(
       `INSERT INTO users (username, email, password_hash, shop_name, role, plan_tier, analysis_credits, fitting_credits)
-       VALUES ($1, $2, $3, $4, 'admin', 'pro', 99999, 99999)`,
+       VALUES ($1, $2, $3, $4, 'admin', 'pro', 99999, 99999)
+       ON CONFLICT DO NOTHING`,
       [adminUser, adminEmail, pwHash, '구제핏 마스터 스토어']
     );
   }
 
-  // 보호된 슈퍼관리자 아이디(youini07 등)가 기존 일반 회원으로 가입되어 있으면 자동 승격 및 정지 해제
-  const superAdminUsernames = Array.from(getProtectedSuperAdminUsernames());
-  if (superAdminUsernames.length > 0) {
-    await queryPg(
-      `UPDATE users
-          SET role = 'admin',
-              plan_tier = 'pro',
-              is_suspended = false,
-              analysis_credits = GREATEST(analysis_credits, 99999),
-              fitting_credits = GREATEST(fitting_credits, 99999)
-        WHERE LOWER(username) = ANY($1::text[])`,
-      [superAdminUsernames]
+  // 대표님 계정 멱등 자동 통합 (`youini07` ↔ `kakao_5126425441`)
+  // - 기존 마스터 계정(`youini07`)에 중복 생성된 카카오 계정(`kakao_5126425441`)을 자식 데이터 무손실로 병합하고,
+  //   구제로 입점자 ID(`kakao_5126425441`)까지 단일 통합합니다. 이미 통합된 상태라면 재실행 시 안전하게 건너뜁니다.
+  const ceoMasterRes = await queryPg(
+    `SELECT * FROM users WHERE LOWER(username) = 'youini07' LIMIT 1`
+  );
+  if (ceoMasterRes.rows[0]) {
+    const master = ceoMasterRes.rows[0];
+    const masterId = Number(master.id);
+    const masterUsername = String(master.username || 'youini07');
+
+    const dupRes = await queryPg(
+      `SELECT * FROM users
+        WHERE id <> $1
+          AND (kakao_id = '5126425441' OR LOWER(username) = 'kakao_5126425441')`,
+      [masterId]
     );
+
+    let mergedDupCount = 0;
+    let adoptedShopName = '';
+
+    for (const dup of dupRes.rows) {
+      const dupId = Number(dup.id);
+      // 중복 카카오 계정에 연결되었을 수 있는 모든 자식 레코드를 마스터 계정으로 무손실 이관합니다.
+      await queryPg('UPDATE products SET user_id = $1, username = $2 WHERE user_id = $3', [
+        masterId,
+        masterUsername,
+        dupId,
+      ]);
+      await queryPg('UPDATE orders_shipping SET user_id = $1 WHERE user_id = $2', [
+        masterId,
+        dupId,
+      ]);
+      await queryPg('UPDATE ai_model_archives SET user_id = $1 WHERE user_id = $2', [
+        masterId,
+        dupId,
+      ]);
+      await queryPg('UPDATE ai_token_usage SET user_id = $1, username = $2 WHERE user_id = $3', [
+        masterId,
+        masterUsername,
+        dupId,
+      ]);
+
+      const dupAnalyzed = Math.max(0, Number(dup.total_analyzed_count || 0));
+      const dupFitting = Math.max(0, Number(dup.total_fitting_count || 0));
+      if (dupAnalyzed > 0 || dupFitting > 0) {
+        await queryPg(
+          `UPDATE users
+              SET total_analyzed_count = total_analyzed_count + $1,
+                  total_fitting_count = total_fitting_count + $2
+            WHERE id = $3`,
+          [dupAnalyzed, dupFitting, masterId]
+        );
+      }
+
+      const dupShopName = String(dup.shop_name || '').trim();
+      if (dupShopName && !adoptedShopName) {
+        adoptedShopName = dupShopName;
+      }
+
+      await queryPg('DELETE FROM users WHERE id = $1', [dupId]);
+      mergedDupCount += 1;
+    }
+
+    if (mergedDupCount > 0 || String(master.kakao_id || '').trim() === '') {
+      const masterShopName = String(master.shop_name || '').trim();
+      const nextShopName =
+        (!masterShopName || masterShopName === '슈퍼관리자') && adoptedShopName
+          ? adoptedShopName
+          : masterShopName;
+
+      await queryPg(
+        `UPDATE users
+            SET kakao_id = '5126425441',
+                gujero_vendor_id = 'kakao_5126425441',
+                shop_name = $1,
+                role = 'admin',
+                plan_tier = 'pro',
+                is_suspended = false,
+                analysis_credits = GREATEST(analysis_credits, 99999),
+                fitting_credits = GREATEST(fitting_credits, 99999)
+          WHERE id = $2`,
+        [nextShopName, masterId]
+      );
+      console.log(
+        `[Schema] 대표님 마스터 계정(${masterUsername})에 카카오 계정을 단일 통합했습니다. (병합 중복 계정: ${mergedDupCount}건)`
+      );
+    }
+  }
+
+  // 미사용 기본 `admin` 더미 계정 멱등 안전 삭제
+  // - 다른 관리자 계정이 존재하고 상품·주문·모델아카이브·누적 AI 사용량이 모두 0건일 때만 영구 정리합니다.
+  const dummyAdminRes = await queryPg(
+    `SELECT id, total_analyzed_count, total_fitting_count
+       FROM users
+      WHERE LOWER(username) = 'admin'
+      LIMIT 1`
+  );
+  if (dummyAdminRes.rows[0]) {
+    const dummyAdmin = dummyAdminRes.rows[0];
+    const dummyAdminId = Number(dummyAdmin.id);
+    const dummyAnalyzed = Number(dummyAdmin.total_analyzed_count || 0);
+    const dummyFitting = Number(dummyAdmin.total_fitting_count || 0);
+
+    if (dummyAnalyzed === 0 && dummyFitting === 0) {
+      const [otherAdminRes, prodCountRes, orderCountRes, archiveCountRes] = await Promise.all([
+        queryPg(`SELECT id FROM users WHERE role = 'admin' AND id <> $1 LIMIT 1`, [dummyAdminId]),
+        queryPg(`SELECT COUNT(*)::int AS cnt FROM products WHERE user_id = $1`, [dummyAdminId]),
+        queryPg(`SELECT COUNT(*)::int AS cnt FROM orders_shipping WHERE user_id = $1`, [
+          dummyAdminId,
+        ]),
+        queryPg(`SELECT COUNT(*)::int AS cnt FROM ai_model_archives WHERE user_id = $1`, [
+          dummyAdminId,
+        ]),
+      ]);
+
+      const hasOtherAdmin = otherAdminRes.rows.length > 0;
+      const productCount = Number(prodCountRes.rows[0]?.cnt || 0);
+      const orderCount = Number(orderCountRes.rows[0]?.cnt || 0);
+      const archiveCount = Number(archiveCountRes.rows[0]?.cnt || 0);
+
+      if (hasOtherAdmin && productCount === 0 && orderCount === 0 && archiveCount === 0) {
+        await queryPg('DELETE FROM users WHERE id = $1', [dummyAdminId]);
+        console.log('[Schema] 미사용 기본 admin 더미 계정을 안전하게 정리했습니다.');
+      }
+    }
   }
 }

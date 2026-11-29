@@ -4,7 +4,8 @@ import { apiFetch, setAuthToken } from '../lib/api';
 import type { UserProfile } from '../../shared/types';
 import { useToast } from '../components/ToastContext';
 
-const PROTECTED_SUPER_ADMINS = ['admin', 'youini07', 'kakao_5126425441'];
+// 백엔드 schema.ts와 동일한 슈퍼관리자 보호 계정 목록 (아이디 변경 차단)
+const PROTECTED_SUPER_ADMINS = ['youini07', 'kakao_5126425441'];
 const LOGIN_ID_PATTERN = /^[a-zA-Z0-9_]{3,24}$/;
 
 function isProtectedAdminUsername(username: string): boolean {

@@ -3,6 +3,7 @@ import {
   Ban,
   CheckCircle2,
   Coins,
+  Link2,
   PlusCircle,
   RefreshCw,
   RotateCcw,
@@ -46,12 +47,20 @@ const EMPTY_SUMMARY: AdminUsersSummary = {
   totalEstimatedCostKrw: 0,
 };
 
-const PROTECTED_ADMIN_USERNAMES = new Set(['youini07', 'admin']);
+// 백엔드 schema.ts와 동일한 슈퍼관리자 보호 계정 목록 (정지 처리 차단)
+const PROTECTED_ADMIN_USERNAMES = new Set(['youini07', 'kakao_5126425441']);
 
 function normalizeUserRow(raw: Partial<AdminUserRow>): AdminUserRow {
   const stats = raw.usageStats;
+  const kakaoLoginId =
+    typeof raw.kakaoLoginId === 'string' && raw.kakaoLoginId.trim()
+      ? raw.kakaoLoginId.trim()
+      : undefined;
   return {
     ...(raw as UserProfile),
+    // 카카오 연동 여부와 묶인 카카오 로그인 ID를 누락 없이 보존해 테이블 1행에 함께 표시합니다.
+    kakaoLinked: Boolean(raw.kakaoLinked),
+    kakaoLoginId,
     totalAnalyzedCount: Number(raw.totalAnalyzedCount || 0),
     totalFittingCount: Number(raw.totalFittingCount || 0),
     analysisCredits: Number(raw.analysisCredits || 0),
@@ -104,7 +113,11 @@ function formatDateYmd(value?: string): string {
 }
 
 function isProtectedAdminAccount(u: AdminUserRow): boolean {
-  return u.role === 'admin' || PROTECTED_ADMIN_USERNAMES.has(u.username.trim().toLowerCase());
+  return (
+    u.role === 'admin' ||
+    PROTECTED_ADMIN_USERNAMES.has(u.username.trim().toLowerCase()) ||
+    Boolean(u.kakaoLoginId && PROTECTED_ADMIN_USERNAMES.has(u.kakaoLoginId.trim().toLowerCase()))
+  );
 }
 
 export function AdminPage() {
@@ -149,6 +162,8 @@ export function AdminPage() {
           return (
             idText.includes(q) ||
             (u.username || '').toLowerCase().includes(q) ||
+            (u.kakaoLoginId || '').toLowerCase().includes(q) ||
+            (u.gujeroVendorId || '').toLowerCase().includes(q) ||
             (u.shopName || '').toLowerCase().includes(q) ||
             (u.email || '').toLowerCase().includes(q)
           );
@@ -349,8 +364,8 @@ export function AdminPage() {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="아이디, 상점명, 이메일 검색"
-            aria-label="아이디, 상점명, 이메일 검색"
+            placeholder="아이디, 카카오 ID, 상점명, 이메일 검색"
+            aria-label="아이디, 카카오 ID, 상점명, 이메일 검색"
             className="w-full h-10 pl-10 pr-9 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600 transition"
           />
           {searchQuery && (
@@ -389,7 +404,7 @@ export function AdminPage() {
           <table className="w-full text-left border-collapse text-sm">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-extrabold text-slate-500">
-                <th className="px-4 py-3 whitespace-nowrap">아이디 / 권한</th>
+                <th className="px-4 py-3 whitespace-nowrap">아이디 / 연동 계정</th>
                 <th className="px-4 py-3 whitespace-nowrap">상점명 / 이메일</th>
                 <th className="px-4 py-3 whitespace-nowrap">AI 분석 횟수</th>
                 <th className="px-4 py-3 whitespace-nowrap">AI 착샷 생성 횟수</th>
@@ -425,7 +440,7 @@ export function AdminPage() {
                         u.isSuspended ? 'bg-rose-50/40' : 'hover:bg-slate-50/70'
                       }`}
                     >
-                      {/* 1. 아이디 / 권한 */}
+                      {/* 1. 아이디 / 연동 계정 */}
                       <td className="px-4 py-3.5 align-middle whitespace-nowrap">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="font-bold text-slate-900 tabular-nums">
@@ -436,13 +451,33 @@ export function AdminPage() {
                               슈퍼관리자
                             </span>
                           )}
+                          {u.kakaoLinked && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#FEE500]/50 border border-[#E5CE00] text-[#191919] text-[10px] font-bold">
+                              카카오 연동
+                            </span>
+                          )}
                           {u.isSuspended && (
                             <span className="px-1.5 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 text-[10px] font-bold">
                               정지됨
                             </span>
                           )}
                         </div>
-                        <div className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
+                        {/* 공용/기존 아이디와 카카오 계정이 한 행에 묶인 연동 상태를 직관적으로 표시 */}
+                        {u.kakaoLinked &&
+                        u.kakaoLoginId &&
+                        u.kakaoLoginId.toLowerCase() !== u.username.toLowerCase() ? (
+                          <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700">
+                            <Link2 className="w-3 h-3 text-slate-500 shrink-0" />
+                            <span>카카오 {u.kakaoLoginId}</span>
+                          </div>
+                        ) : u.kakaoLinked && u.username.toLowerCase().startsWith('kakao_') ? (
+                          <div className="mt-1 text-[11px] text-slate-500">
+                            공용 로그인 ID 미설정
+                          </div>
+                        ) : !u.kakaoLinked ? (
+                          <div className="mt-1 text-[11px] text-slate-400">카카오 미연동</div>
+                        ) : null}
+                        <div className="text-[11px] text-slate-400 mt-1 tabular-nums">
                           가입 {formatDateYmd(u.createdAt)}
                         </div>
                       </td>
