@@ -67,9 +67,11 @@ function StudioProductCard({
     if (saving) return;
     setSaving(true);
     try {
+      const nextCode = draft.productCode.trim() || product.productCode;
       await apiFetch(`/api/products/${product.id}`, {
         method: 'PUT',
         body: JSON.stringify({
+          productCode: nextCode,
           productName: draft.productName,
           salePrice: draft.salePrice,
           color: draft.color,
@@ -86,7 +88,7 @@ function StudioProductCard({
         }),
       });
       setDirty(false);
-      toast.success(`#${product.productCode} 상품 데이터가 저장되었습니다.`);
+      toast.success(`관리코드 #${nextCode} 상품 데이터가 저장되었습니다.`);
       onRefresh();
     } catch (err: any) {
       toast.error('저장 실패', err?.message);
@@ -143,7 +145,7 @@ function StudioProductCard({
       <div className="flex flex-wrap items-center justify-between gap-2 pb-4 mb-5 border-b border-slate-100">
         <div className="flex items-center gap-2">
           <span className="px-2.5 py-1 rounded-lg bg-slate-900 text-white font-mono text-xs font-extrabold">
-            #{product.productCode}
+            관리코드 #{draft.productCode || product.productCode}
           </span>
           {product.analysisStatus === 'analyzing' ? (
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-xs font-bold">
@@ -285,8 +287,18 @@ function StudioProductCard({
             </div>
           </div>
 
-          {/* 2행: 가격 & 색상 */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          {/* 2행: 관리코드 & 가격 & 색상 */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+            <div>
+              <label className="block text-xs font-extrabold text-slate-700 mb-1">관리코드</label>
+              <input
+                type="text"
+                value={draft.productCode || ''}
+                onChange={(e) => updateField('productCode', e.target.value)}
+                placeholder="예: A001"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-mono font-bold text-slate-900 focus:outline-none focus:border-emerald-600"
+              />
+            </div>
             <div>
               <label className="block text-xs font-extrabold text-slate-700 mb-1">가격 (판매가)</label>
               <div className="relative">

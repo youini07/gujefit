@@ -151,6 +151,23 @@ export async function initPostgresSchema(): Promise<void> {
 
     CREATE INDEX IF NOT EXISTS idx_orders_shipping_user ON orders_shipping(user_id, sold_at DESC);
 
+    CREATE TABLE IF NOT EXISTS customers (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+      nickname VARCHAR(100) DEFAULT '',
+      channel_handle VARCHAR(120) DEFAULT '',
+      real_name VARCHAR(100) DEFAULT '',
+      phone VARCHAR(50) DEFAULT '',
+      zonecode VARCHAR(20) DEFAULT '',
+      address TEXT DEFAULT '',
+      address_detail TEXT DEFAULT '',
+      memo TEXT DEFAULT '',
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_customers_user_id ON customers(user_id, updated_at DESC);
+
     CREATE TABLE IF NOT EXISTS platform_connections (
       id SERIAL PRIMARY KEY,
       user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
@@ -274,6 +291,10 @@ export async function initPostgresSchema(): Promise<void> {
         dupId,
       ]);
       await queryPg('UPDATE orders_shipping SET user_id = $1 WHERE user_id = $2', [
+        masterId,
+        dupId,
+      ]);
+      await queryPg('UPDATE customers SET user_id = $1 WHERE user_id = $2', [
         masterId,
         dupId,
       ]);

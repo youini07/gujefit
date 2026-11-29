@@ -111,9 +111,13 @@ async function runSingleAnalysisTask(params: {
     }
 
     const aiData = aiRes.data;
-    const finalCode = user.customCodeRule
-      ? finalizeCustomProductCode(aiData.CodePrefix || '', product.seqNum, user.customCodeRule)
-      : product.productCode;
+    // 사용자가 등록·수정 단계에서 직접 지정한 관리코드가 있으면 자동 채번 규칙으로 덮어쓰지 않고 보존합니다.
+    const hasManualCode =
+      Boolean(product.productCode.trim()) && product.productCode.trim() !== String(product.seqNum);
+    const finalCode =
+      !hasManualCode && user.customCodeRule
+        ? finalizeCustomProductCode(aiData.CodePrefix || '', product.seqNum, user.customCodeRule)
+        : product.productCode;
 
     // 3. 대표 정면 사진 순서 자동 정렬 (이미 누끼/착샷이 1번이면 유지)
     let orderedImages = [...product.images];

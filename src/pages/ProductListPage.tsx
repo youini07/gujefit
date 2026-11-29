@@ -277,7 +277,7 @@ export function ProductListPage({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="코드, 상품명, 브랜드, 소재 검색..."
+            placeholder="관리코드, 상품명, 브랜드, 소재 검색..."
             className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-emerald-600"
           />
         </div>
@@ -335,7 +335,7 @@ export function ProductListPage({
                       className="w-4 h-4 accent-emerald-600 cursor-pointer"
                     />
                   </th>
-                  <th className="p-3.5">코드</th>
+                  <th className="p-3.5">관리코드</th>
                   <th className="p-3.5">대표사진</th>
                   <th className="p-3.5 min-w-[240px]">상품명 · 브랜드 · 소재</th>
                   <th className="p-3.5">사이즈 · 색상</th>

@@ -81,20 +81,15 @@ export function WorkspaceLayout({
     <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row">
       {/* 좌측 사이드바 */}
       <aside className="w-full lg:w-64 bg-white border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col shrink-0">
-        <div className="px-5 py-4 flex items-center justify-between gap-2 border-b border-slate-100">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <div className="px-4 py-3.5 flex items-center justify-between gap-2 border-b border-slate-100">
+          <div className="flex items-center gap-2 min-w-0">
             <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-black text-sm shadow-xs shrink-0">
               G
             </div>
             <div className="min-w-0">
-              <div className="font-extrabold text-sm text-slate-900">{BRAND_NAME}</div>
-              <div className="flex items-center gap-1.5 mt-0.5">
-                <span
-                  className={`text-[11px] text-slate-500 truncate ${
-                    user.role === 'admin' ? 'max-w-[105px]' : 'max-w-[140px]'
-                  }`}
-                >
-                  {user.shopName || user.username}
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="font-extrabold text-sm text-slate-900 shrink-0">
+                  {BRAND_NAME}
                 </span>
                 {user.role === 'admin' && (
                   <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold shrink-0">
@@ -102,15 +97,29 @@ export function WorkspaceLayout({
                   </span>
                 )}
               </div>
+              <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                {user.shopName || user.username}
+              </div>
             </div>
           </div>
-          <a
-            href="/m"
-            className="lg:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-bold"
-          >
-            <Smartphone className="w-3.5 h-3.5" />
-            <span>모바일앱</span>
-          </a>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <a
+              href="/m"
+              className="lg:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 text-white text-[11px] font-bold shrink-0"
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              <span>모바일앱</span>
+            </a>
+            <button
+              type="button"
+              onClick={onLogout}
+              title={`로그아웃 (${user.username})`}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 hover:text-slate-900 text-[11px] font-bold inline-flex items-center gap-1 shrink-0 transition cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>로그아웃</span>
+            </button>
+          </div>
         </div>
 
         <div className="p-3.5">
@@ -182,15 +191,6 @@ export function WorkspaceLayout({
           >
             <QrCode className="w-4 h-4 text-emerald-400" />
             <span>내 스마트폰 QR 연결</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onLogout}
-            className="w-full py-2 px-3 rounded-xl text-slate-500 hover:text-slate-800 hover:bg-slate-100 text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>로그아웃 ({user.username})</span>
           </button>
         </div>
       </aside>

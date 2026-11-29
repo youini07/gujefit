@@ -149,6 +149,25 @@ export interface ShippingOrderItem {
   shippedAt: string;
 }
 
+/**
+ * 클라우드 고객 주소록 레코드
+ * - 멀티채널 단골·재구매 고객의 연락처와 배송지를 PostgreSQL 및 로컬 JSON DB에 동일 규격으로 영구 보관합니다.
+ */
+export interface CustomerRecord {
+  id: number;
+  userId: number;
+  nickname: string;
+  channelHandle: string;
+  realName: string;
+  phone: string;
+  zonecode: string;
+  address: string;
+  addressDetail: string;
+  memo: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type ExternalPlatformKey = 'gujero' | 'naver_smartstore' | 'cafe24' | 'bunjang';
 
 export interface PlatformConnectionConfig {

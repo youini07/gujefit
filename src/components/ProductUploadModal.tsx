@@ -326,6 +326,7 @@ export function ProductUploadModal({
         await apiFetch('/api/products', {
           method: 'POST',
           body: JSON.stringify({
+            productCode: g.productCode.trim(),
             base64Photos: g.photos.map((p, idx) => ({
               base64: p.base64,
               mimeType: p.mimeType,
@@ -778,8 +779,21 @@ export function ProductUploadModal({
                         ))}
                       </div>
 
-                      {/* 그룹별 선택 입력(판매가 · 실측 · 하자메모) */}
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+                      {/* 그룹별 선택 입력(관리코드 · 판매가 · 실측 · 하자메모) */}
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1">
+                        <input
+                          type="text"
+                          value={group.productCode}
+                          onChange={(e) =>
+                            setGroups((prev) =>
+                              prev.map((it, idx) =>
+                                idx === gIdx ? { ...it, productCode: e.target.value } : it
+                              )
+                            )
+                          }
+                          placeholder="관리코드 (미입력시 자동)"
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono"
+                        />
                         <input
                           type="text"
                           value={group.salePrice}

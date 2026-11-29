@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertCircle,
   FileSpreadsheet,
   Upload,
   Link2,
@@ -31,22 +32,35 @@ export function ChannelExportPage({
 
   const [gujeroVendorId, setGujeroVendorId] = useState(user.gujeroVendorId || user.username);
   const [gujeroDiscount, setGujeroDiscount] = useState(String(user.gujeroDiscountPercent || 0));
+  const [gujeroLiveServerReady, setGujeroLiveServerReady] = useState<boolean | null>(null);
   const [uploadingGujero, setUploadingGujero] = useState(false);
 
   const [naverClientId, setNaverClientId] = useState('');
   const [cafe24MallId, setCafe24MallId] = useState('');
 
   const onsaleProducts = products.filter((p) => p.status !== 'sold' && p.analysisStatus === 'done');
+  const unpricedOnsaleCount = onsaleProducts.filter((p) => !p.salePrice || p.salePrice <= 0).length;
 
   useEffect(() => {
-    apiFetch<{ connections: PlatformConnectionConfig[] }>('/api/platforms/connections')
+    setGujeroVendorId(user.gujeroVendorId || user.username);
+    setGujeroDiscount(String(user.gujeroDiscountPercent || 0));
+  }, [user.gujeroVendorId, user.username, user.gujeroDiscountPercent]);
+
+  useEffect(() => {
+    apiFetch<{
+      gujeroLiveServerReady?: boolean;
+      connections: PlatformConnectionConfig[];
+    }>('/api/platforms/connections')
       .then((res) => {
+        setGujeroLiveServerReady(Boolean(res.gujeroLiveServerReady));
         const naver = res.connections.find((c) => c.platform === 'naver_smartstore');
         const cafe24 = res.connections.find((c) => c.platform === 'cafe24');
         if (naver?.credentials?.clientId) setNaverClientId(naver.credentials.clientId);
         if (cafe24?.credentials?.mallId) setCafe24MallId(cafe24.credentials.mallId);
       })
-      .catch(() => {});
+      .catch(() => {
+        setGujeroLiveServerReady(false);
+      });
   }, []);
 
   const handleDownloadStandardExcel = async (
@@ -89,6 +103,10 @@ export function ChannelExportPage({
   };
 
   const handleSaveGujeroAndUploadAll = async (uploadNow: boolean) => {
+    if (uploadNow && onsaleProducts.length === 0) {
+      toast.info('업로드할 판매중 상품이 없습니다.');
+      return;
+    }
     setUploadingGujero(true);
     try {
       await apiFetch('/api/auth/settings', {
@@ -275,14 +293,33 @@ export function ChannelExportPage({
             <h3 className="text-lg font-extrabold text-slate-900">
               구제로 (GUJERO) 자동 업로드 · 품절 연동
             </h3>
-            <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 text-[11px] font-bold">
-              실시간 연동
-            </span>
+            {gujeroLiveServerReady === true ? (
+              <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 text-[11px] font-bold">
+                실시간 서버 연동
+              </span>
+            ) : gujeroLiveServerReady === false ? (
+              <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-bold">
+                연동 키 미설정
+              </span>
+            ) : (
+              <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[11px] font-bold">
+                연동 상태 확인 중
+              </span>
+            )}
           </div>
           <p className="text-xs text-slate-500 mt-0.5">
             지정 할인율(1,000원 단위 반올림 · 원가 역전 방지)을 적용해 구제로 입점몰에 일괄 업로드합니다.
           </p>
         </div>
+
+        {unpricedOnsaleCount > 0 && (
+          <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>
+              판매가가 미입력된 상품 <strong>{unpricedOnsaleCount}건</strong>은 제외됩니다. 상품 워크스페이스에서 판매가를 저장해 주세요.
+            </span>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
           <div>

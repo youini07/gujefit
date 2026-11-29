@@ -15,6 +15,7 @@ import {
   type AdminUsersSummary,
   type AdminUserUsageStats,
   type ArchivedFittingModel,
+  type CustomerRecord,
   type ExternalPlatformKey,
   type GarmentVolumeTier,
   type PlatformConnectionConfig,
@@ -67,6 +68,7 @@ interface LocalDbFileShape {
     user: number;
     product: number;
     order: number;
+    customer: number;
     archive: number;
     creditLog: number;
     tokenLog: number;
@@ -75,6 +77,7 @@ interface LocalDbFileShape {
   creditLogs: CreditLogRecord[];
   products: ProductItem[];
   orders: ShippingOrderItem[];
+  customers: CustomerRecord[];
   platformConnections: Array<{ userId: number } & PlatformConnectionConfig>;
   modelArchives: ArchivedFittingModel[];
   tokenLogs: TokenUsageRecord[];
@@ -220,8 +223,27 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
   if (fs.existsSync(LOCAL_DB_PATH)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(LOCAL_DB_PATH, 'utf8')) as LocalDbFileShape;
+      if (!parsed.seq || typeof parsed.seq !== 'object') {
+        parsed.seq = {
+          user: 0,
+          product: 0,
+          order: 0,
+          customer: 0,
+          archive: 0,
+          creditLog: 0,
+          tokenLog: 0,
+        };
+      }
       if (!Array.isArray(parsed.creditLogs)) parsed.creditLogs = [];
       if (!Array.isArray(parsed.tokenLogs)) parsed.tokenLogs = [];
+      if (!Array.isArray(parsed.customers)) parsed.customers = [];
+      // 구버전 로컬 JSON 파일에 customers / seq.customer가 누락되어 있어도 무중단 자동 보정합니다.
+      if (typeof parsed.seq.customer !== 'number' || !Number.isFinite(parsed.seq.customer)) {
+        parsed.seq.customer = parsed.customers.reduce(
+          (acc, c) => Math.max(acc, Number(c?.id || 0)),
+          0
+        );
+      }
       if (Array.isArray(parsed.users)) {
         for (const u of parsed.users) {
           if (typeof u.kakaoId !== 'string') u.kakaoId = '';
@@ -238,7 +260,7 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
   const adminPwHash = bcrypt.hashSync(process.env.ADMIN_PASSWORD || 'admin1234!', 10);
   const nowIso = new Date().toISOString();
   localDbMemory = {
-    seq: { user: 1, product: 0, order: 0, archive: 0, creditLog: 0, tokenLog: 0 },
+    seq: { user: 1, product: 0, order: 0, customer: 0, archive: 0, creditLog: 0, tokenLog: 0 },
     users: [
       {
         id: 1,
@@ -265,6 +287,7 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
     creditLogs: [],
     products: [],
     orders: [],
+    customers: [],
     platformConnections: [],
     modelArchives: [],
     tokenLogs: [],
@@ -394,6 +417,50 @@ function mapPgRowToOrder(row: any): ShippingOrderItem {
     soldAt: row.sold_at ? new Date(row.sold_at).toISOString() : new Date().toISOString(),
     shippedAt: row.shipped_at ? new Date(row.shipped_at).toISOString() : '',
   };
+}
+
+/**
+ * PostgreSQL customers 행을 공유 CustomerRecord 타입으로 변환합니다.
+ */
+function mapPgRowToCustomer(row: any): CustomerRecord {
+  const nowIso = new Date().toISOString();
+  return {
+    id: Number(row.id),
+    userId: Number(row.user_id),
+    nickname: String(row.nickname || ''),
+    channelHandle: String(row.channel_handle || ''),
+    realName: String(row.real_name || ''),
+    phone: String(row.phone || ''),
+    zonecode: String(row.zonecode || ''),
+    address: String(row.address || ''),
+    addressDetail: String(row.address_detail || ''),
+    memo: String(row.memo || ''),
+    createdAt: row.created_at ? new Date(row.created_at).toISOString() : nowIso,
+    updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : nowIso,
+  };
+}
+
+/**
+ * 연락처에서 숫자만 추출해 하이픈 유무(`010-1234-5678` vs `01012345678`)와 무관하게 동일 고객을 매칭합니다.
+ */
+function extractPhoneDigits(phone: string): string {
+  return String(phone || '').replace(/[^0-9]/g, '');
+}
+
+/**
+ * PostgreSQL ILIKE 검색 시 사용자 입력의 와일드카드 문자(`%`, `_`, `!`)가 의도치 않게 동작하지 않도록 이스케이프합니다.
+ */
+function escapeSqlLikePattern(raw: string): string {
+  return raw.replace(/[!%_]/g, (ch) => `!${ch}`);
+}
+
+/**
+ * 로컬 JSON 고객 목록을 PostgreSQL(`ORDER BY updated_at DESC, id DESC`)과 동일 기준으로 정렬합니다.
+ */
+function compareCustomersDesc(a: CustomerRecord, b: CustomerRecord): number {
+  const timeDiff = Date.parse(b.updatedAt || '') - Date.parse(a.updatedAt || '');
+  if (Number.isFinite(timeDiff) && timeDiff !== 0) return timeDiff;
+  return b.id - a.id;
 }
 
 const VALID_VOLUME_TIERS = new Set<GarmentVolumeTier>([
@@ -1081,6 +1148,9 @@ export const dbStore = {
       db.modelArchives = (db.modelArchives || []).filter(
         (a) => !removableOtherIdSet.has(a.userId)
       );
+      db.customers = (db.customers || []).filter(
+        (c) => !removableOtherIdSet.has(c.userId)
+      );
     }
 
     target.kakaoId = cleanKakaoId;
@@ -1442,8 +1512,10 @@ export const dbStore = {
     authenticity: string;
     salePrice: number;
     manualCodePrefix?: string;
+    manualProductCode?: string;
   }): Promise<ProductItem> {
     const nowIso = new Date().toISOString();
+    const cleanManualCode = String(params.manualProductCode || '').trim().slice(0, 60);
 
     if (hasPostgresConfig) {
       const seqRes = await queryPg(
@@ -1451,9 +1523,11 @@ export const dbStore = {
         [params.userId]
       );
       const nextSeq = Number(seqRes.rows[0]?.max_seq || 0) + 1;
-      const tempCode = params.manualCodePrefix
-        ? `${params.manualCodePrefix}-${String(nextSeq).padStart(4, '0')}`
-        : String(nextSeq);
+      const tempCode = cleanManualCode
+        ? cleanManualCode
+        : params.manualCodePrefix
+          ? `${params.manualCodePrefix}-${String(nextSeq).padStart(4, '0')}`
+          : String(nextSeq);
       const thumb = params.images[0]?.url || '';
       const ins = await queryPg(
         `INSERT INTO products (
@@ -1485,9 +1559,11 @@ export const dbStore = {
     const userProducts = db.products.filter((p) => p.userId === params.userId);
     const maxSeq = userProducts.reduce((acc, p) => Math.max(acc, p.seqNum || 0), 0);
     const nextSeq = maxSeq + 1;
-    const tempCode = params.manualCodePrefix
-      ? `${params.manualCodePrefix}-${String(nextSeq).padStart(4, '0')}`
-      : String(nextSeq);
+    const tempCode = cleanManualCode
+      ? cleanManualCode
+      : params.manualCodePrefix
+        ? `${params.manualCodePrefix}-${String(nextSeq).padStart(4, '0')}`
+        : String(nextSeq);
 
     const draft: ProductItem = {
       id: ++db.seq.product,
@@ -1860,6 +1936,350 @@ export const dbStore = {
     const db = ensureLocalDbLoaded();
     db.orders = db.orders.filter((o) => !(o.userId === userId && o.productId === productId));
     persistLocalDb();
+  },
+
+  // ==================== CUSTOMERS (CLOUD ADDRESS BOOK) ====================
+  /**
+   * 클라우드 고객 주소록 목록 조회 (최신 수정순 정렬 + 대소문자 무시 다중 필드 부분 일치 검색)
+   * - PostgreSQL과 로컬 JSON DB가 검색 기준·정렬 우선순위 모두 100% 동일하게 동작하도록 구현합니다.
+   */
+  async listCustomers(userId: number, searchQuery?: string): Promise<CustomerRecord[]> {
+    const q = String(searchQuery || '').trim();
+
+    if (hasPostgresConfig) {
+      if (!q) {
+        const res = await queryPg(
+          'SELECT * FROM customers WHERE user_id = $1 ORDER BY updated_at DESC, id DESC',
+          [userId]
+        );
+        return res.rows.map(mapPgRowToCustomer);
+      }
+
+      const likePattern = `%${escapeSqlLikePattern(q)}%`;
+      const qDigits = extractPhoneDigits(q);
+      const phoneDigitsPattern =
+        qDigits.length >= 3 && /^[0-9\s-]+$/.test(q) ? `%${qDigits}%` : '';
+
+      const res = await queryPg(
+        `SELECT * FROM customers
+          WHERE user_id = $1
+            AND (
+              nickname ILIKE $2 ESCAPE '!'
+              OR channel_handle ILIKE $2 ESCAPE '!'
+              OR real_name ILIKE $2 ESCAPE '!'
+              OR phone ILIKE $2 ESCAPE '!'
+              OR address ILIKE $2 ESCAPE '!'
+              OR address_detail ILIKE $2 ESCAPE '!'
+              OR memo ILIKE $2 ESCAPE '!'
+              OR ($3 <> '' AND REGEXP_REPLACE(phone, '[^0-9]', '', 'g') LIKE $3)
+            )
+          ORDER BY updated_at DESC, id DESC`,
+        [userId, likePattern, phoneDigitsPattern]
+      );
+      return res.rows.map(mapPgRowToCustomer);
+    }
+
+    const db = ensureLocalDbLoaded();
+    const lowerQ = q.toLowerCase();
+    const qDigits = extractPhoneDigits(q);
+    const matchPhoneDigits = qDigits.length >= 3 && /^[0-9\s-]+$/.test(q);
+
+    return (db.customers || [])
+      .filter((c) => {
+        if (c.userId !== userId) return false;
+        if (!lowerQ) return true;
+        return (
+          String(c.nickname || '').toLowerCase().includes(lowerQ) ||
+          String(c.channelHandle || '').toLowerCase().includes(lowerQ) ||
+          String(c.realName || '').toLowerCase().includes(lowerQ) ||
+          String(c.phone || '').toLowerCase().includes(lowerQ) ||
+          String(c.address || '').toLowerCase().includes(lowerQ) ||
+          String(c.addressDetail || '').toLowerCase().includes(lowerQ) ||
+          String(c.memo || '').toLowerCase().includes(lowerQ) ||
+          (matchPhoneDigits && extractPhoneDigits(c.phone).includes(qDigits))
+        );
+      })
+      .sort(compareCustomersDesc);
+  },
+
+  /**
+   * 고객 주소록 안전 저장(Upsert)
+   * - 동일 사용자 내에서 ① 닉네임(대소문자 무시) 일치 또는 ② 성함+숫자연락처 모두 비어 있지 않고 일치하는
+   *   기존 고객이 있으면 빈 입력값은 기존 데이터를 보존하면서 최신 정보만 병합 갱신하고, 없으면 신규 등록합니다.
+   */
+  async upsertCustomer(
+    userId: number,
+    data: {
+      nickname?: string;
+      channelHandle?: string;
+      realName?: string;
+      phone?: string;
+      zonecode?: string;
+      address?: string;
+      addressDetail?: string;
+      memo?: string;
+    }
+  ): Promise<CustomerRecord> {
+    const rawNickname = String(data.nickname || '').trim().slice(0, 100);
+    const realName = String(data.realName || '').trim().slice(0, 100);
+    if (!rawNickname && !realName) {
+      throw new Error('고객 닉네임 또는 성함 중 최소 1개는 입력해 주세요.');
+    }
+
+    const nickname = rawNickname || realName;
+    const channelHandle = String(data.channelHandle || '').trim().slice(0, 120);
+    const phone = String(data.phone || '').trim().slice(0, 50);
+    const zonecode = String(data.zonecode || '').trim().slice(0, 20);
+    const address = String(data.address || '').trim();
+    const addressDetail = String(data.addressDetail || '').trim();
+    const memo = String(data.memo || '').trim();
+    const phoneDigits = extractPhoneDigits(phone);
+
+    if (hasPostgresConfig) {
+      const foundRes = await queryPg(
+        `SELECT * FROM customers
+          WHERE user_id = $1
+            AND (
+              LOWER(TRIM(nickname)) = LOWER($2)
+              OR (
+                $3 <> ''
+                AND $4 <> ''
+                AND LOWER(TRIM(real_name)) = LOWER($3)
+                AND REGEXP_REPLACE(phone, '[^0-9]', '', 'g') = $4
+              )
+            )
+          ORDER BY
+            CASE WHEN LOWER(TRIM(nickname)) = LOWER($2) THEN 0 ELSE 1 END,
+            updated_at DESC,
+            id DESC
+          LIMIT 1`,
+        [userId, nickname, realName, phoneDigits]
+      );
+
+      if (foundRes.rows[0]) {
+        const existing = mapPgRowToCustomer(foundRes.rows[0]);
+        const matchedByNickname =
+          existing.nickname.trim().toLowerCase() === nickname.toLowerCase();
+        // 성함+연락처로 기존 단골을 찾았을 때 별도 닉네임 미입력(또는 실명 폴백)으로 기존 닉네임이 덮이지 않도록 보호합니다.
+        const nextNickname = matchedByNickname
+          ? rawNickname || existing.nickname || nickname
+          : rawNickname && rawNickname !== realName
+            ? rawNickname
+            : existing.nickname || nickname;
+
+        const updRes = await queryPg(
+          `UPDATE customers SET
+             nickname = $1,
+             channel_handle = $2,
+             real_name = $3,
+             phone = $4,
+             zonecode = $5,
+             address = $6,
+             address_detail = $7,
+             memo = $8,
+             updated_at = CURRENT_TIMESTAMP
+           WHERE id = $9 AND user_id = $10
+           RETURNING *`,
+          [
+            nextNickname,
+            channelHandle || existing.channelHandle,
+            realName || existing.realName,
+            phone || existing.phone,
+            zonecode || existing.zonecode,
+            address || existing.address,
+            addressDetail || existing.addressDetail,
+            memo || existing.memo,
+            existing.id,
+            userId,
+          ]
+        );
+        return mapPgRowToCustomer(updRes.rows[0]);
+      }
+
+      const insRes = await queryPg(
+        `INSERT INTO customers (
+           user_id, nickname, channel_handle, real_name, phone,
+           zonecode, address, address_detail, memo
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+         RETURNING *`,
+        [
+          userId,
+          nickname,
+          channelHandle,
+          realName,
+          phone,
+          zonecode,
+          address,
+          addressDetail,
+          memo,
+        ]
+      );
+      return mapPgRowToCustomer(insRes.rows[0]);
+    }
+
+    const db = ensureLocalDbLoaded();
+    if (!Array.isArray(db.customers)) db.customers = [];
+    const nowIso = new Date().toISOString();
+    const nickLower = nickname.toLowerCase();
+    const realNameLower = realName.toLowerCase();
+
+    const byNickname = db.customers
+      .filter((c) => c.userId === userId && c.nickname.trim().toLowerCase() === nickLower)
+      .sort(compareCustomersDesc)[0];
+    const byRealNamePhone =
+      !byNickname && realNameLower && phoneDigits
+        ? db.customers
+            .filter(
+              (c) =>
+                c.userId === userId &&
+                c.realName.trim().toLowerCase() === realNameLower &&
+                extractPhoneDigits(c.phone) === phoneDigits
+            )
+            .sort(compareCustomersDesc)[0]
+        : undefined;
+
+    const existing = byNickname || byRealNamePhone;
+    if (existing) {
+      const matchedByNickname = Boolean(byNickname);
+      existing.nickname = matchedByNickname
+        ? rawNickname || existing.nickname || nickname
+        : rawNickname && rawNickname !== realName
+          ? rawNickname
+          : existing.nickname || nickname;
+      existing.channelHandle = channelHandle || existing.channelHandle;
+      existing.realName = realName || existing.realName;
+      existing.phone = phone || existing.phone;
+      existing.zonecode = zonecode || existing.zonecode;
+      existing.address = address || existing.address;
+      existing.addressDetail = addressDetail || existing.addressDetail;
+      existing.memo = memo || existing.memo;
+      existing.updatedAt = nowIso;
+      persistLocalDb();
+      return existing;
+    }
+
+    const created: CustomerRecord = {
+      id: ++db.seq.customer,
+      userId,
+      nickname,
+      channelHandle,
+      realName,
+      phone,
+      zonecode,
+      address,
+      addressDetail,
+      memo,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    db.customers.push(created);
+    persistLocalDb();
+    return created;
+  },
+
+  /**
+   * 고객 주소록 단건 수정 (명시적으로 빈 문자열을 전달하면 해당 선택 항목 비우기도 허용합니다.)
+   */
+  async updateCustomer(
+    userId: number,
+    customerId: number,
+    patch: Partial<Omit<CustomerRecord, 'id' | 'userId' | 'createdAt' | 'updatedAt'>>
+  ): Promise<CustomerRecord | null> {
+    if (!Number.isInteger(customerId) || customerId <= 0) return null;
+
+    const mergeFields = (cur: CustomerRecord) => {
+      const rawNickname =
+        patch.nickname !== undefined ? String(patch.nickname).trim().slice(0, 100) : cur.nickname;
+      const nextRealName =
+        patch.realName !== undefined ? String(patch.realName).trim().slice(0, 100) : cur.realName;
+      if (!rawNickname && !nextRealName) {
+        throw new Error('고객 닉네임 또는 성함 중 최소 1개는 입력해 주세요.');
+      }
+      return {
+        nickname: rawNickname || nextRealName,
+        channelHandle:
+          patch.channelHandle !== undefined
+            ? String(patch.channelHandle).trim().slice(0, 120)
+            : cur.channelHandle,
+        realName: nextRealName,
+        phone: patch.phone !== undefined ? String(patch.phone).trim().slice(0, 50) : cur.phone,
+        zonecode:
+          patch.zonecode !== undefined ? String(patch.zonecode).trim().slice(0, 20) : cur.zonecode,
+        address: patch.address !== undefined ? String(patch.address).trim() : cur.address,
+        addressDetail:
+          patch.addressDetail !== undefined
+            ? String(patch.addressDetail).trim()
+            : cur.addressDetail,
+        memo: patch.memo !== undefined ? String(patch.memo).trim() : cur.memo,
+      };
+    };
+
+    if (hasPostgresConfig) {
+      const curRes = await queryPg(
+        'SELECT * FROM customers WHERE id = $1 AND user_id = $2 LIMIT 1',
+        [customerId, userId]
+      );
+      if (!curRes.rows[0]) return null;
+      const merged = mergeFields(mapPgRowToCustomer(curRes.rows[0]));
+      const updRes = await queryPg(
+        `UPDATE customers SET
+           nickname = $1,
+           channel_handle = $2,
+           real_name = $3,
+           phone = $4,
+           zonecode = $5,
+           address = $6,
+           address_detail = $7,
+           memo = $8,
+           updated_at = CURRENT_TIMESTAMP
+         WHERE id = $9 AND user_id = $10
+         RETURNING *`,
+        [
+          merged.nickname,
+          merged.channelHandle,
+          merged.realName,
+          merged.phone,
+          merged.zonecode,
+          merged.address,
+          merged.addressDetail,
+          merged.memo,
+          customerId,
+          userId,
+        ]
+      );
+      return updRes.rows[0] ? mapPgRowToCustomer(updRes.rows[0]) : null;
+    }
+
+    const db = ensureLocalDbLoaded();
+    const target = (db.customers || []).find((c) => c.id === customerId && c.userId === userId);
+    if (!target) return null;
+    const merged = mergeFields(target);
+    Object.assign(target, merged, { updatedAt: new Date().toISOString() });
+    persistLocalDb();
+    return target;
+  },
+
+  /**
+   * 고객 주소록 단건 삭제 (본인 소유 레코드만 삭제 가능)
+   */
+  async deleteCustomer(userId: number, customerId: number): Promise<boolean> {
+    if (!Number.isInteger(customerId) || customerId <= 0) return false;
+
+    if (hasPostgresConfig) {
+      const res = await queryPg('DELETE FROM customers WHERE id = $1 AND user_id = $2', [
+        customerId,
+        userId,
+      ]);
+      return (res.rowCount || 0) > 0;
+    }
+
+    const db = ensureLocalDbLoaded();
+    if (!Array.isArray(db.customers)) return false;
+    const before = db.customers.length;
+    db.customers = db.customers.filter((c) => !(c.id === customerId && c.userId === userId));
+    if (db.customers.length === before) return false;
+    persistLocalDb();
+    return true;
   },
 
   // ==================== PLATFORM CONNECTIONS ====================

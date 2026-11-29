@@ -40,7 +40,7 @@ export async function apiFetch<T = any>(
   if (contentType.includes('application/json')) {
     const data = await res.json();
     if (!res.ok || data?.success === false) {
-      throw new Error(data?.error || `요청 처리 실패 (HTTP ${res.status})`);
+      throw new Error(data?.error || data?.message || `요청 처리 실패 (HTTP ${res.status})`);
     }
     return data as T;
   }

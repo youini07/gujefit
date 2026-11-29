@@ -142,7 +142,7 @@ export function ProductEditDrawer({
       >
         <div className="flex items-center justify-between border-b border-slate-100 pb-4">
           <div>
-            <div className="text-xs font-bold text-emerald-700">코드 #{form.productCode}</div>
+            <div className="text-xs font-bold text-emerald-700">관리코드 #{form.productCode}</div>
             <h3 className="text-lg font-extrabold text-slate-900">상품 데이터 & 이미지 상세 편집</h3>
           </div>
           <button
@@ -246,12 +246,12 @@ export function ProductEditDrawer({
             />
           </div>
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">상품코드</label>
+            <label className="block text-xs font-bold text-slate-700 mb-1">관리코드 (상품코드)</label>
             <input
               type="text"
               value={form.productCode}
               onChange={(e) => setForm({ ...form, productCode: e.target.value })}
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-mono"
             />
           </div>
           <div>

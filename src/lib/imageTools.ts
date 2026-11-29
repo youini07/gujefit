@@ -544,18 +544,138 @@ export async function removeBackgroundInBrowser(
   return removeBackgroundWithBrowserFallback(prepared?.blob ?? imageSource, bgColorHex);
 }
 
+const KAKAO_POSTCODE_SCRIPT_URL =
+  'https://t1.kakaocdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js';
+let kakaoPostcodeLoadPromise: Promise<any> | null = null;
+
+function getKakaoPostcodeConstructor(): any {
+  const w = window as any;
+  return w.kakao?.Postcode || w.daum?.Postcode || null;
+}
+
+/**
+ * 왜 자가복구(Self-healing) 동적 로더를 사용하는가:
+ * - 구 다음 CDN(t1.daumcdn.net) 종료 대응 및 초기 defer 스크립트 로드 지연·일시 네트워크 실패 시
+ *   공식 카카오 CDN(t1.kakaocdn.net)으로 자동 재로드해 우편번호 검색 팝업이 멈추지 않도록 보장합니다.
+ * - 중복 클릭 시 동일 Promise를 공유하고 8초 타임아웃 후 실패 상태를 초기화해 재시도를 허용합니다.
+ */
+function ensureKakaoPostcodeLoaded(): Promise<any> {
+  const readyCtor = getKakaoPostcodeConstructor();
+  if (readyCtor) return Promise.resolve(readyCtor);
+  if (kakaoPostcodeLoadPromise) return kakaoPostcodeLoadPromise;
+
+  kakaoPostcodeLoadPromise = new Promise((resolve, reject) => {
+    let settled = false;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
+    };
+
+    const finishSuccess = (ctor: any) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(ctor);
+    };
+
+    const finishError = (message: string, failedScript?: HTMLScriptElement) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      kakaoPostcodeLoadPromise = null;
+      if (failedScript && failedScript.parentNode) {
+        failedScript.parentNode.removeChild(failedScript);
+      }
+      reject(new Error(message));
+    };
+
+    // 구 도메인 또는 직전 동적 로드 실패 스크립트 정리
+    document
+      .querySelectorAll(
+        'script[src*="daumcdn.net"][src*="postcode"], script[data-gujefit-postcode="dynamic"]'
+      )
+      .forEach((el) => el.parentNode?.removeChild(el));
+
+    const script = document.createElement('script');
+    script.src = KAKAO_POSTCODE_SCRIPT_URL;
+    script.async = true;
+    script.dataset.gujefitPostcode = 'dynamic';
+
+    timeoutTimer = setTimeout(() => {
+      const ctor = getKakaoPostcodeConstructor();
+      if (ctor) {
+        finishSuccess(ctor);
+      } else {
+        finishError(
+          '우편번호 검색 서비스 응답이 지연되고 있습니다. 네트워크 상태를 확인한 뒤 다시 눌러주세요.',
+          script
+        );
+      }
+    }, 8000);
+
+    script.onload = () => {
+      const ctor = getKakaoPostcodeConstructor();
+      if (ctor) {
+        finishSuccess(ctor);
+        return;
+      }
+      pollTimer = setInterval(() => {
+        const delayedCtor = getKakaoPostcodeConstructor();
+        if (delayedCtor) {
+          finishSuccess(delayedCtor);
+        }
+      }, 100);
+    };
+
+    script.onerror = () => {
+      finishError(
+        '카카오 우편번호 검색 스크립트를 불러오지 못했습니다. 네트워크 또는 광고 차단 설정을 확인해주세요.',
+        script
+      );
+    };
+
+    document.head.appendChild(script);
+  });
+
+  return kakaoPostcodeLoadPromise;
+}
+
 export function openKakaoPostcode(
   onSelect: (res: { zonecode: string; address: string }) => void
 ): void {
-  const w = window as any;
-  if (!w.daum?.Postcode) {
-    alert('우편번호 검색 스크립트를 불러오는 중입니다. 잠시 후 다시 눌러주세요.');
+  const openPopup = (PostcodeCtor: any) => {
+    new PostcodeCtor({
+      oncomplete(data: any) {
+        const addr = data.roadAddress || data.jibunAddress || data.address || '';
+        onSelect({ zonecode: String(data.zonecode || ''), address: addr });
+      },
+    }).open();
+  };
+
+  // 이미 로드된 경우 클릭 이벤트 컨텍스트 안에서 동기 실행해 브라우저 팝업 차단을 방지합니다.
+  const immediateCtor = getKakaoPostcodeConstructor();
+  if (immediateCtor) {
+    openPopup(immediateCtor);
     return;
   }
-  new w.daum.Postcode({
-    oncomplete(data: any) {
-      const addr = data.roadAddress || data.jibunAddress || data.address || '';
-      onSelect({ zonecode: String(data.zonecode || ''), address: addr });
-    },
-  }).open();
+
+  void ensureKakaoPostcodeLoaded()
+    .then((PostcodeCtor) => {
+      openPopup(PostcodeCtor);
+    })
+    .catch((err: any) => {
+      alert(
+        err?.message ||
+          '우편번호 검색 스크립트를 불러오지 못했습니다. 잠시 후 다시 시도해주세요.'
+      );
+    });
 }

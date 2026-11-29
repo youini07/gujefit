@@ -88,6 +88,15 @@ platformRouter.post('/gujero/upload', requireAuth, async (req: AuthenticatedRequ
       products: selected,
     });
 
+    if (!result.success || result.uploadedIds.length === 0) {
+      res.status(400).json({
+        ...result,
+        success: false,
+        error: result.error || result.message || '구제로 업로드 가능한 상품이 없습니다.',
+      });
+      return;
+    }
+
     for (const pid of result.uploadedIds) {
       await dbStore.updateProduct(userId, pid, { gujeroStatus: '등록완료' });
     }

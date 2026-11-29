@@ -30,6 +30,7 @@ export interface AnalyzedUploadPhoto {
 export interface UploadProductGroup {
   groupId: string;
   photos: AnalyzedUploadPhoto[];
+  productCode: string;
   salePrice: string;
   chestWidth: string;
   totalLength: string;
@@ -288,6 +289,7 @@ export function makeEmptyGroup(photos: AnalyzedUploadPhoto[] = []): UploadProduc
   return {
     groupId: `grp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     photos,
+    productCode: '',
     salePrice: '',
     chestWidth: '',
     totalLength: '',
