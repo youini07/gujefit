@@ -75,13 +75,18 @@ const noticeTranslationCache = new Map<string, { en: string; th: string }>();
  */
 const unavailableGeminiModels = new Set<string>();
 
-export function resolveFastGeminiModelCandidates(): string[] {
-  const rawList = [
-    (process.env.GEMINI_MODEL || '').trim(),
-    'gemini-2.5-flash',
-    'gemini-2.5-flash-lite',
-    'gemini-2.0-flash',
-  ].filter((v, idx, arr): v is string => Boolean(v) && arr.indexOf(v) === idx);
+export function resolveFastGeminiModelCandidates(
+  mode: 'analysis' | 'grouping' = 'analysis'
+): string[] {
+  // Google Gemini API(2026-11 기준)는 2.0/2.5 Flash 계열이 종료되고 3.8 Flash · 3.5 Flash-Lite가 표준입니다.
+  const defaults =
+    mode === 'grouping'
+      ? ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.6-flash']
+      : ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'];
+
+  const rawList = [(process.env.GEMINI_MODEL || '').trim(), ...defaults].filter(
+    (v, idx, arr): v is string => Boolean(v) && arr.indexOf(v) === idx
+  );
 
   const available = rawList.filter((m) => !unavailableGeminiModels.has(m));
   return available.length > 0 ? available : rawList;
@@ -601,7 +606,7 @@ ${REQUIRED_OUTPUT_FORMAT}`;
 
   let lastError: any = null;
   for (const { label, prompt } of promptCandidates) {
-    const modelCandidates = resolveFastGeminiModelCandidates();
+    const modelCandidates = resolveFastGeminiModelCandidates('analysis');
     for (let i = 0; i < modelCandidates.length; i++) {
       const modelName = modelCandidates[i];
       const startedAt = Date.now();
@@ -852,7 +857,7 @@ export async function aiGroupPhotosOnServer(
       });
     }
 
-    const modelCandidates = resolveFastGeminiModelCandidates();
+    const modelCandidates = resolveFastGeminiModelCandidates('grouping');
     let lastErr: any = null;
     for (let i = 0; i < modelCandidates.length; i++) {
       const modelName = modelCandidates[i];

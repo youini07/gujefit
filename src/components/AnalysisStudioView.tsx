@@ -143,8 +143,8 @@ function StudioProductCard({
     <div className="bg-white rounded-3xl border border-slate-200/95 p-5 sm:p-7 shadow-xs hover:shadow-md transition">
       {/* 카드 상단 상태 줄 */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-4 mb-5 border-b border-slate-100">
-        <div className="flex items-center gap-2">
-          <span className="px-2.5 py-1 rounded-lg bg-slate-900 text-white font-mono text-xs font-extrabold">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <span className="px-2.5 py-1 rounded-lg bg-slate-900 text-white font-mono text-xs font-extrabold whitespace-nowrap shrink-0">
             관리코드 #{draft.productCode || product.productCode}
           </span>
           {product.analysisStatus === 'analyzing' ? (
