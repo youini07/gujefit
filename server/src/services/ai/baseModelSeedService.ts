@@ -693,6 +693,8 @@ export async function runSeedBaseModelBatch(
           bgLabel: preset.bgLabel,
           zipperState: 'closed',
           isPublic: true,
+          presetStatus: 'approved',
+          sourceType: 'seed',
           imageUrl: uploaded.url,
         });
 

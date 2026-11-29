@@ -3,6 +3,7 @@ import {
   Ban,
   CheckCircle2,
   Coins,
+  Images,
   Link2,
   PlusCircle,
   RefreshCw,
@@ -21,9 +22,11 @@ import type {
   AdminUserUsageStats,
   UserProfile,
 } from '../../shared/types';
+import { AdminPresetCurationPanel } from '../components/AdminPresetCurationPanel';
 import { useToast } from '../components/ToastContext';
 
 type SortKey = 'latest' | 'analysis' | 'fitting' | 'cost';
+type AdminConsoleTab = 'users' | 'presets';
 
 const EMPTY_USAGE_STATS: AdminUserUsageStats = {
   analysisTodayCount: 0,
@@ -126,6 +129,7 @@ export function AdminPage() {
   const toastRef = useRef(toast);
   toastRef.current = toast;
 
+  const [activeTab, setActiveTab] = useState<AdminConsoleTab>('users');
   const [users, setUsers] = useState<AdminUserRow[]>([]);
   const [summary, setSummary] = useState<AdminUsersSummary>(EMPTY_SUMMARY);
   const [loading, setLoading] = useState(false);
@@ -278,21 +282,55 @@ export function AdminPage() {
             계정관리 · AI 사용량 콘솔
           </h2>
           <p className="text-xs lg:text-sm text-slate-500 mt-0.5">
-            아이디별 AI 상품분석 횟수, AI 착샷 생성 횟수 및 크레딧을 실시간으로 조회하고 관리합니다.
+            아이디별 AI 사용량·크레딧 관리 및 착샷 프리셋 검수·트랙 오픈 설정을 운영합니다.
           </p>
         </div>
+        {activeTab === 'users' && (
+          <button
+            type="button"
+            onClick={() => void loadUsers()}
+            disabled={loading}
+            className="min-h-10 px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 self-start sm:self-auto whitespace-nowrap shrink-0 shadow-2xs transition cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${loading ? 'animate-spin' : ''}`} />
+            <span>새로고침</span>
+          </button>
+        )}
+      </div>
+
+      {/* 관리자 콘솔 2탭 전환 바 */}
+      <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 border border-slate-200 gap-1 max-w-full overflow-x-auto">
         <button
           type="button"
-          onClick={() => void loadUsers()}
-          disabled={loading}
-          className="min-h-10 px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 self-start sm:self-auto whitespace-nowrap shrink-0 shadow-2xs transition cursor-pointer disabled:opacity-50"
+          onClick={() => setActiveTab('users')}
+          className={`min-h-10 px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer ${
+            activeTab === 'users'
+              ? 'bg-white text-slate-900 shadow-2xs border border-slate-200'
+              : 'text-slate-600 hover:text-slate-900 border border-transparent'
+          }`}
         >
-          <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${loading ? 'animate-spin' : ''}`} />
-          <span>새로고침</span>
+          <Users className="w-3.5 h-3.5 shrink-0" />
+          <span>회원 · 크레딧 관리</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('presets')}
+          className={`min-h-10 px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer ${
+            activeTab === 'presets'
+              ? 'bg-white text-slate-900 shadow-2xs border border-slate-200'
+              : 'text-slate-600 hover:text-slate-900 border border-transparent'
+          }`}
+        >
+          <Images className="w-3.5 h-3.5 shrink-0" />
+          <span>AI 프리셋 검수 · 오픈 설정</span>
         </button>
       </div>
 
-      {/* 핵심 요약 KPI 카드 4종 */}
+      {activeTab === 'presets' ? (
+        <AdminPresetCurationPanel />
+      ) : (
+        <>
+          {/* 핵심 요약 KPI 카드 4종 */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs">
           <div className="flex items-center justify-between gap-2">
@@ -621,6 +659,8 @@ export function AdminPage() {
           </table>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }

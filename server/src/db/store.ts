@@ -20,6 +20,10 @@ import {
   type AutoUploadMarket,
   type CustomerRecord,
   type ExternalPlatformKey,
+  type FittingPresetMetadata,
+  type FittingPresetSourceType,
+  type FittingPresetStatus,
+  type FittingRolloutSettings,
   type FruitsUploadMode,
   type GarmentVolumeTier,
   type MarketAutomationConfig,
@@ -95,6 +99,7 @@ interface LocalDbFileShape {
   modelArchives: ArchivedFittingModel[];
   tokenLogs: TokenUsageRecord[];
   pcHelperJobs: PcHelperJob[];
+  appSettings: Record<string, unknown>;
 }
 
 // 고객별 카탈로그 변경 타임스탬프 (Railway Egress 80% 절감용 조건부 폴링 기준값)
@@ -252,7 +257,15 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
       if (!Array.isArray(parsed.creditLogs)) parsed.creditLogs = [];
       if (!Array.isArray(parsed.tokenLogs)) parsed.tokenLogs = [];
       if (!Array.isArray(parsed.customers)) parsed.customers = [];
+      if (!Array.isArray(parsed.modelArchives)) parsed.modelArchives = [];
       if (!Array.isArray(parsed.pcHelperJobs)) parsed.pcHelperJobs = [];
+      if (
+        !parsed.appSettings ||
+        typeof parsed.appSettings !== 'object' ||
+        Array.isArray(parsed.appSettings)
+      ) {
+        parsed.appSettings = {};
+      }
       // 구버전 로컬 JSON 파일에 customers / pcHelperJobs 시퀀스가 누락되어 있어도 무중단 자동 보정합니다.
       if (typeof parsed.seq.customer !== 'number' || !Number.isFinite(parsed.seq.customer)) {
         parsed.seq.customer = parsed.customers.reduce(
@@ -291,6 +304,9 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
           if (j.followUpAction !== 'upload') j.followUpAction = '';
           if (typeof j.isRotationFollowUp !== 'boolean') j.isRotationFollowUp = false;
         }
+      }
+      if (Array.isArray(parsed.modelArchives)) {
+        parsed.modelArchives = parsed.modelArchives.map((a) => normalizeLocalModelArchive(a));
       }
       localDbMemory = parsed;
       promoteProtectedSuperAdminsInLocalDb(localDbMemory);
@@ -346,6 +362,7 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
     modelArchives: [],
     tokenLogs: [],
     pcHelperJobs: [],
+    appSettings: {},
   };
   persistLocalDb();
   return localDbMemory;
@@ -792,6 +809,26 @@ const VALID_VOLUME_TIERS = new Set<GarmentVolumeTier>([
   'heavy_outer',
 ]);
 
+const VALID_PRESET_STATUSES = new Set<FittingPresetStatus>([
+  'pending',
+  'approved',
+  'rejected',
+  'personal',
+]);
+
+const VALID_PRESET_SOURCE_TYPES = new Set<FittingPresetSourceType>([
+  'auto_applied',
+  'manual',
+  'seed',
+]);
+
+const SEEDED_BASE_MODEL_LABEL_PREFIXES = [
+  '기본흰티 · ',
+  '슬림아우터 · ',
+  '미드아우터 · ',
+  '헤비패딩 · ',
+];
+
 /**
  * 구버전 레코드나 외부 입력에 예상치 못한 값이 들어와도 허용된 4단계 부피감 등급으로 안전 정규화합니다.
  */
@@ -801,10 +838,69 @@ function normalizeVolumeTier(value: unknown): GarmentVolumeTier {
 }
 
 /**
+ * 모델 아카이브의 프리셋 승인 상태를 안전하게 정규화합니다.
+ * - 기존 구버전 레코드(NULL/미지정)는 공용 모델이면 'approved', 개인 모델이면 'personal'로 매핑합니다.
+ */
+function normalizePresetStatus(value: unknown, isPublic: boolean): FittingPresetStatus {
+  const candidate = String(value || '').trim() as FittingPresetStatus;
+  if (VALID_PRESET_STATUSES.has(candidate)) {
+    return candidate;
+  }
+  return isPublic ? 'approved' : 'personal';
+}
+
+/**
+ * 모델 아카이브의 생성 출처(auto_applied / manual / seed)를 안전 정규화합니다.
+ */
+function normalizePresetSourceType(value: unknown): FittingPresetSourceType {
+  const candidate = String(value || '').trim() as FittingPresetSourceType;
+  return VALID_PRESET_SOURCE_TYPES.has(candidate) ? candidate : 'manual';
+}
+
+/**
+ * PostgreSQL `options_json` 문자열 또는 로컬 JSON 객체를 안전하게 FittingPresetMetadata 부분 객체로 복원합니다.
+ * - 빈 객체('{}')나 손상된 JSON이 들어와도 목록 조회가 실패하지 않도록 null로 방어합니다.
+ */
+function parsePresetOptionsMeta(raw: unknown): Partial<FittingPresetMetadata> | null {
+  if (!raw) return null;
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    const keys = Object.keys(raw as Record<string, unknown>);
+    return keys.length > 0 ? { ...(raw as Partial<FittingPresetMetadata>) } : null;
+  }
+  const text = String(raw).trim();
+  if (!text || text === '{}') return null;
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const keys = Object.keys(parsed as Record<string, unknown>);
+      return keys.length > 0 ? (parsed as Partial<FittingPresetMetadata>) : null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * FittingPresetMetadata 부분 객체를 PostgreSQL TEXT 컬럼 저장용 JSON 문자열로 직렬화합니다.
+ */
+function serializePresetOptionsMeta(
+  value: Partial<FittingPresetMetadata> | null | undefined
+): string {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return '{}';
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return '{}';
+  }
+}
+
+/**
  * PostgreSQL ai_model_archives 행을 공유 도메인 타입으로 변환합니다.
  * 무중단 컬럼 추가 직후 NULL이 남아 있을 수 있으므로 모든 신규 필드에 안전 기본값을 적용합니다.
  */
 function mapPgRowToModelArchive(r: any): ArchivedFittingModel {
+  const isPublic = Boolean(r.is_public);
   return {
     id: Number(r.id),
     userId: Number(r.user_id),
@@ -815,19 +911,23 @@ function mapPgRowToModelArchive(r: any): ArchivedFittingModel {
     volumeTier: normalizeVolumeTier(r.volume_tier),
     bgLabel: String(r.bg_label || ''),
     zipperState: r.zipper_state === 'open' ? 'open' : 'closed',
-    isPublic: Boolean(r.is_public),
+    isPublic,
     imageUrl: String(r.image_url || ''),
+    presetStatus: normalizePresetStatus(r.preset_status, isPublic),
+    sourceType: normalizePresetSourceType(r.source_type),
+    optionsMeta: parsePresetOptionsMeta(r.options_json),
     createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
   };
 }
 
 /**
- * 기존 로컬 JSON DB에 저장된 구버전 모델 아카이브(신규 4개 필드 누락)를
+ * 기존 로컬 JSON DB에 저장된 구버전 모델 아카이브(신규 필드 누락 포함)를
  * 별도 마이그레이션 스크립트 없이도 PostgreSQL과 100% 동일한 스키마로 읽히도록 보정합니다.
  */
 function normalizeLocalModelArchive(
   r: Partial<ArchivedFittingModel> & { id: number; userId: number }
 ): ArchivedFittingModel {
+  const isPublic = Boolean(r.isPublic);
   return {
     id: Number(r.id),
     userId: Number(r.userId),
@@ -838,8 +938,11 @@ function normalizeLocalModelArchive(
     volumeTier: normalizeVolumeTier(r.volumeTier),
     bgLabel: String(r.bgLabel || ''),
     zipperState: r.zipperState === 'open' ? 'open' : 'closed',
-    isPublic: Boolean(r.isPublic),
+    isPublic,
     imageUrl: String(r.imageUrl || ''),
+    presetStatus: normalizePresetStatus(r.presetStatus, isPublic),
+    sourceType: normalizePresetSourceType(r.sourceType),
+    optionsMeta: parsePresetOptionsMeta(r.optionsMeta),
     createdAt: r.createdAt ? String(r.createdAt) : new Date().toISOString(),
   };
 }
@@ -2917,39 +3020,250 @@ export const dbStore = {
     return config;
   },
 
-  // ==================== AI MODEL ARCHIVES & TOKEN USAGE ====================
+  // ==================== APP SETTINGS ====================
+  /**
+   * 전역 앱 설정(app_settings) 키-값 조회 (PG + 로컬 JSON 듀얼 지원)
+   * - 키가 없거나 JSON 파싱이 실패하면 호출자가 지정한 fallback 기본값을 안전하게 반환합니다.
+   */
+  async getAppSetting<T>(key: string, fallback: T): Promise<T> {
+    const cleanKey = String(key || '').trim().slice(0, 80);
+    if (!cleanKey) return fallback;
+
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        'SELECT value_json FROM app_settings WHERE setting_key = $1 LIMIT 1',
+        [cleanKey]
+      );
+      if (!res.rows[0]) return fallback;
+      try {
+        const raw = String(res.rows[0].value_json ?? '').trim();
+        if (!raw) return fallback;
+        return JSON.parse(raw) as T;
+      } catch {
+        return fallback;
+      }
+    }
+
+    const db = ensureLocalDbLoaded();
+    if (
+      !db.appSettings ||
+      typeof db.appSettings !== 'object' ||
+      !Object.prototype.hasOwnProperty.call(db.appSettings, cleanKey)
+    ) {
+      return fallback;
+    }
+    const stored = db.appSettings[cleanKey];
+    if (stored === undefined) return fallback;
+    try {
+      return JSON.parse(JSON.stringify(stored)) as T;
+    } catch {
+      return fallback;
+    }
+  },
+
+  /**
+   * 전역 앱 설정(app_settings) 키-값 업서트 (PG + 로컬 JSON 듀얼 지원)
+   */
+  async setAppSetting<T>(key: string, value: T): Promise<T> {
+    const cleanKey = String(key || '').trim().slice(0, 80);
+    if (!cleanKey) {
+      throw new Error('설정 키(setting_key)가 비어 있습니다.');
+    }
+
+    const serialized = JSON.stringify(value ?? null);
+    if (hasPostgresConfig) {
+      await queryPg(
+        `INSERT INTO app_settings (setting_key, value_json, updated_at)
+         VALUES ($1, $2, CURRENT_TIMESTAMP)
+         ON CONFLICT (setting_key) DO UPDATE SET
+           value_json = EXCLUDED.value_json,
+           updated_at = CURRENT_TIMESTAMP`,
+        [cleanKey, serialized]
+      );
+      return value;
+    }
+
+    const db = ensureLocalDbLoaded();
+    if (!db.appSettings || typeof db.appSettings !== 'object' || Array.isArray(db.appSettings)) {
+      db.appSettings = {};
+    }
+    db.appSettings[cleanKey] = JSON.parse(serialized);
+    persistLocalDb();
+    return value;
+  },
+
+  /**
+   * AI 착샷 스튜디오 트랙 노출 롤아웃 설정 조회 (기본값: 일반 고객 VTON 비공개)
+   */
+  async getFittingRolloutSettings(): Promise<FittingRolloutSettings> {
+    const raw = await this.getAppSetting<Partial<FittingRolloutSettings> | null>(
+      'fitting_rollout',
+      null
+    );
+    return {
+      standardVtonPublicEnabled: Boolean(raw?.standardVtonPublicEnabled),
+    };
+  },
+
+  /**
+   * AI 착샷 스튜디오 트랙 노출 롤아웃 설정 저장
+   */
+  async setFittingRolloutSettings(
+    settings: FittingRolloutSettings
+  ): Promise<FittingRolloutSettings> {
+    const normalized: FittingRolloutSettings = {
+      standardVtonPublicEnabled: Boolean(settings?.standardVtonPublicEnabled),
+    };
+    return this.setAppSetting<FittingRolloutSettings>('fitting_rollout', normalized);
+  },
+
+  // ==================== AI MODEL ARCHIVES & PRESETS ====================
   /**
    * 모델 아카이브 목록 조회
-   * - includePublic=true이면 스탠다드 VTON 공용 베이스 모델 뱅크를 함께 반환하되,
-   *   셀러가 직접 저장한 개인 모델이 항상 목록 최상단에 노출되도록 정렬 우선순위를 부여합니다.
+   * - 개인 모델은 자동 수집된 검수 대기('pending')·거절('rejected') 후보를 제외해 고객 보관함 오염을 방지합니다.
+   * - includePublic=true이면 승인된 공용 프리셋/모델 뱅크를 함께 반환하되 개인 모델이 최상단에 오도록 정렬합니다.
    */
   async listModelArchives(userId: number, includePublic = false): Promise<ArchivedFittingModel[]> {
     if (hasPostgresConfig) {
       const res = includePublic
         ? await queryPg(
             `SELECT * FROM ai_model_archives
-             WHERE user_id = $1 OR is_public = true
-             ORDER BY CASE WHEN user_id = $1 THEN 0 ELSE 1 END, id DESC`,
+              WHERE (user_id = $1 AND (preset_status IS NULL OR preset_status NOT IN ('pending', 'rejected')))
+                 OR (is_public = true AND (preset_status IS NULL OR preset_status = 'approved'))
+              ORDER BY CASE WHEN user_id = $1 THEN 0 ELSE 1 END, id DESC`,
             [userId]
           )
         : await queryPg(
-            'SELECT * FROM ai_model_archives WHERE user_id = $1 ORDER BY id DESC',
+            `SELECT * FROM ai_model_archives
+              WHERE user_id = $1
+                AND (preset_status IS NULL OR preset_status NOT IN ('pending', 'rejected'))
+              ORDER BY id DESC`,
             [userId]
           );
       return res.rows.map(mapPgRowToModelArchive);
     }
 
     const db = ensureLocalDbLoaded();
-    const filtered = (db.modelArchives || []).filter((a) =>
-      includePublic ? a.userId === userId || Boolean(a.isPublic) : a.userId === userId
-    );
+    const normalized = (db.modelArchives || []).map(normalizeLocalModelArchive);
+    const filtered = normalized.filter((a) => {
+      const isOwnActive =
+        a.userId === userId && a.presetStatus !== 'pending' && a.presetStatus !== 'rejected';
+      if (!includePublic) return isOwnActive;
+      const isApprovedPublic = a.isPublic && a.presetStatus === 'approved';
+      return isOwnActive || isApprovedPublic;
+    });
     const sorted = includePublic
       ? filtered.sort((a, b) => {
           const ownDiff = (a.userId === userId ? 0 : 1) - (b.userId === userId ? 0 : 1);
           return ownDiff !== 0 ? ownDiff : b.id - a.id;
         })
       : filtered.sort((a, b) => b.id - a.id);
-    return sorted.map(normalizeLocalModelArchive);
+    return sorted;
+  },
+
+  /**
+   * 고객 프리셋 갤러리용 승인 완료 공용 프리셋 목록 조회 (최신순)
+   */
+  async listApprovedPublicPresets(): Promise<ArchivedFittingModel[]> {
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        `SELECT * FROM ai_model_archives
+          WHERE is_public = true
+            AND (preset_status IS NULL OR preset_status = 'approved')
+          ORDER BY id DESC`
+      );
+      return res.rows.map(mapPgRowToModelArchive);
+    }
+
+    const db = ensureLocalDbLoaded();
+    return (db.modelArchives || [])
+      .map(normalizeLocalModelArchive)
+      .filter((a) => a.isPublic && a.presetStatus === 'approved')
+      .sort((a, b) => b.id - a.id);
+  },
+
+  /**
+   * 이미지 URL 기준 기존 모델 아카이브 조회 (고객 착샷 적용 자동수집 중복 적재 방지용)
+   */
+  async findModelArchiveByImageUrl(imageUrl: string): Promise<ArchivedFittingModel | null> {
+    const cleanUrl = String(imageUrl || '').trim();
+    if (!cleanUrl) return null;
+
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        `SELECT * FROM ai_model_archives
+          WHERE image_url = $1
+          ORDER BY id DESC
+          LIMIT 1`,
+        [cleanUrl]
+      );
+      return res.rows[0] ? mapPgRowToModelArchive(res.rows[0]) : null;
+    }
+
+    const db = ensureLocalDbLoaded();
+    const found = [...(db.modelArchives || [])]
+      .sort((a, b) => b.id - a.id)
+      .find((a) => String(a.imageUrl || '').trim() === cleanUrl);
+    return found ? normalizeLocalModelArchive(found) : null;
+  },
+
+  /**
+   * 관리자 프리셋 큐레이션 패널용 후보·승인·거절 목록 조회 (소유자 아이디 포함, 최신순)
+   * - 일반 고객의 순수 비공개 개인 모델('personal' & isPublic=false)은 제외하고 검수 대상 및 공용 프리셋만 노출합니다.
+   */
+  async listPresetCandidatesForAdmin(
+    status?: 'all' | 'pending' | 'approved' | 'rejected'
+  ): Promise<Array<ArchivedFittingModel & { ownerUsername?: string }>> {
+    const filterStatus = status && status !== 'all' ? status : 'all';
+
+    if (hasPostgresConfig) {
+      let whereClause =
+        "a.preset_status IN ('pending', 'approved', 'rejected') OR a.is_public = true";
+      if (filterStatus === 'pending') {
+        whereClause = "a.preset_status = 'pending'";
+      } else if (filterStatus === 'approved') {
+        whereClause =
+          "a.preset_status = 'approved' OR (a.preset_status IS NULL AND a.is_public = true)";
+      } else if (filterStatus === 'rejected') {
+        whereClause = "a.preset_status = 'rejected'";
+      }
+
+      const res = await queryPg(
+        `SELECT a.*, u.username AS owner_username
+           FROM ai_model_archives a
+           LEFT JOIN users u ON u.id = a.user_id
+          WHERE ${whereClause}
+          ORDER BY a.id DESC`
+      );
+      return res.rows.map((r) => ({
+        ...mapPgRowToModelArchive(r),
+        ownerUsername: r.owner_username ? String(r.owner_username) : undefined,
+      }));
+    }
+
+    const db = ensureLocalDbLoaded();
+    const userMap = new Map<number, string>(
+      (db.users || []).map((u) => [u.id, String(u.username || '')])
+    );
+
+    return (db.modelArchives || [])
+      .map(normalizeLocalModelArchive)
+      .filter((a) => {
+        if (filterStatus === 'pending') return a.presetStatus === 'pending';
+        if (filterStatus === 'approved') return a.presetStatus === 'approved';
+        if (filterStatus === 'rejected') return a.presetStatus === 'rejected';
+        return (
+          a.presetStatus === 'pending' ||
+          a.presetStatus === 'approved' ||
+          a.presetStatus === 'rejected' ||
+          a.isPublic
+        );
+      })
+      .sort((a, b) => b.id - a.id)
+      .map((a) => ({
+        ...a,
+        ownerUsername: userMap.get(a.userId) || undefined,
+      }));
   },
 
   async createModelArchive(
@@ -2960,14 +3274,19 @@ export const dbStore = {
     const bgLabel = String(params.bgLabel || '');
     const zipperState: 'closed' | 'open' = params.zipperState === 'open' ? 'open' : 'closed';
     const isPublic = Boolean(params.isPublic);
+    const presetStatus = normalizePresetStatus(params.presetStatus, isPublic);
+    const sourceType = normalizePresetSourceType(params.sourceType);
+    const optionsMeta = parsePresetOptionsMeta(params.optionsMeta);
+    const optionsJson = serializePresetOptionsMeta(optionsMeta);
 
     if (hasPostgresConfig) {
       const res = await queryPg(
         `INSERT INTO ai_model_archives (
            user_id, label, gender, height_cm, body_type,
-           volume_tier, bg_label, zipper_state, is_public, image_url
+           volume_tier, bg_label, zipper_state, is_public, image_url,
+           preset_status, source_type, options_json
          )
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
         [
           params.userId,
           params.label,
@@ -2979,6 +3298,9 @@ export const dbStore = {
           zipperState,
           isPublic,
           params.imageUrl,
+          presetStatus,
+          sourceType,
+          optionsJson,
         ]
       );
       return mapPgRowToModelArchive(res.rows[0]);
@@ -2997,11 +3319,129 @@ export const dbStore = {
       zipperState,
       isPublic,
       imageUrl: params.imageUrl,
+      presetStatus,
+      sourceType,
+      optionsMeta,
       createdAt: new Date().toISOString(),
     };
     db.modelArchives.push(rec);
     persistLocalDb();
-    return rec;
+    return normalizeLocalModelArchive(rec);
+  },
+
+  /**
+   * 관리자 프리셋 큐레이션 승인/거절/공개여부 및 표시 메타데이터 수정 (PG + 로컬 JSON 대칭)
+   */
+  async updateModelArchiveModeration(
+    id: number,
+    patch: {
+      presetStatus?: FittingPresetStatus;
+      isPublic?: boolean;
+      label?: string;
+      bgLabel?: string;
+      volumeTier?: GarmentVolumeTier;
+    }
+  ): Promise<ArchivedFittingModel | null> {
+    if (!Number.isInteger(id) || id <= 0) return null;
+
+    const mergeModeration = (cur: ArchivedFittingModel) => {
+      const nextIsPublic = patch.isPublic !== undefined ? Boolean(patch.isPublic) : cur.isPublic;
+      const nextPresetStatus =
+        patch.presetStatus !== undefined
+          ? normalizePresetStatus(patch.presetStatus, nextIsPublic)
+          : normalizePresetStatus(cur.presetStatus, nextIsPublic);
+      const nextLabel =
+        patch.label !== undefined
+          ? String(patch.label).trim().slice(0, 100) || cur.label
+          : cur.label;
+      const nextBgLabel =
+        patch.bgLabel !== undefined ? String(patch.bgLabel).trim().slice(0, 100) : cur.bgLabel;
+      const nextVolumeTier =
+        patch.volumeTier !== undefined ? normalizeVolumeTier(patch.volumeTier) : cur.volumeTier;
+
+      return {
+        presetStatus: nextPresetStatus,
+        isPublic: nextIsPublic,
+        label: nextLabel,
+        bgLabel: nextBgLabel,
+        volumeTier: nextVolumeTier,
+      };
+    };
+
+    if (hasPostgresConfig) {
+      const curRes = await queryPg('SELECT * FROM ai_model_archives WHERE id = $1 LIMIT 1', [id]);
+      if (!curRes.rows[0]) return null;
+      const merged = mergeModeration(mapPgRowToModelArchive(curRes.rows[0]));
+      const updRes = await queryPg(
+        `UPDATE ai_model_archives
+            SET preset_status = $1,
+                is_public = $2,
+                label = $3,
+                bg_label = $4,
+                volume_tier = $5
+          WHERE id = $6
+          RETURNING *`,
+        [
+          merged.presetStatus,
+          merged.isPublic,
+          merged.label,
+          merged.bgLabel,
+          merged.volumeTier,
+          id,
+        ]
+      );
+      return updRes.rows[0] ? mapPgRowToModelArchive(updRes.rows[0]) : null;
+    }
+
+    const db = ensureLocalDbLoaded();
+    const target = (db.modelArchives || []).find((a) => a.id === id);
+    if (!target) return null;
+    const merged = mergeModeration(normalizeLocalModelArchive(target));
+    target.presetStatus = merged.presetStatus;
+    target.isPublic = merged.isPublic;
+    target.label = merged.label;
+    target.bgLabel = merged.bgLabel;
+    target.volumeTier = merged.volumeTier;
+    persistLocalDb();
+    return normalizeLocalModelArchive(target);
+  },
+
+  /**
+   * 기존 테스트용 시드 베이스 모델(60종) 일괄 안전 정리 (PG + 로컬 JSON 대칭)
+   * - source_type='seed', vton_base_v1 공용 경로, 4개 테스트 접두어 라벨에 해당하는 항목만 정확히 제거합니다.
+   */
+  async deleteSeededBaseModels(): Promise<{ deletedCount: number }> {
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        `DELETE FROM ai_model_archives
+          WHERE source_type = 'seed'
+             OR image_url LIKE '%/public_bank/vton_base_v1/%'
+             OR label LIKE '기본흰티 · %'
+             OR label LIKE '슬림아우터 · %'
+             OR label LIKE '미드아우터 · %'
+             OR label LIKE '헤비패딩 · %'`
+      );
+      return { deletedCount: Number(res.rowCount || 0) };
+    }
+
+    const db = ensureLocalDbLoaded();
+    if (!Array.isArray(db.modelArchives)) return { deletedCount: 0 };
+    const before = db.modelArchives.length;
+    db.modelArchives = db.modelArchives.filter((a) => {
+      const sourceType = normalizePresetSourceType(a.sourceType);
+      const imageUrl = String(a.imageUrl || '');
+      const label = String(a.label || '');
+      const isSeeded =
+        sourceType === 'seed' ||
+        imageUrl.includes('/public_bank/vton_base_v1/') ||
+        SEEDED_BASE_MODEL_LABEL_PREFIXES.some((prefix) => label.startsWith(prefix));
+      return !isSeeded;
+    });
+    const deletedCount = before - db.modelArchives.length;
+    if (deletedCount > 0) {
+      persistLocalDb();
+    }
+    return { deletedCount };
   },
 
   /**

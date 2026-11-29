@@ -36,10 +36,10 @@ export interface VtonRecipeConfig {
 export const VTON_RECIPES: Record<VtonRecipeKey, VtonRecipeConfig> = {
   balanced_flat: {
     key: 'balanced_flat',
-    label: '기본 균형 (30스텝 · CFG 1.5)',
+    label: '기본 균형 (20스텝 · CFG 1.5)',
     description: '속도와 디테일의 균형이 가장 좋은 표준 바닥컷/단품 합성 레시피',
     garmentPhotoType: 'flat-lay',
-    numTimesteps: 30,
+    numTimesteps: 20,
     guidanceScale: 1.5,
     preferSlimBase: false,
   },

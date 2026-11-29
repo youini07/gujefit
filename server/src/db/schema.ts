@@ -189,6 +189,12 @@ export async function initPostgresSchema(): Promise<void> {
       UNIQUE(user_id, platform)
     );
 
+    CREATE TABLE IF NOT EXISTS app_settings (
+      setting_key VARCHAR(80) PRIMARY KEY,
+      value_json TEXT DEFAULT '{}',
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE TABLE IF NOT EXISTS ai_model_archives (
       id SERIAL PRIMARY KEY,
       user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
@@ -201,6 +207,9 @@ export async function initPostgresSchema(): Promise<void> {
       zipper_state VARCHAR(20) DEFAULT 'closed',
       is_public BOOLEAN DEFAULT false,
       image_url TEXT NOT NULL,
+      preset_status VARCHAR(20) DEFAULT 'approved',
+      source_type VARCHAR(20) DEFAULT 'manual',
+      options_json TEXT DEFAULT '{}',
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -293,6 +302,42 @@ export async function initPostgresSchema(): Promise<void> {
   ).catch(() => {});
   await queryPg(
     `ALTER TABLE pc_helper_jobs ADD COLUMN IF NOT EXISTS is_rotation_follow_up BOOLEAN DEFAULT false;`
+  ).catch(() => {});
+
+  // AI 착샷 프리셋 큐레이션(preset_status·source_type·options_json) 컬럼 무중단 마이그레이션
+  // - 기존 운영 DB에 preset_status가 최초 추가될 때만 비공개 개인 모델(is_public = false)을 'personal'로 1회 보정해
+  //   관리자 프리셋 검수 목록에 고객 개인 모델이 섞이지 않도록 보장합니다.
+  const hasPresetStatusColRes = await queryPg(
+    `SELECT 1
+       FROM information_schema.columns
+      WHERE table_schema = current_schema()
+        AND table_name = 'ai_model_archives'
+        AND column_name = 'preset_status'
+      LIMIT 1`
+  ).catch(() => ({ rows: [] as any[] }));
+  const isFirstPresetStatusMigration = hasPresetStatusColRes.rows.length === 0;
+
+  await queryPg(
+    `ALTER TABLE ai_model_archives ADD COLUMN IF NOT EXISTS preset_status VARCHAR(20) DEFAULT 'approved';`
+  ).catch(() => {});
+  await queryPg(
+    `ALTER TABLE ai_model_archives ADD COLUMN IF NOT EXISTS source_type VARCHAR(20) DEFAULT 'manual';`
+  ).catch(() => {});
+  await queryPg(
+    `ALTER TABLE ai_model_archives ADD COLUMN IF NOT EXISTS options_json TEXT DEFAULT '{}';`
+  ).catch(() => {});
+
+  if (isFirstPresetStatusMigration) {
+    await queryPg(
+      `UPDATE ai_model_archives
+          SET preset_status = 'personal'
+        WHERE is_public = false
+          AND preset_status = 'approved'`
+    ).catch(() => {});
+  }
+
+  await queryPg(
+    `CREATE INDEX IF NOT EXISTS idx_ai_model_archives_preset ON ai_model_archives(preset_status, is_public);`
   ).catch(() => {});
 
   // 보호된 슈퍼관리자 아이디(youini07 등) 및 대표님 카카오 통합 계정(kakao_id = '5126425441')이

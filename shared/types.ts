@@ -345,6 +345,40 @@ export interface AiFittingOptions {
   vtonRecipe?: VtonRecipeKey;
 }
 
+/** AI 착샷 프리셋 큐레이션 승인 상태 (대기 · 승인 · 거절 · 개인 전용) */
+export type FittingPresetStatus = 'pending' | 'approved' | 'rejected' | 'personal';
+
+/** AI 착샷 모델/프리셋 생성 출처 (고객 착샷 적용 자동수집 · 수동 저장 · 테스트 시드) */
+export type FittingPresetSourceType = 'auto_applied' | 'manual' | 'seed';
+
+/**
+ * 고객 착샷 적용 시 자동 수집되어 관리자 검수 및 고객 프리셋 원클릭 복원에 활용되는 스튜디오 옵션 스냅샷
+ */
+export interface FittingPresetMetadata {
+  gender: '남성' | '여성';
+  heightCm: number;
+  bodyType: AiFittingOptions['bodyType'];
+  backgroundTheme: FittingBackgroundKey;
+  bgLabel: string;
+  framing: FittingFramingKey;
+  stylingMood: FittingStylingMoodKey;
+  poseStyle: FittingPoseStyleKey;
+  zipperState: AiFittingOptions['zipperState'];
+  ethnicity: FittingEthnicityKey;
+  ageGroup: FittingAgeGroupKey;
+  volumeTier: GarmentVolumeTier;
+  category?: string;
+  fitSummary?: string;
+}
+
+/**
+ * AI 착샷 스튜디오 트랙 노출 롤아웃 설정 (app_settings.fitting_rollout)
+ */
+export interface FittingRolloutSettings {
+  /** false(기본값)이면 일반 고객에게는 나노바나나(프리미엄 실사)만 오픈하고, 관리자는 테스트용으로 VTON 탭을 볼 수 있습니다. */
+  standardVtonPublicEnabled: boolean;
+}
+
 export interface ArchivedFittingModel {
   id: number;
   userId: number;
@@ -357,6 +391,9 @@ export interface ArchivedFittingModel {
   zipperState: 'closed' | 'open';
   isPublic: boolean;
   imageUrl: string;
+  presetStatus?: FittingPresetStatus;
+  sourceType?: FittingPresetSourceType;
+  optionsMeta?: Partial<FittingPresetMetadata> | null;
   createdAt: string;
 }
 
@@ -379,6 +416,9 @@ export interface FittingStatusResponse {
   };
   userRole: UserRole;
   fittingCredits: number;
+  standardVtonVisible?: boolean;
+  standardVtonPublicEnabled?: boolean;
+  approvedPresetCount?: number;
 }
 
 // ============================================================================

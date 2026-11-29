@@ -26,7 +26,14 @@ import {
 import type {
   AiFittingOptions,
   ArchivedFittingModel,
+  FittingAgeGroupKey,
+  FittingBackgroundKey,
+  FittingEthnicityKey,
+  FittingFramingKey,
+  FittingPoseStyleKey,
+  FittingPresetMetadata,
   FittingStatusResponse,
+  FittingStylingMoodKey,
   FittingTrack,
   GarmentVolumeTier,
   ProductImageItem,
@@ -68,13 +75,298 @@ function normalizeFittingTrack(rawTrack: unknown): FittingTrack {
   return String(rawTrack || '').trim() === 'standard_vton' ? 'standard_vton' : 'premium_gemini';
 }
 
-// 투트랙 착샷 스튜디오 가용성 · 트랙별 크레딧 단가 · 모델 뱅크 보유 현황 조회
+// ============================================================================
+// 나노바나나 생성 옵션 단기 캐시 (POST /generate -> POST /apply 정확 매핑용)
+// - 왜 서버 인메모리 캐시를 두는가:
+//   고객이 착샷을 생성한 직후 [대표 이미지 적용]을 누를 때, 클라이언트 변조나 누락 없이
+//   실제 생성에 사용된 9종 스튜디오 옵션과 배경 라벨을 100% 정확하게 검수 후보로 자동 수집하기 위함입니다.
+// ============================================================================
+const PRESET_META_CACHE_TTL_MS = 2 * 60 * 60 * 1000; // 2시간
+const PRESET_META_CACHE_MAX_ENTRIES = 500;
+
+const generatedPresetMetaCache = new Map<
+  string,
+  { meta: FittingPresetMetadata; createdAtMs: number }
+>();
+
+function setGeneratedPresetMeta(imageUrl: string, meta: FittingPresetMetadata): void {
+  const cleanUrl = String(imageUrl || '').trim();
+  if (!cleanUrl) return;
+  const now = Date.now();
+  // 만료된 항목을 먼저 정리해 메모리 누수를 방지합니다.
+  for (const [key, entry] of generatedPresetMetaCache.entries()) {
+    if (now - entry.createdAtMs > PRESET_META_CACHE_TTL_MS) {
+      generatedPresetMetaCache.delete(key);
+    }
+  }
+  if (generatedPresetMetaCache.has(cleanUrl)) {
+    generatedPresetMetaCache.delete(cleanUrl);
+  }
+  generatedPresetMetaCache.set(cleanUrl, { meta, createdAtMs: now });
+  // 상한(500건) 초과 시 가장 오래된 항목부터 순차 퇴거합니다.
+  while (generatedPresetMetaCache.size > PRESET_META_CACHE_MAX_ENTRIES) {
+    const oldestKey = generatedPresetMetaCache.keys().next().value;
+    if (!oldestKey) break;
+    generatedPresetMetaCache.delete(oldestKey);
+  }
+}
+
+function getGeneratedPresetMeta(imageUrl: string): FittingPresetMetadata | null {
+  const cleanUrl = String(imageUrl || '').trim();
+  if (!cleanUrl) return null;
+  const entry = generatedPresetMetaCache.get(cleanUrl);
+  if (!entry) return null;
+  if (Date.now() - entry.createdAtMs > PRESET_META_CACHE_TTL_MS) {
+    generatedPresetMetaCache.delete(cleanUrl);
+    return null;
+  }
+  return entry.meta;
+}
+
+const VALID_BODY_TYPES = new Set<AiFittingOptions['bodyType']>([
+  'level_1',
+  'level_2',
+  'level_3',
+  'level_4',
+  'level_5',
+]);
+const VALID_BACKGROUNDS = new Set<FittingBackgroundKey>([
+  'home_mirror',
+  'ai_recommend',
+  'indoor_outdoor_random',
+  'fitting_room',
+  'cafe_lounge',
+  'concrete_studio',
+  'studio',
+  'daylight',
+  'seongsu_concrete',
+  'hongdae_alley',
+  'garosugil_wall',
+  'hannam_terrace',
+  'outdoor_random',
+  'minimal_studio',
+  'warm_wood',
+  'street_daylight',
+  'concrete_loft',
+  'mirror_room',
+]);
+const VALID_STYLING_MOODS = new Set<FittingStylingMoodKey>([
+  'auto',
+  'street_wide',
+  'blokecore',
+  'gorpcore_work',
+  'modern_classic',
+  'clean_minimal',
+  'street_casual',
+  'amekaji_vintage',
+  'preppy_classic',
+]);
+const VALID_POSE_STYLES = new Set<FittingPoseStyleKey>([
+  'auto',
+  'calm_lookbook',
+  'candid_snap',
+  'relaxed_pocket',
+  'trendy_street',
+]);
+const VALID_ZIPPER_STATES = new Set<AiFittingOptions['zipperState']>(['auto', 'closed', 'open']);
+const VALID_ETHNICITIES = new Set<FittingEthnicityKey>([
+  'korean',
+  'east_asian',
+  'caucasian',
+  'black',
+]);
+const VALID_AGE_GROUPS = new Set<FittingAgeGroupKey>(['teen20s', '20s30s']);
+
+const BODY_TYPE_SHORT_TAG: Record<AiFittingOptions['bodyType'], string> = {
+  level_1: 'Lv.1',
+  level_2: 'Lv.2',
+  level_3: 'Lv.3',
+  level_4: 'Lv.4',
+  level_5: 'Lv.5',
+};
+
+const STYLING_MOOD_SHORT_LABEL: Record<FittingStylingMoodKey, string> = {
+  auto: '자동코디',
+  street_wide: '스트릿',
+  blokecore: '블로코어',
+  gorpcore_work: '고프코어',
+  modern_classic: '클래식',
+  clean_minimal: '클래식',
+  street_casual: '스트릿',
+  amekaji_vintage: '아메카지',
+  preppy_classic: '프레피',
+};
+
+const BG_FALLBACK_LABEL: Record<FittingBackgroundKey, string> = {
+  home_mirror: '개인 옷방',
+  ai_recommend: 'AI 추천 배경',
+  indoor_outdoor_random: '랜덤 공간',
+  fitting_room: '편집샵 쇼룸',
+  cafe_lounge: '감성 카페',
+  concrete_studio: '콘크리트 스튜디오',
+  studio: '화이트/베이지 벽면',
+  daylight: '자연광 창가',
+  seongsu_concrete: '성수동 시멘트',
+  hongdae_alley: '홍대/연남 골목',
+  garosugil_wall: '가로수길 쇼룸',
+  hannam_terrace: '한남/청담 거리',
+  outdoor_random: '야외 스트릿',
+  minimal_studio: '화이트/베이지 벽면',
+  warm_wood: '편집샵 쇼룸',
+  street_daylight: '야외 스트릿',
+  concrete_loft: '콘크리트 스튜디오',
+  mirror_room: '개인 옷방',
+};
+
+function cleanConciseBgLabel(rawLabel: unknown, bgKey: FittingBackgroundKey): string {
+  const stripped = String(rawLabel || '')
+    .trim()
+    .replace(/^(?:실내|실외|야외)\s*[·•:\-]\s*/i, '')
+    .trim();
+  if (stripped) return stripped.slice(0, 100);
+  return BG_FALLBACK_LABEL[bgKey] || '개인 옷방';
+}
+
+function buildCanonicalPresetMetadata(params: {
+  options: Partial<AiFittingOptions>;
+  productGender?: string;
+  productCategory?: string;
+  volumeTier: GarmentVolumeTier;
+  appliedBgLabel?: string;
+  appliedFitSummary?: string;
+}): FittingPresetMetadata {
+  const opts = params.options || {};
+  const gender: '남성' | '여성' =
+    opts.gender === '여성'
+      ? '여성'
+      : opts.gender === '남성'
+        ? '남성'
+        : String(params.productGender || '').includes('여')
+          ? '여성'
+          : '남성';
+
+  const parsedHeight = Number(opts.heightCm);
+  const heightCm =
+    Number.isFinite(parsedHeight) && parsedHeight >= 140 && parsedHeight <= 210
+      ? Math.round(parsedHeight)
+      : gender === '여성'
+        ? 160
+        : 176;
+
+  const rawBodyType = String(opts.bodyType || '').trim() as AiFittingOptions['bodyType'];
+  const bodyType: AiFittingOptions['bodyType'] = VALID_BODY_TYPES.has(rawBodyType)
+    ? rawBodyType
+    : 'level_2';
+
+  const rawBg = String(opts.background || opts.backgroundTheme || '').trim() as FittingBackgroundKey;
+  const backgroundTheme: FittingBackgroundKey = VALID_BACKGROUNDS.has(rawBg)
+    ? rawBg
+    : 'home_mirror';
+
+  const bgLabel = cleanConciseBgLabel(params.appliedBgLabel, backgroundTheme);
+  const framing: FittingFramingKey =
+    opts.framing === 'mirror_selfie' ? 'mirror_selfie' : 'neck_down';
+
+  const rawMood = String(opts.stylingMood || '').trim() as FittingStylingMoodKey;
+  const stylingMood: FittingStylingMoodKey = VALID_STYLING_MOODS.has(rawMood) ? rawMood : 'auto';
+
+  const rawPose = String(opts.poseStyle || '').trim() as FittingPoseStyleKey;
+  const poseStyle: FittingPoseStyleKey = VALID_POSE_STYLES.has(rawPose) ? rawPose : 'auto';
+
+  const rawZipper = String(opts.zipperState || '').trim() as AiFittingOptions['zipperState'];
+  const zipperState: AiFittingOptions['zipperState'] = VALID_ZIPPER_STATES.has(rawZipper)
+    ? rawZipper
+    : 'auto';
+
+  const rawEthnicity = String(opts.ethnicity || '').trim() as FittingEthnicityKey;
+  const ethnicity: FittingEthnicityKey = VALID_ETHNICITIES.has(rawEthnicity)
+    ? rawEthnicity
+    : 'korean';
+
+  const rawAge = String(opts.ageGroup || '').trim() as FittingAgeGroupKey;
+  const ageGroup: FittingAgeGroupKey = VALID_AGE_GROUPS.has(rawAge) ? rawAge : '20s30s';
+
+  const volumeTier: GarmentVolumeTier = isValidVolumeTier(params.volumeTier)
+    ? params.volumeTier
+    : 'mid_outer';
+
+  return {
+    gender,
+    heightCm,
+    bodyType,
+    backgroundTheme,
+    bgLabel,
+    framing,
+    stylingMood,
+    poseStyle,
+    zipperState,
+    ethnicity,
+    ageGroup,
+    volumeTier,
+    category: String(params.productCategory || '').trim().slice(0, 120),
+    fitSummary: String(params.appliedFitSummary || '').trim().slice(0, 200),
+  };
+}
+
+function sanitizeClientPresetMetadata(
+  raw: unknown,
+  fallbackProduct?: { gender?: string; category?: string; productName?: string }
+): FittingPresetMetadata | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const src = raw as Record<string, unknown>;
+  const hasMeaningfulField =
+    src.gender !== undefined ||
+    src.backgroundTheme !== undefined ||
+    src.background !== undefined ||
+    src.bodyType !== undefined ||
+    src.framing !== undefined;
+  if (!hasMeaningfulField) return null;
+
+  const volumeTier: GarmentVolumeTier = isValidVolumeTier(src.volumeTier)
+    ? src.volumeTier
+    : classifyGarmentVolumeTier(
+        String(src.category || fallbackProduct?.category || ''),
+        String(fallbackProduct?.productName || '')
+      );
+
+  return buildCanonicalPresetMetadata({
+    options: {
+      gender: src.gender === '여성' || src.gender === '남성' ? src.gender : undefined,
+      heightCm: Number(src.heightCm),
+      bodyType: src.bodyType as AiFittingOptions['bodyType'],
+      background: (src.background || src.backgroundTheme) as FittingBackgroundKey,
+      backgroundTheme: src.backgroundTheme as FittingBackgroundKey,
+      framing: src.framing as FittingFramingKey,
+      stylingMood: src.stylingMood as FittingStylingMoodKey,
+      poseStyle: src.poseStyle as FittingPoseStyleKey,
+      zipperState: src.zipperState as AiFittingOptions['zipperState'],
+      ethnicity: src.ethnicity as FittingEthnicityKey,
+      ageGroup: src.ageGroup as FittingAgeGroupKey,
+    },
+    productGender: fallbackProduct?.gender,
+    productCategory: String(src.category || fallbackProduct?.category || ''),
+    volumeTier,
+    appliedBgLabel: typeof src.bgLabel === 'string' ? src.bgLabel : undefined,
+    appliedFitSummary: typeof src.fitSummary === 'string' ? src.fitSummary : undefined,
+  });
+}
+
+function buildAutoCollectedPresetLabel(meta: FittingPresetMetadata): string {
+  const lvTag = BODY_TYPE_SHORT_TAG[meta.bodyType] || 'Lv.2';
+  const moodShort = STYLING_MOOD_SHORT_LABEL[meta.stylingMood] || '자동코디';
+  const cleanBg = cleanConciseBgLabel(meta.bgLabel, meta.backgroundTheme);
+  return `${meta.gender} ${lvTag} · ${moodShort} · ${cleanBg}`.slice(0, 100);
+}
+
+// 투트랙 착샷 스튜디오 가용성 · 트랙별 크레딧 단가 · 모델 뱅크 및 롤아웃 현황 조회
 fittingRouter.get('/status', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
     const userId = req.authUser!.userId;
-    const [user, allArchives] = await Promise.all([
+    const [user, allArchives, rollout, approvedPresets] = await Promise.all([
       dbStore.findUserById(userId),
       dbStore.listModelArchives(userId, true),
+      dbStore.getFittingRolloutSettings(),
+      dbStore.listApprovedPublicPresets(),
     ]);
 
     const mineCount = allArchives.filter((a) => a.userId === userId).length;
@@ -95,6 +387,11 @@ fittingRouter.get('/status', requireAuth, async (req: AuthenticatedRequest, res)
       },
       userRole: req.authUser!.role,
       fittingCredits: user?.fittingCredits ?? 0,
+      standardVtonPublicEnabled: rollout.standardVtonPublicEnabled,
+      standardVtonVisible: Boolean(
+        rollout.standardVtonPublicEnabled || req.authUser!.role === 'admin'
+      ),
+      approvedPresetCount: approvedPresets.length,
     };
 
     res.json(payload);
@@ -118,6 +415,18 @@ fittingRouter.post('/generate', requireAuth, async (req: AuthenticatedRequest, r
   );
 
   try {
+    // 0) [롤아웃 게이트] 일반 고객에게 스탠다드 VTON이 비공개인 동안 크레딧 차감 전 즉시 403 차단
+    if (track === 'standard_vton') {
+      const rollout = await dbStore.getFittingRolloutSettings();
+      if (!rollout.standardVtonPublicEnabled && req.authUser!.role !== 'admin') {
+        res.status(403).json({
+          success: false,
+          error: '현재는 나노바나나 2.1 AI 모델 착샷 스튜디오를 제공하고 있습니다.',
+        });
+        return;
+      }
+    }
+
     // 1) [사전 검증] 상품 및 원본 의류 이미지 존재 확인
     if (!Number.isFinite(productId) || productId <= 0) {
       res.status(400).json({ success: false, error: '유효한 상품 ID가 아닙니다.' });
@@ -281,6 +590,20 @@ fittingRouter.post('/generate', requireAuth, async (req: AuthenticatedRequest, r
         reqOrigin: resolveReqOrigin(req),
       });
 
+      // 나노바나나(프리미엄 실사) 성공 시 정규화된 9종 옵션 스냅샷을 캐시해 /apply 자동수집 시 100% 정확도를 보장합니다.
+      let appliedOptions: FittingPresetMetadata | null = null;
+      if (track === 'premium_gemini') {
+        appliedOptions = buildCanonicalPresetMetadata({
+          options,
+          productGender: product.gender,
+          productCategory: product.category,
+          volumeTier,
+          appliedBgLabel: genRes.appliedBgLabel,
+          appliedFitSummary: genRes.appliedFitSummary,
+        });
+        setGeneratedPresetMeta(uploaded.url, appliedOptions);
+      }
+
       const updatedUser = await dbStore.findUserById(userId);
       res.json({
         success: true,
@@ -288,6 +611,7 @@ fittingRouter.post('/generate', requireAuth, async (req: AuthenticatedRequest, r
         imageUrl: uploaded.url,
         appliedBgLabel: genRes.appliedBgLabel,
         appliedFitSummary: genRes.appliedFitSummary,
+        ...(appliedOptions ? { appliedOptions } : {}),
         modelUsed: genRes.modelUsed,
         elapsedMs: genRes.elapsedMs,
         creditCost,
@@ -327,7 +651,7 @@ fittingRouter.post('/generate', requireAuth, async (req: AuthenticatedRequest, r
   }
 });
 
-// 생성된 AI 모델 착샷을 상품 1번 대표 이미지로 확정 반영 (원본 정면 보존)
+// 생성된 AI 모델 착샷을 상품 1번 대표 이미지로 확정 반영 (원본 정면 보존 + 관리자 검수 대기 프리셋 자동수집)
 fittingRouter.post('/apply', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
     const userId = req.authUser!.userId;
@@ -360,9 +684,62 @@ fittingRouter.post('/apply', requireAuth, async (req: AuthenticatedRequest, res)
       thumbnailUrl: imageUrl,
     });
 
+    // 고객이 확정 적용한 나노바나나 고품질 착샷을 관리자 검수 대기('pending', 비공개) 후보로 안전하게 자동수집합니다.
+    // 자동수집 오류가 대표 이미지 반영 응답을 실패시키지 않도록 독립 try/catch로 완전히 격리합니다.
+    try {
+      const cachedMeta = getGeneratedPresetMeta(imageUrl);
+      const clientMeta = sanitizeClientPresetMetadata(req.body?.appliedOptions, {
+        gender: product.gender,
+        category: product.category,
+        productName: product.productName,
+      });
+      const meta: FittingPresetMetadata | null = cachedMeta
+        ? clientMeta
+          ? { ...clientMeta, ...cachedMeta }
+          : cachedMeta
+        : clientMeta;
+
+      if (meta && meta.framing !== 'mirror_selfie') {
+        const existingArchive = await dbStore.findModelArchiveByImageUrl(imageUrl);
+        if (!existingArchive) {
+          const autoLabel = buildAutoCollectedPresetLabel(meta);
+          await dbStore.createModelArchive({
+            userId,
+            label: autoLabel,
+            gender: meta.gender,
+            heightCm: meta.heightCm,
+            bodyType: meta.bodyType,
+            volumeTier: meta.volumeTier,
+            bgLabel: meta.bgLabel,
+            zipperState: meta.zipperState === 'open' ? 'open' : 'closed',
+            isPublic: false,
+            presetStatus: 'pending',
+            sourceType: 'auto_applied',
+            optionsMeta: meta,
+            imageUrl,
+          });
+        }
+      }
+    } catch (collectErr) {
+      console.warn('[FittingApply] 프리셋 후보 자동수집 생략:', collectErr);
+    }
+
     res.json({ success: true, product: updated });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || '착샷 반영 실패' });
+  }
+});
+
+// 고객 착샷 스튜디오 프리셋 갤러리용 승인 완료 공용 프리셋 목록 조회
+fittingRouter.get('/presets', requireAuth, async (_req: AuthenticatedRequest, res) => {
+  try {
+    const items = await dbStore.listApprovedPublicPresets();
+    res.json({ success: true, items });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      error: err?.message || '승인된 스타일 프리셋 목록을 불러오지 못했습니다.',
+    });
   }
 });
 
@@ -409,6 +786,13 @@ fittingRouter.post('/archives', requireAuth, async (req: AuthenticatedRequest, r
         ? Math.round(parsedHeight)
         : 176;
 
+    const rawOptionsMeta =
+      req.body?.optionsMeta &&
+      typeof req.body.optionsMeta === 'object' &&
+      !Array.isArray(req.body.optionsMeta)
+        ? (req.body.optionsMeta as Partial<FittingPresetMetadata>)
+        : undefined;
+
     const created = await dbStore.createModelArchive({
       userId: req.authUser!.userId,
       label: (String(req.body?.label || '내 피팅 모델').trim() || '내 피팅 모델').slice(0, 100),
@@ -419,6 +803,9 @@ fittingRouter.post('/archives', requireAuth, async (req: AuthenticatedRequest, r
       bgLabel,
       zipperState,
       isPublic,
+      presetStatus: isPublic ? 'approved' : 'personal',
+      sourceType: 'manual',
+      optionsMeta: rawOptionsMeta,
       imageUrl,
     });
     res.status(201).json({ success: true, item: created });
@@ -535,6 +922,23 @@ fittingRouter.post(
       res.status(400).json({
         success: false,
         error: err?.message || '공용 베이스 모델 배치 생성 중 오류가 발생했습니다.',
+      });
+    }
+  }
+);
+
+// 기존 테스트용 공용 시드 베이스 모델(60종) 일괄 정리 (x-release-secret 또는 최고관리자 JWT 허용)
+fittingRouter.delete(
+  '/admin/seed-base-models',
+  requireSeedAdminAuth,
+  async (_req: AuthenticatedRequest, res) => {
+    try {
+      const { deletedCount } = await dbStore.deleteSeededBaseModels();
+      res.json({ success: true, deletedCount });
+    } catch (err: any) {
+      res.status(500).json({
+        success: false,
+        error: err?.message || '시드 베이스 모델 정리 중 오류가 발생했습니다.',
       });
     }
   }
