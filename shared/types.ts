@@ -46,6 +46,7 @@ export interface UserProfile {
   customAnalysisPrompt: string;
   customCodeRule: string;
   marketFooterText: string;
+  kakaoLinked?: boolean;
   isSuspended: boolean;
   createdAt: string;
 }

@@ -304,9 +304,16 @@ function mapPgRowToUser(row: any): StoredUserRecord {
   };
 }
 
+/**
+ * 클라이언트에 내려줄 공개 사용자 프로필을 반환합니다.
+ * - 비밀번호 해시와 카카오 고유 식별자 원문(`kakaoId`)은 제거하고, 연동 여부(`kakaoLinked`)만 제공합니다.
+ */
 export function stripUserSecret(u: StoredUserRecord): UserProfile {
-  const { passwordHash: _pw, ...publicProfile } = u;
-  return publicProfile;
+  const { passwordHash: _pw, kakaoId, ...publicProfile } = u;
+  return {
+    ...publicProfile,
+    kakaoLinked: Boolean(kakaoId && kakaoId.trim()),
+  };
 }
 
 function mapPgRowToProduct(row: any): ProductItem {
@@ -835,6 +842,240 @@ export const dbStore = {
     );
     persistLocalDb();
     return { user: stripUserSecret(rec), isNew: true };
+  },
+
+  /**
+   * 직원·타 PC 공용 로그인용 아이디(선택)와 비밀번호를 설정·변경합니다.
+   * - 카카오 연동 정보(`kakao_id`)와 구제로 연동 식별자(`gujero_vendor_id`)는 절대 덮어쓰지 않고 100% 보존합니다.
+   * - 아이디가 변경된 경우 상품 테이블의 `username`도 함께 동기화해 데이터 일관성을 유지합니다.
+   */
+  async updateLoginCredentials(params: {
+    userId: number;
+    loginId?: string;
+    passwordHash: string;
+  }): Promise<UserProfile> {
+    const current = await this.findUserById(params.userId);
+    if (!current) {
+      throw new Error('계정 정보를 찾을 수 없습니다.');
+    }
+
+    const trimmedLoginId = typeof params.loginId === 'string' ? params.loginId.trim() : '';
+    const nextUsername = trimmedLoginId ? trimmedLoginId : current.username;
+    const isChangingUsername = nextUsername.toLowerCase() !== current.username.toLowerCase();
+    const resolvedUsername = isChangingUsername ? nextUsername : current.username;
+
+    if (isChangingUsername) {
+      if (isProtectedSuperAdminUsername(current.username)) {
+        throw new Error(
+          '보호된 슈퍼관리자 아이디는 변경할 수 없습니다. 비밀번호만 변경해 주세요.'
+        );
+      }
+      if (!/^[a-zA-Z0-9_]{3,24}$/.test(nextUsername)) {
+        throw new Error('로그인 아이디는 영문, 숫자, 밑줄(_) 조합 3~24자로 입력해 주세요.');
+      }
+      if (/^kakao_/i.test(nextUsername)) {
+        throw new Error('kakao_로 시작하는 아이디는 시스템 예약 형식이라 사용할 수 없습니다.');
+      }
+      if (isProtectedSuperAdminUsername(nextUsername) && current.role !== 'admin') {
+        throw new Error('사용할 수 없는 예약 로그인 아이디입니다.');
+      }
+    }
+
+    if (hasPostgresConfig) {
+      if (isChangingUsername) {
+        const dupRes = await queryPg(
+          'SELECT id FROM users WHERE LOWER(username) = LOWER($1) AND id <> $2 LIMIT 1',
+          [resolvedUsername, params.userId]
+        );
+        if (dupRes.rows.length > 0) {
+          throw new Error('이미 사용 중인 로그인 아이디입니다.');
+        }
+      }
+
+      try {
+        const updatedRes = await queryPg(
+          `UPDATE users
+              SET username = $1,
+                  password_hash = $2
+            WHERE id = $3
+            RETURNING *`,
+          [resolvedUsername, params.passwordHash, params.userId]
+        );
+        const updated = updatedRes.rows[0] ? mapPgRowToUser(updatedRes.rows[0]) : null;
+        if (!updated) {
+          throw new Error('계정 정보를 찾을 수 없습니다.');
+        }
+        if (isChangingUsername) {
+          await queryPg('UPDATE products SET username = $1 WHERE user_id = $2', [
+            resolvedUsername,
+            params.userId,
+          ]);
+          markUserCatalogUpdated(params.userId);
+        }
+        return stripUserSecret(updated);
+      } catch (err: any) {
+        if (err?.code === '23505') {
+          throw new Error('이미 사용 중인 로그인 아이디입니다.');
+        }
+        throw err;
+      }
+    }
+
+    const db = ensureLocalDbLoaded();
+    const target = db.users.find((u) => u.id === params.userId);
+    if (!target) {
+      throw new Error('계정 정보를 찾을 수 없습니다.');
+    }
+
+    if (isChangingUsername) {
+      const targetLower = resolvedUsername.toLowerCase();
+      const dup = db.users.some(
+        (u) => u.id !== params.userId && u.username.toLowerCase() === targetLower
+      );
+      if (dup) {
+        throw new Error('이미 사용 중인 로그인 아이디입니다.');
+      }
+    }
+
+    // kakaoId, gujeroVendorId는 절대 건드리지 않고 username/passwordHash만 갱신합니다.
+    target.username = resolvedUsername;
+    target.passwordHash = params.passwordHash;
+
+    if (isChangingUsername) {
+      for (const product of db.products) {
+        if (product.userId === params.userId) {
+          product.username = resolvedUsername;
+        }
+      }
+      markUserCatalogUpdated(params.userId);
+    }
+
+    persistLocalDb();
+    return stripUserSecret(target);
+  },
+
+  /**
+   * 기존 일반 계정에 카카오 계정을 연결합니다.
+   * - 같은 카카오 ID를 가진 타 계정이 상품·주문 0건의 빈 껍데기 계정이라면 안전하게 삭제해 병합 충돌을 해소합니다.
+   * - 상품·주문이 1건 이상 있거나, 비슈퍼관리자가 관리자 계정을 덮어쓰려는 경우는 에러로 차단합니다.
+   * - 기존 `gujero_vendor_id` 값이 있으면 보존하고, 비어 있을 때만 `kakao_${cleanKakaoId}`로 보완합니다.
+   */
+  async linkKakaoToUser(userId: number, kakaoId: string): Promise<UserProfile> {
+    const cleanKakaoId = String(kakaoId || '').replace(/[^0-9a-zA-Z_-]/g, '').trim();
+    if (!cleanKakaoId) {
+      throw new Error('유효한 카카오 사용자 식별자(ID)를 확인할 수 없습니다.');
+    }
+
+    const current = await this.findUserById(userId);
+    if (!current) {
+      throw new Error('계정 정보를 찾을 수 없습니다.');
+    }
+
+    const kakaoUsername = `kakao_${cleanKakaoId}`;
+    const nextGujeroVendorId = String(current.gujeroVendorId || '').trim() || kakaoUsername;
+    const isCurrentSuperAdmin = isProtectedSuperAdminUsername(current.username);
+
+    if (hasPostgresConfig) {
+      const otherRes = await queryPg(
+        `SELECT * FROM users
+          WHERE id <> $1
+            AND (kakao_id = $2 OR LOWER(username) = LOWER($3))`,
+        [userId, cleanKakaoId, kakaoUsername]
+      );
+
+      const removableOtherIds: number[] = [];
+      for (const row of otherRes.rows) {
+        const other = mapPgRowToUser(row);
+        const [prodCountRes, orderCountRes] = await Promise.all([
+          queryPg('SELECT COUNT(*)::int AS cnt FROM products WHERE user_id = $1', [other.id]),
+          queryPg('SELECT COUNT(*)::int AS cnt FROM orders_shipping WHERE user_id = $1', [
+            other.id,
+          ]),
+        ]);
+        const otherProductCount = Number(prodCountRes.rows[0]?.cnt || 0);
+        const otherOrderCount = Number(orderCountRes.rows[0]?.cnt || 0);
+        const isOtherProtectedOrAdmin =
+          other.role === 'admin' || isProtectedSuperAdminUsername(other.username);
+
+        if (
+          (isOtherProtectedOrAdmin && !isCurrentSuperAdmin) ||
+          otherProductCount > 0 ||
+          otherOrderCount > 0
+        ) {
+          throw new Error(
+            '이미 상품이나 주문이 등록된 다른 구제핏 계정에 연결된 카카오 계정입니다.'
+          );
+        }
+        removableOtherIds.push(other.id);
+      }
+
+      for (const otherId of removableOtherIds) {
+        await queryPg('DELETE FROM users WHERE id = $1', [otherId]);
+      }
+
+      const updatedRes = await queryPg(
+        `UPDATE users
+            SET kakao_id = $1,
+                gujero_vendor_id = $2
+          WHERE id = $3
+          RETURNING *`,
+        [cleanKakaoId, nextGujeroVendorId, userId]
+      );
+      const updated = updatedRes.rows[0] ? mapPgRowToUser(updatedRes.rows[0]) : null;
+      if (!updated) {
+        throw new Error('계정 정보를 찾을 수 없습니다.');
+      }
+      return stripUserSecret(updated);
+    }
+
+    const db = ensureLocalDbLoaded();
+    const target = db.users.find((u) => u.id === userId);
+    if (!target) {
+      throw new Error('계정 정보를 찾을 수 없습니다.');
+    }
+
+    const kakaoUsernameLower = kakaoUsername.toLowerCase();
+    const others = db.users.filter(
+      (u) =>
+        u.id !== userId &&
+        (String(u.kakaoId || '').trim() === cleanKakaoId ||
+          u.username.toLowerCase() === kakaoUsernameLower)
+    );
+
+    const removableOtherIdSet = new Set<number>();
+    for (const other of others) {
+      const otherProductCount = db.products.filter((p) => p.userId === other.id).length;
+      const otherOrderCount = db.orders.filter((o) => o.userId === other.id).length;
+      const isOtherProtectedOrAdmin =
+        other.role === 'admin' || isProtectedSuperAdminUsername(other.username);
+
+      if (
+        (isOtherProtectedOrAdmin && !isCurrentSuperAdmin) ||
+        otherProductCount > 0 ||
+        otherOrderCount > 0
+      ) {
+        throw new Error(
+          '이미 상품이나 주문이 등록된 다른 구제핏 계정에 연결된 카카오 계정입니다.'
+        );
+      }
+      removableOtherIdSet.add(other.id);
+    }
+
+    if (removableOtherIdSet.size > 0) {
+      db.users = db.users.filter((u) => !removableOtherIdSet.has(u.id));
+      db.creditLogs = db.creditLogs.filter((c) => !removableOtherIdSet.has(c.userId));
+      db.platformConnections = db.platformConnections.filter(
+        (c) => !removableOtherIdSet.has(c.userId)
+      );
+      db.modelArchives = (db.modelArchives || []).filter(
+        (a) => !removableOtherIdSet.has(a.userId)
+      );
+    }
+
+    target.kakaoId = cleanKakaoId;
+    target.gujeroVendorId = nextGujeroVendorId;
+    persistLocalDb();
+    return stripUserSecret(target);
   },
 
   async updateUserSettings(

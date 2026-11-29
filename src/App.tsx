@@ -71,16 +71,27 @@ function RootController() {
       navigate('/m', { replace: true });
     }
 
-    // 카카오 OAuth 콜백이 URL 해시(#kakaoToken=... / #kakaoError=...)로 전달된 경우
+    // 카카오 OAuth 콜백이 URL 해시(#kakaoToken=... / #kakaoLinked=1 / #kakaoError=...)로 전달된 경우
     // 토큰이 브라우저 히스토리나 Referer에 남지 않도록 즉시 추출 후 주소창에서 제거합니다.
     const rawHash = window.location.hash.replace(/^#/, '');
     if (rawHash) {
       const hashParams = new URLSearchParams(rawHash);
       const kakaoToken = hashParams.get('kakaoToken');
       const kakaoNew = hashParams.get('kakaoNew') === '1';
+      const kakaoLinked = hashParams.get('kakaoLinked') === '1';
       const kakaoError = hashParams.get('kakaoError');
 
-      if (kakaoToken) {
+      if (kakaoLinked) {
+        if (kakaoToken) {
+          setAuthToken(kakaoToken);
+        }
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        setActiveMenu('settings');
+        toast.success(
+          '카카오 계정이 연결되었습니다.',
+          '이제 카카오 로그인과 아이디 로그인으로 동일한 매장에 입장할 수 있습니다.'
+        );
+      } else if (kakaoToken) {
         setAuthToken(kakaoToken);
         window.history.replaceState(null, '', window.location.pathname + window.location.search);
         if (kakaoNew) {

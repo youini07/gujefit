@@ -32,6 +32,15 @@ export function isKakaoAuthConfigured(): boolean {
 }
 
 /**
+ * 공개 이메일/아이디 자체 회원가입 허용 여부를 반환합니다.
+ * - 카카오 1초 가입이 설정된 환경에서는 무료 체험 어뷰징 방지를 위해 기본 차단하며,
+ *   명시적으로 `ALLOW_PUBLIC_EMAIL_SIGNUP=true`가 설정된 경우에만 개방합니다.
+ */
+export function isPublicEmailSignupEnabled(): boolean {
+  return !isKakaoAuthConfigured() || process.env.ALLOW_PUBLIC_EMAIL_SIGNUP === 'true';
+}
+
+/**
  * 리버스 프록시(Railway HTTPS)와 로컬 개발 환경을 모두 고려해 현재 서버의 기준 Origin을 계산합니다.
  */
 function resolveRequestOrigin(req: Request): string {
@@ -91,50 +100,119 @@ function getKakaoConfig(req: Request): {
 }
 
 /**
- * OAuth CSRF 공격 방지를 위한 HMAC-SHA256 서명 state 토큰을 생성합니다.
- * - 형식: `${timestampMs}.${randomNonceHex}.${hmacSha256Hex}` (유효기간 10분)
+ * 카카오 인가 화면 URL을 표준 파라미터로 조립합니다.
  */
-export function createSignedOAuthState(nowMs: number = Date.now()): string {
+function buildKakaoAuthorizeUrl(clientId: string, redirectUri: string, state: string): string {
+  const authorizeUrl = new URL('https://kauth.kakao.com/oauth/authorize');
+  authorizeUrl.searchParams.set('client_id', clientId);
+  authorizeUrl.searchParams.set('redirect_uri', redirectUri);
+  authorizeUrl.searchParams.set('response_type', 'code');
+  authorizeUrl.searchParams.set('state', state);
+  return authorizeUrl.toString();
+}
+
+export interface VerifiedOAuthState {
+  valid: boolean;
+  mode: 'login' | 'link';
+  linkUserId?: number;
+}
+
+/**
+ * OAuth CSRF 방지 및 로그인/계정연결 모드 구분을 위한 HMAC-SHA256 서명 state 토큰을 생성합니다.
+ * - 형식: `${mode}.${linkUserId}.${timestampMs}.${randomNonceHex}.${hmacSha256Hex}` (유효기간 10분)
+ */
+export function createSignedOAuthState(
+  mode: 'login' | 'link' = 'login',
+  linkUserId?: number,
+  nowMs: number = Date.now()
+): string {
   const ts = String(nowMs);
   const nonce = crypto.randomBytes(12).toString('hex');
-  const payload = `${ts}.${nonce}`;
+  if (mode === 'link') {
+    if (!Number.isInteger(linkUserId) || Number(linkUserId) <= 0) {
+      throw new Error('카카오 계정 연결을 위한 유효한 사용자 ID가 필요합니다.');
+    }
+    const payload = `link.${Number(linkUserId)}.${ts}.${nonce}`;
+    const sig = crypto.createHmac('sha256', getOAuthStateSecret()).update(payload).digest('hex');
+    return `${payload}.${sig}`;
+  }
+  const uid = Number.isInteger(linkUserId) && Number(linkUserId) > 0 ? Number(linkUserId) : 0;
+  const payload = `login.${uid}.${ts}.${nonce}`;
   const sig = crypto.createHmac('sha256', getOAuthStateSecret()).update(payload).digest('hex');
   return `${payload}.${sig}`;
 }
 
 /**
  * 콜백으로 전달된 OAuth state 토큰의 형식·만료시간(10분)·HMAC 서명을 상수 시간 비교로 검증합니다.
+ * - 기존 3파트 포맷(`ts.nonce.sig`)과 신규 5파트 포맷(`mode.linkUserId.ts.nonce.sig`) 모두 안전 검증합니다.
  */
-export function verifySignedOAuthState(state: string, nowMs: number = Date.now()): boolean {
-  if (!state || typeof state !== 'string') return false;
+export function verifySignedOAuthState(
+  state: string,
+  nowMs: number = Date.now()
+): VerifiedOAuthState {
+  const invalidResult: VerifiedOAuthState = { valid: false, mode: 'login' };
+  if (!state || typeof state !== 'string') return invalidResult;
   const parts = state.split('.');
-  if (parts.length !== 3) return false;
-  const [tsStr, nonce, providedSig] = parts;
+
+  let mode: 'login' | 'link' = 'login';
+  let linkUserId: number | undefined;
+  let tsStr = '';
+  let nonce = '';
+  let providedSig = '';
+  let signedPayload = '';
+
+  if (parts.length === 3) {
+    // 기존 3파트 로그인 포맷 하위 호환 (`ts.nonce.sig`)
+    [tsStr, nonce, providedSig] = parts;
+    signedPayload = `${tsStr}.${nonce}`;
+  } else if (parts.length === 5) {
+    // 신규 5파트 포맷 (`mode.linkUserId.ts.nonce.sig`)
+    const [modeRaw, linkUserIdStr, tsPart, noncePart, sigPart] = parts;
+    if (modeRaw !== 'login' && modeRaw !== 'link') return invalidResult;
+    if (!/^\d{1,12}$/.test(linkUserIdStr)) return invalidResult;
+    const parsedUserId = Number(linkUserIdStr);
+    if (modeRaw === 'link') {
+      if (!Number.isInteger(parsedUserId) || parsedUserId <= 0) return invalidResult;
+      linkUserId = parsedUserId;
+    }
+    mode = modeRaw;
+    tsStr = tsPart;
+    nonce = noncePart;
+    providedSig = sigPart;
+    signedPayload = `${modeRaw}.${linkUserIdStr}.${tsStr}.${nonce}`;
+  } else {
+    return invalidResult;
+  }
+
   if (
     !/^\d{10,16}$/.test(tsStr) ||
     !/^[a-f0-9]{16,64}$/i.test(nonce) ||
     !/^[a-f0-9]{64}$/i.test(providedSig)
   ) {
-    return false;
+    return invalidResult;
   }
 
   const ts = Number(tsStr);
-  if (!Number.isFinite(ts)) return false;
+  if (!Number.isFinite(ts)) return invalidResult;
   const ageMs = nowMs - ts;
   // 시계 미세 오차(최대 60초) 외 미래 타임스탬프와 10분 초과 만료 토큰을 차단합니다.
   if (ageMs < -60_000 || ageMs > OAUTH_STATE_TTL_MS) {
-    return false;
+    return invalidResult;
   }
 
   const expectedSig = crypto
     .createHmac('sha256', getOAuthStateSecret())
-    .update(`${tsStr}.${nonce}`)
+    .update(signedPayload)
     .digest('hex');
 
   const providedBuf = Buffer.from(providedSig, 'hex');
   const expectedBuf = Buffer.from(expectedSig, 'hex');
-  if (providedBuf.length !== expectedBuf.length) return false;
-  return crypto.timingSafeEqual(providedBuf, expectedBuf);
+  if (providedBuf.length !== expectedBuf.length) return invalidResult;
+  if (!crypto.timingSafeEqual(providedBuf, expectedBuf)) return invalidResult;
+
+  return mode === 'link'
+    ? { valid: true, mode: 'link', linkUserId }
+    : { valid: true, mode: 'login' };
 }
 
 /**
@@ -174,9 +252,18 @@ function detectLocalLanIpv4(): string | null {
   return preferred192 || candidates[0] || null;
 }
 
-// 웹 자체 회원가입 (무료 체험 크레딧 자동 지급)
+// 웹 자체 회원가입 (무료 체험 크레딧 자동 지급 — 카카오 OAuth 활성 운영 시 어뷰징 방지 차단)
 authRouter.post('/signup', async (req, res) => {
   try {
+    if (isKakaoAuthConfigured() && process.env.ALLOW_PUBLIC_EMAIL_SIGNUP !== 'true') {
+      res.status(403).json({
+        success: false,
+        error:
+          '무료 체험 어뷰징 방지를 위해 신규 가입은 [카카오로 1초 시작하기]로만 가능합니다. 가입 후 [상점 설정]에서 직원·타 PC용 공용 아이디와 비밀번호를 설정해 사용하실 수 있습니다.',
+      });
+      return;
+    }
+
     const username = String(req.body?.username || '').trim();
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
@@ -313,6 +400,58 @@ authRouter.put('/settings', requireAuth, async (req: AuthenticatedRequest, res) 
   }
 });
 
+// 직원·타 PC 공용 로그인 아이디/비밀번호 1개 설정 (카카오 연동 및 구제로 Vendor ID 100% 보존)
+authRouter.put('/login-credentials', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const loginId = typeof req.body?.loginId === 'string' ? req.body.loginId.trim() : undefined;
+    const password = String(req.body?.password || '');
+
+    if (password.length < 6) {
+      res.status(400).json({
+        success: false,
+        error: '비밀번호는 6자 이상으로 입력해 주세요.',
+      });
+      return;
+    }
+
+    const passwordHash = await bcrypt.hash(password, 10);
+    const updated = await dbStore.updateLoginCredentials({
+      userId: req.authUser!.userId,
+      loginId,
+      passwordHash,
+    });
+
+    const token = issueAuthToken({
+      userId: updated.id,
+      username: updated.username,
+      role: updated.role,
+      purpose: 'web',
+    });
+
+    res.json({
+      success: true,
+      token,
+      user: updated,
+    });
+  } catch (err: any) {
+    const message = err?.message || '공용 로그인 정보 저장 중 오류가 발생했습니다.';
+    const statusCode = message.includes('이미 사용 중인')
+      ? 409
+      : message.includes('찾을 수 없습니다')
+        ? 404
+        : message.includes('보호된 슈퍼관리자') ||
+            message.includes('영문') ||
+            message.includes('kakao_') ||
+            message.includes('예약')
+          ? 400
+          : 500;
+    res.status(statusCode).json({
+      success: false,
+      error: message,
+    });
+  }
+});
+
 // 스마트폰 QR 페어링용 365일 자동로그인 토큰 및 전용 모바일 웹앱 주소 발급
 authRouter.post('/qr-token', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
@@ -363,11 +502,12 @@ authRouter.post('/qr-token', requireAuth, async (req: AuthenticatedRequest, res)
 
 // ==================== 카카오 OAuth 2.0 로그인 (구제로 동일 계정 통합) ====================
 
-// 클라이언트 로그인 화면에서 소셜 로그인 버튼 노출 여부를 판별하기 위한 프로바이더 상태 조회
+// 클라이언트 로그인 화면에서 소셜 로그인 버튼 및 일반 회원가입 노출 여부를 판별하기 위한 프로바이더 상태 조회
 authRouter.get('/providers', (_req, res) => {
   res.json({
     success: true,
     kakaoEnabled: isKakaoAuthConfigured(),
+    emailSignupEnabled: isPublicEmailSignupEnabled(),
   });
 });
 
@@ -384,17 +524,39 @@ authRouter.get('/kakao', (req, res) => {
     return;
   }
 
-  const state = createSignedOAuthState();
-  const authorizeUrl = new URL('https://kauth.kakao.com/oauth/authorize');
-  authorizeUrl.searchParams.set('client_id', clientId);
-  authorizeUrl.searchParams.set('redirect_uri', redirectUri);
-  authorizeUrl.searchParams.set('response_type', 'code');
-  authorizeUrl.searchParams.set('state', state);
+  const state = createSignedOAuthState('login');
+  const authorizeUrl = buildKakaoAuthorizeUrl(clientId, redirectUri, state);
 
-  res.redirect(302, authorizeUrl.toString());
+  res.redirect(302, authorizeUrl);
 });
 
-// 카카오 인가 코드 콜백 처리 -> 액세스 토큰 교환 -> 프로필 조회 -> 계정 통합 업서트 -> JWT 해시 리다이렉트
+// 기존 로그인 계정에 카카오 OAuth를 연결하기 위한 서명 인가 URL 생성
+authRouter.post('/kakao/link-url', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const { clientId, redirectUri } = getKakaoConfig(req);
+    if (!clientId) {
+      res.status(400).json({
+        success: false,
+        error: '카카오 로그인이 아직 설정되지 않았습니다.',
+      });
+      return;
+    }
+
+    const state = createSignedOAuthState('link', req.authUser!.userId);
+    const authorizeUrl = buildKakaoAuthorizeUrl(clientId, redirectUri, state);
+    res.json({
+      success: true,
+      authorizeUrl,
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      error: err?.message || '카카오 연결 주소 생성 중 오류가 발생했습니다.',
+    });
+  }
+});
+
+// 카카오 인가 코드 콜백 처리 -> 액세스 토큰 교환 -> 프로필 조회 -> 계정 연결 또는 통합 업서트 -> 리다이렉트
 authRouter.get('/kakao/callback', async (req, res) => {
   const frontendBase = resolveFrontendBase(req);
   const redirectWithError = (message: string) => {
@@ -418,7 +580,8 @@ authRouter.get('/kakao/callback', async (req, res) => {
       redirectWithError('카카오 인가 코드가 누락되었습니다. 다시 로그인해 주세요.');
       return;
     }
-    if (!verifySignedOAuthState(state)) {
+    const stateInfo = verifySignedOAuthState(state);
+    if (!stateInfo.valid) {
       redirectWithError('보안 검증(state)이 만료되었거나 유효하지 않습니다. 다시 로그인해 주세요.');
       return;
     }
@@ -488,12 +651,26 @@ authRouter.get('/kakao/callback', async (req, res) => {
       return;
     }
 
+    // 3-A) 기존 일반 계정에 카카오 계정 연결 모드 (`mode === 'link'`)
+    if (stateInfo.mode === 'link' && stateInfo.linkUserId) {
+      try {
+        await dbStore.linkKakaoToUser(stateInfo.linkUserId, kakaoId);
+      } catch (linkErr: any) {
+        const message =
+          linkErr?.message || '카카오 계정 연결 처리 중 오류가 발생했습니다. 다시 시도해 주세요.';
+        redirectWithError(message);
+        return;
+      }
+      res.redirect(302, `${frontendBase}/#kakaoLinked=1`);
+      return;
+    }
+
     const nickname = String(
       profile?.kakao_account?.profile?.nickname || profile?.properties?.nickname || ''
     ).trim();
     const email = String(profile?.kakao_account?.email || '').trim().toLowerCase();
 
-    // 3) 구제로 호환 아이디(kakao_${kakaoId}) 및 슈퍼관리자 권한 자동 통합 업서트
+    // 3-B) 구제로 호환 아이디(kakao_${kakaoId}) 및 슈퍼관리자 권한 자동 통합 업서트
     const { user, isNew } = await dbStore.upsertKakaoUser({
       kakaoId,
       nickname,
