@@ -152,4 +152,14 @@ REGION=asia-southeast1 && PROJECT_ID=$(gcloud config get-value project) && rm -r
 - **왜 Railway를 다시 설정할 필요가 없나요?**
   - `gcloud run deploy --image="$IMAGE"`에 `--set-env-vars`나 `--clear-env-vars`를 넣지 않으면 Cloud Run이 기존에 저장된 `VTON_WORKER_SECRET`을 100% 그대로 유지합니다.
   - 구제핏 백엔드(`serverlessNukkiService.ts`)는 별도의 `NUKKI_WORKER_URL`이 없어도 기존 `VTON_WORKER_URL`의 경로를 `/nukki`로 자동 치환하고 동일한 `VTON_WORKER_SECRET`으로 인증하므로 즉시 연동됩니다.
-  - 마지막 `curl -s "${SERVICE_URL}/health"` 응답에 `"ok": true`, `"pipelineLoaded": true`, `"nukkiModel": "birefnet-general"`이 출력되면 배포 성공입니다.
+  - 마지막 `curl -s "${SERVICE_URL}/health?warmup_nukki=1"` 응답에 `"nukkiEngine": "birefnet-general-gpu"`, `"nukkiProviders": ["CUDAExecutionProvider", ...]`가 출력되면 L4 GPU 가속 배포 성공입니다.
+
+---
+
+## 초고속 1~2분 패치 (이미 빌드된 가중치 이미지 재사용 — 15분 전체 재빌드 생략)
+
+이미 `birefnet-general` + `FASHN VTON` 가중치가 구워진 컨테이너 이미지가 Artifact Registry에 있는 상태에서 `app.py`나 `ldconfig` CUDA 설정만 빠르게 패치할 때 사용합니다. 현재 실행 중인 Cloud Run 이미지를 자동으로 베이스(`FROM`)로 삼아 **약 1~2분** 만에 업데이트합니다.
+
+```bash
+REGION=asia-southeast1 && PROJECT_ID=$(gcloud config get-value project) && BASE_IMAGE=$(gcloud run services describe gujefit-vton --region="$REGION" --format='value(spec.template.spec.containers[0].image)') && echo "베이스 이미지: $BASE_IMAGE" && rm -rf ~/gujefit-vton-patch && git clone --depth 1 https://github.com/youini07/gujefit.git ~/gujefit-vton-patch && cd ~/gujefit-vton-patch/gpu-worker/cloudrun && printf 'FROM %s\nRUN python -c '\''import glob, site; dirs=sorted(set(d for sp in site.getsitepackages() for d in glob.glob(sp + "/nvidia/*/lib"))); open("/etc/ld.so.conf.d/nvidia-pip.conf","w").write(chr(10).join(dirs)+chr(10)); print("ldconfig dirs:", len(dirs))'\'' && ldconfig\nCOPY app.py /app/app.py\n' "$BASE_IMAGE" > Dockerfile && IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/cloud-run-source-deploy/gujefit-vton:cuda-patch-$(date +%Y%m%d%H%M)" && gcloud builds submit --tag "$IMAGE" --timeout=10m . && gcloud run deploy gujefit-vton --image="$IMAGE" --region="$REGION" --gpu=1 --gpu-type=nvidia-l4 --no-gpu-zonal-redundancy --cpu=4 --memory=16Gi --concurrency=1 --min-instances=0 --max-instances=3 --timeout=180 --allow-unauthenticated --quiet && SERVICE_URL=$(gcloud run services describe gujefit-vton --region="$REGION" --format='value(status.url)') && echo "패치 완료: ${SERVICE_URL}" && curl -s "${SERVICE_URL}/health?warmup_nukki=1"
+```

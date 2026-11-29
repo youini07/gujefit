@@ -16,10 +16,13 @@
 from __future__ import annotations
 
 import base64
+import ctypes
+import glob
 import hmac
 import inspect
 import io
 import os
+import site
 import subprocess
 import sys
 import threading
@@ -59,7 +62,10 @@ class _VtonRuntimeState:
         # birefnet-general 누끼(배경제거) 세션 지연 초기화 상태 및 락
         self.nukki_session: Any = None
         self.nukki_lock = threading.Lock()
-        self.nukki_engine: str = "birefnet-general-gpu"
+        self.nukki_engine: str = "uninitialized"
+        self.nukki_providers: list[str] = []
+        self.nukki_cuda_warning: str = ""
+        self.cuda_libs_preloaded: bool = False
 
 
 _state = _VtonRuntimeState()
@@ -128,10 +134,73 @@ def _load_pipeline() -> None:
         )
 
 
+def _preload_nvidia_cuda_libs() -> None:
+    """
+    python:3.11-slim 컨테이너에서 onnxruntime-gpu가 PyTorch 내장 CUDA/cuDNN 공유 라이브러리(.so)를
+    찾지 못해 CPUExecutionProvider로 조용히 폴백하는 문제를 방지하기 위해 사전에 전역 로드합니다.
+    """
+    if _state.cuda_libs_preloaded:
+        return
+    _state.cuda_libs_preloaded = True
+
+    warnings: list[str] = []
+
+    # 1) onnxruntime 공식 DLL/SO 선로드 API 우선 시도 (1.20+ 지원)
+    try:
+        import onnxruntime as ort
+
+        preload_fn = getattr(ort, "preload_dlls", None)
+        if callable(preload_fn):
+            try:
+                preload_fn(cuda=True, cudnn=True)
+            except TypeError:
+                preload_fn()
+            print("[GujefitNukki] onnxruntime.preload_dlls() 호출 완료")
+    except Exception as exc:
+        warnings.append(f"preload_dlls:{exc}")
+
+    # 2) site-packages/nvidia/*/lib 하위 핵심 .so를 의존성 순서대로 RTLD_GLOBAL 선로드
+    preferred_subpkgs = [
+        "nvjitlink",
+        "cuda_runtime",
+        "cublas",
+        "cufft",
+        "curand",
+        "cusparse",
+        "cusolver",
+        "cuda_nvrtc",
+        "cudnn",
+    ]
+    search_roots = list(dict.fromkeys([*site.getsitepackages(), "/usr/local/lib/python3.11/site-packages"]))
+    loaded_count = 0
+    seen_realpaths: set[str] = set()
+
+    for subpkg in preferred_subpkgs:
+        for root in search_roots:
+            lib_dir = os.path.join(root, "nvidia", subpkg, "lib")
+            if not os.path.isdir(lib_dir):
+                continue
+            for so_path in sorted(glob.glob(os.path.join(lib_dir, "*.so*"))):
+                real = os.path.realpath(so_path)
+                if real in seen_realpaths or not os.path.isfile(real):
+                    continue
+                seen_realpaths.add(real)
+                try:
+                    ctypes.CDLL(so_path, mode=ctypes.RTLD_GLOBAL)
+                    loaded_count += 1
+                except OSError:
+                    # 일부 선택 라이브러리/심볼릭 링크 실패는 무시하고 다음 파일 진행
+                    pass
+
+    print(f"[GujefitNukki] NVIDIA CUDA/cuDNN 공유 라이브러리 선로드 완료: {loaded_count}개")
+    if warnings:
+        _state.nukki_cuda_warning = "; ".join(warnings)
+
+
 def _get_nukki_session() -> Any:
     """
     birefnet-general 배경 제거(누끼) 세션을 최초 요청 시 1회 지연 초기화합니다.
-    - 컨테이너 기동 시 VTON 선로딩 시간은 유지하고, 누끼 요청이 처음 들어올 때 L4 GPU(CUDA)에 적재합니다.
+    - ONNX Runtime이 L4 GPU(CUDAExecutionProvider)를 실제 사용 중인지 inner_session.get_providers()로 검증합니다.
     - CUDA 초기화에 실패하는 예외 환경에서도 CPUExecutionProvider로 안전 폴백합니다.
     """
     if _state.nukki_session is not None:
@@ -142,6 +211,9 @@ def _get_nukki_session() -> Any:
             return _state.nukki_session
 
         t0 = time.time()
+        _preload_nvidia_cuda_libs()
+
+        import onnxruntime as ort
         from rembg import new_session
 
         use_cuda = torch.cuda.is_available()
@@ -152,22 +224,46 @@ def _get_nukki_session() -> Any:
         )
         try:
             session = new_session("birefnet-general", providers=providers)
-            _state.nukki_engine = (
-                "birefnet-general-gpu" if use_cuda else "birefnet-general-cpu"
-            )
         except Exception as cuda_exc:
+            _state.nukki_cuda_warning = f"CUDA 세션 초기화 예외: {cuda_exc}"
             print(
                 f"[GujefitNukki] CUDA 세션 초기화 실패, CPUExecutionProvider로 폴백합니다: {cuda_exc}"
             )
             session = new_session(
                 "birefnet-general", providers=["CPUExecutionProvider"]
             )
-            _state.nukki_engine = "birefnet-general-cpu"
+
+        # onnxruntime이 조용히 CPU로 폴백했는지 실제 활성 프로바이더로 엄격히 판별
+        inner_session = getattr(session, "inner_session", None)
+        active_providers: list[str] = []
+        if inner_session is not None and hasattr(inner_session, "get_providers"):
+            try:
+                active_providers = list(inner_session.get_providers())
+            except Exception:
+                active_providers = []
+
+        cuda_active = "CUDAExecutionProvider" in active_providers
+        _state.nukki_providers = active_providers
+        _state.nukki_engine = (
+            "birefnet-general-gpu" if cuda_active else "birefnet-general-cpu"
+        )
+        if use_cuda and not cuda_active:
+            avail = []
+            try:
+                avail = list(ort.get_available_providers())
+            except Exception:
+                pass
+            _state.nukki_cuda_warning = (
+                f"CUDAExecutionProvider 미활성(실제={active_providers}, 가용={avail}, ort={getattr(ort, '__version__', '?')})"
+            )
+            print(f"[GujefitNukki] ⚠️ {_state.nukki_cuda_warning}")
+        elif cuda_active:
+            _state.nukki_cuda_warning = ""
 
         _state.nukki_session = session
         elapsed = round(time.time() - t0, 2)
         print(
-            f"[GujefitNukki] birefnet-general 세션 준비 완료 ({elapsed}s) | engine={_state.nukki_engine}"
+            f"[GujefitNukki] birefnet-general 세션 준비 완료 ({elapsed}s) | engine={_state.nukki_engine} | providers={_state.nukki_providers}"
         )
         return _state.nukki_session
 
@@ -540,8 +636,15 @@ def _run_nukki_sync(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
 
 @app.get("/health")
 @app.get("/")
-async def health_check() -> dict[str, Any]:
-    """Google Cloud Run Startup/Liveness 헬스체크 및 브라우저 상태 확인용 엔드포인트입니다."""
+async def health_check(request: Request) -> dict[str, Any]:
+    """
+    Google Cloud Run Startup/Liveness 헬스체크 및 브라우저 상태 확인용 엔드포인트입니다.
+    - `?warmup_nukki=1`을 전달하면 birefnet-general 세션을 즉시 로드해 실제 CUDAExecutionProvider 활성 여부를 검증합니다.
+    """
+    warmup_flag = str(request.query_params.get("warmup_nukki") or "").strip().lower()
+    if warmup_flag in ("1", "true", "yes"):
+        await run_in_threadpool(_get_nukki_session)
+
     return {
         "ok": True,
         "service": SERVICE_NAME,
@@ -550,6 +653,9 @@ async def health_check() -> dict[str, Any]:
         "pipelineLoaded": bool(_state.pipeline is not None),
         "nukkiModel": "birefnet-general",
         "nukkiLoaded": bool(_state.nukki_session is not None),
+        "nukkiEngine": _state.nukki_engine,
+        "nukkiProviders": _state.nukki_providers,
+        "nukkiCudaWarning": _state.nukki_cuda_warning or None,
     }
 
 

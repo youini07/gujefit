@@ -60,7 +60,12 @@ RUN pip install --no-cache-dir "rembg" \
 
 # 약 973MB birefnet-general 가중치를 /opt/u2net에 사전 다운로드 내장 (콜드스타트 외부 다운로드 0초)
 # - 빌드 머신에는 GPU가 없으므로 CPUExecutionProvider로 가중치 파일만 캐싱하고, 런타임 L4 GPU에서는 CUDAExecutionProvider로 기동합니다.
-RUN mkdir -p /opt/u2net \
+# - python:3.11-slim 환경에서 onnxruntime-gpu가 PyTorch 내장 CUDA/cuDNN(.so)을 찾지 못해 CPU로 조용히 폴백하는 현상을 원천 차단하기 위해
+#   site-packages/nvidia/*/lib 경로를 /etc/ld.so.conf.d/nvidia-pip.conf에 등록하고 ldconfig를 실행합니다.
+RUN python -c "import glob, site; dirs = sorted(set(d for sp in site.getsitepackages() for d in glob.glob(sp + '/nvidia/*/lib'))); open('/etc/ld.so.conf.d/nvidia-pip.conf', 'w').write('\n'.join(dirs) + '\n'); print('[DockerBuild] registered nvidia lib dirs:', len(dirs), dirs)" \
+    && ldconfig \
+    && python -c "import onnxruntime as ort; print('[DockerBuild] onnxruntime:', ort.__version__, ort.get_available_providers())" \
+    && mkdir -p /opt/u2net \
     && python -c "from rembg import new_session; new_session('birefnet-general', providers=['CPUExecutionProvider']); print('birefnet-general cached')"
 
 # 앱 코드는 마지막에 복사해 코드만 수정할 때 무거운 가중치 레이어 캐시를 재사용

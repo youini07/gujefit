@@ -9,7 +9,8 @@
  * 3) 크레딧 차감 없이 100% 무료로 동작하며, 워커 장애·미연동·타임아웃 시 프론트엔드 브라우저 폴백으로 안전하게 넘깁니다.
  */
 
-const NUKKI_TIMEOUT_MS = 22_000;
+// L4 GPU 웜 상태에서는 1~2초 내 응답하며, 콜드스타트(컨테이너 기동 + 모델 적재) 여유를 위해 35초 상한 적용
+const NUKKI_TIMEOUT_MS = 35_000;
 // Cloud Run 워커에 /nukki 엔드포인트가 아직 미배포(404)된 경우 5분간 불필요한 왕복을 차단하는 회로 차단기
 const NUKKI_404_COOLDOWN_MS = 5 * 60 * 1000;
 let nukkiNotFoundUntilMs = 0;
@@ -117,7 +118,7 @@ export async function runServerlessNukkiOnServer(
     headers.Authorization = `Bearer ${workerSecret}`;
   }
 
-  // VTON 지연로딩 적용으로 누끼 전용 콜드스타트가 단축되어 22초 타임아웃으로 빠르게 폴백 제어
+  // L4 GPU 웜 상태에서는 1~2초 내 응답하며, 콜드스타트 여유를 위해 35초 타임아웃으로 제어
   const controller = new AbortController();
   const timeoutHandle = setTimeout(() => controller.abort(), NUKKI_TIMEOUT_MS);
 
@@ -142,9 +143,11 @@ export async function runServerlessNukkiOnServer(
 
     if (response.status === 404) {
       nukkiNotFoundUntilMs = Date.now() + NUKKI_404_COOLDOWN_MS;
+      const elapsedMs = Date.now() - startedAt;
+      console.warn(`[ServerlessNukki] HTTP 404 미배포 감지 (${elapsedMs}ms) — 5분 쿨다운 활성화`);
       return {
         success: false,
-        elapsedMs: Date.now() - startedAt,
+        elapsedMs,
         error:
           parsed?.error ||
           'GPU 누끼 엔드포인트(/nukki)가 아직 배포되지 않았습니다 (HTTP 404). 5분간 자동 호출을 일시 중단합니다.',
@@ -152,9 +155,11 @@ export async function runServerlessNukkiOnServer(
     }
 
     if (response.status === 401 || response.status === 403) {
+      const elapsedMs = Date.now() - startedAt;
+      console.warn(`[ServerlessNukki] 인증 실패 HTTP ${response.status} (${elapsedMs}ms)`);
       return {
         success: false,
-        elapsedMs: Date.now() - startedAt,
+        elapsedMs,
         error:
           parsed?.error ||
           'GPU 누끼 워커 인증 시크릿(VTON_WORKER_SECRET)이 일치하지 않습니다.',
@@ -166,33 +171,43 @@ export async function runServerlessNukkiOnServer(
     }
 
     if (!response.ok || !parsed?.success || !parsed?.imageBase64) {
+      const elapsedMs = Date.now() - startedAt;
       const detail =
         parsed?.error ||
         (rawText ? rawText.slice(0, 220) : `HTTP ${response.status} 응답 오류`);
+      console.warn(`[ServerlessNukki] 실패 HTTP ${response.status} (${elapsedMs}ms): ${detail}`);
       return {
         success: false,
-        elapsedMs: Date.now() - startedAt,
+        elapsedMs,
         error: `GPU 누끼 처리 실패: ${detail}`,
       };
     }
 
     const mimeType = String(parsed.mimeType || 'image/jpeg').trim() || 'image/jpeg';
     const outBase64 = stripDataUrlPrefix(String(parsed.imageBase64));
+    const elapsedMs = Date.now() - startedAt;
+    const engine = String(parsed.engine || 'birefnet-general-gpu');
+    console.log(
+      `[ServerlessNukki] 성공 (${elapsedMs}ms, worker=${parsed.elapsedSec ?? '?'}s) | engine=${engine} | gpu=${parsed.gpu ?? '?'}`
+    );
 
     return {
       success: true,
       dataUrl: `data:${mimeType};base64,${outBase64}`,
-      engine: String(parsed.engine || 'birefnet-general-gpu'),
-      elapsedMs: Date.now() - startedAt,
+      engine,
+      elapsedMs,
     };
   } catch (err: any) {
     const elapsedMs = Date.now() - startedAt;
     const isAbort = err?.name === 'AbortError' || /abort/i.test(String(err?.message || ''));
+    console.warn(
+      `[ServerlessNukki] ${isAbort ? '타임아웃(35초)' : '통신 오류'} (${elapsedMs}ms): ${err?.message || err}`
+    );
     return {
       success: false,
       elapsedMs,
       error: isAbort
-        ? 'GPU 누끼 워커 응답 시간이 초과되었습니다(22초). 브라우저 엔진으로 자동 전환됩니다.'
+        ? 'GPU 누끼 워커 응답 시간이 초과되었습니다(35초). 브라우저 엔진으로 자동 전환됩니다.'
         : `GPU 누끼 워커 통신 오류: ${err?.message || '알 수 없는 네트워크 오류'}`,
     };
   } finally {
