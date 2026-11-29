@@ -249,6 +249,9 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
   const standardCreditCost = status?.credits?.standard ?? 1;
   const premiumCreditCost = status?.credits?.premium ?? 2;
   const vtonConfigured = status?.vtonConfigured ?? false;
+  // 스탠다드 VTON 워커 미연동 시 불필요한 API 호출과 에러 토스트를 방지하기 위한 가드 상태
+  const isStandardUnavailable =
+    activeTrack === 'standard_vton' && Boolean(status) && !vtonConfigured;
 
   const filteredArchives = useMemo(() => {
     if (gender === '남성' || gender === '여성') {
@@ -301,6 +304,8 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
   const handleGenerate = async () => {
     if (generatingTrack) return;
     const trackToRun = activeTrack;
+    // 워커 미연동 상태에서 스탠다드 요청이 전송되어 에러 토스트가 노출되지 않도록 사전 차단
+    if (trackToRun === 'standard_vton' && status && !vtonConfigured) return;
     const startedAt = Date.now();
     setGeneratingTrack(trackToRun);
 
@@ -505,7 +510,12 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
                     {
                       key: 'standard_vton' as const,
                       title: '스탠다드 VTON',
-                      sub: `${standardCreditCost}크레딧 · 빠름/저원가`,
+                      sub:
+                        status && !vtonConfigured
+                          ? isAdmin
+                            ? '미연동 · 워커 설정 필요'
+                            : '연결 준비 중'
+                          : `${standardCreditCost}크레딧 · 빠름/저원가`,
                       icon: Zap,
                     },
                     {
@@ -542,12 +552,14 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
               {/* 선택된 트랙별 옵션 컨트롤 */}
               {activeTrack === 'standard_vton' ? (
                 <div className="space-y-4">
+                  {/* 일반 셀러에게는 내부 환경변수·인프라 명칭을 노출하지 않고 역할별로 안내 분리 */}
                   {status && !vtonConfigured && (
                     <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900 flex items-start gap-2 leading-relaxed">
                       <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                       <span>
-                        서버리스 GPU 워커(VTON_WORKER_URL) 연결 후 활성화됩니다.
-                        gpu-worker/README.md를 참고해 Modal 무료 크레딧으로 3분 만에 연결할 수 있습니다.
+                        {isAdmin
+                          ? '서버리스 GPU 워커(VTON_WORKER_URL) 연결 후 활성화됩니다. gpu-worker/cloudrun/README.md를 참고해 Google Cloud Run L4 GPU를 3분 만에 연결할 수 있습니다.'
+                          : '스탠다드 VTON 엔진 연결 준비 중입니다. 현재는 [프리미엄 실사] 탭을 이용해 주세요.'}
                       </span>
                     </div>
                   )}
@@ -738,15 +750,21 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
               )}
             </div>
 
-            {/* 좌측 하단 생성 버튼 (다크 슬레이트) */}
+            {/* 좌측 하단 생성 버튼 (다크 슬레이트 / 워커 미연동 시 안전 비활성화) */}
             <button
               type="button"
-              disabled={generatingTrack !== null}
+              disabled={generatingTrack !== null || isStandardUnavailable}
               onClick={() => void handleGenerate()}
-              className="w-full min-h-12 py-3 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+              className={`w-full min-h-12 py-3 px-4 rounded-xl text-sm font-bold flex items-center justify-center gap-2 transition-colors ${
+                isStandardUnavailable
+                  ? 'bg-slate-100 border border-slate-200 text-slate-400 cursor-not-allowed'
+                  : 'bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white cursor-pointer'
+              }`}
             >
               {generatingTrack !== null ? (
                 <RefreshCw className="w-4 h-4 animate-spin text-emerald-400 shrink-0" />
+              ) : isStandardUnavailable ? (
+                <Clock className="w-4 h-4 text-slate-400 shrink-0" />
               ) : activeTrack === 'standard_vton' ? (
                 <Zap className="w-4 h-4 text-emerald-400 shrink-0" />
               ) : (
@@ -757,9 +775,13 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
                   ? '스탠다드 VTON 합성 중 (약 5~15초)...'
                   : generatingTrack === 'premium_gemini'
                     ? '프리미엄 실사 합성 중 (약 10~20초)...'
-                    : activeTrack === 'standard_vton'
-                      ? `스탠다드 VTON ${standardResult ? '다시 ' : ''}생성하기 (${standardCreditCost}크레딧)`
-                      : `프리미엄 실사 ${premiumResult ? '다시 ' : ''}생성하기 (${premiumCreditCost}크레딧)`}
+                    : isStandardUnavailable
+                      ? isAdmin
+                        ? 'GPU 워커 미연동 (연결 후 생성 가능)'
+                        : '스탠다드 VTON 연결 준비 중'
+                      : activeTrack === 'standard_vton'
+                        ? `스탠다드 VTON ${standardResult ? '다시 ' : ''}생성하기 (${standardCreditCost}크레딧)`
+                        : `프리미엄 실사 ${premiumResult ? '다시 ' : ''}생성하기 (${premiumCreditCost}크레딧)`}
               </span>
             </button>
           </div>
@@ -870,13 +892,15 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
                 </div>
               )}
 
-              {singleResult && !hasBothResults && (
-                <p className="text-[11px] text-slate-500">
-                  {singleResult.track === 'premium_gemini'
-                    ? '스탠다드 VTON 탭에서도 생성하면 원본과 함께 3열로 나란히 비교할 수 있습니다.'
-                    : '프리미엄 실사 탭에서도 생성하면 원본과 함께 3열로 나란히 비교할 수 있습니다.'}
-                </p>
-              )}
+              {singleResult &&
+                !hasBothResults &&
+                (vtonConfigured || singleResult.track === 'standard_vton') && (
+                  <p className="text-[11px] text-slate-500">
+                    {singleResult.track === 'premium_gemini'
+                      ? '스탠다드 VTON 탭에서도 생성하면 원본과 함께 3열로 나란히 비교할 수 있습니다.'
+                      : '프리미엄 실사 탭에서도 생성하면 원본과 함께 3열로 나란히 비교할 수 있습니다.'}
+                  </p>
+                )}
             </div>
 
             {/* 우측 하단 액션 푸터 */}

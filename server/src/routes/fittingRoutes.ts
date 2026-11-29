@@ -166,10 +166,13 @@ fittingRouter.post('/generate', requireAuth, async (req: AuthenticatedRequest, r
     let selectedBaseModel: ArchivedFittingModel | null = null;
     if (track === 'standard_vton') {
       if (!isServerlessVtonConfigured()) {
+        // 관리자(admin)에게는 Cloud Run 배포 안내를, 일반 셀러에게는 깔끔한 서비스 준비 안내만 노출합니다.
+        const isAdmin = req.authUser!.role === 'admin';
         res.status(400).json({
           success: false,
-          error:
-            '스피드 VTON 워커(VTON_WORKER_URL)가 아직 연결되지 않았습니다. 프로젝트의 gpu-worker/README.md 가이드에 따라 Modal 무료 GPU 워커를 배포하고 Railway 변수(VTON_WORKER_URL)에 등록하거나, [프리미엄 실사] 트랙을 이용해 주세요.',
+          error: isAdmin
+            ? '서버리스 GPU 워커(VTON_WORKER_URL)가 아직 연결되지 않았습니다. gpu-worker/cloudrun/README.md 안내에 따라 Google Cloud Run L4 GPU를 배포한 뒤 Railway에 연결해 주세요.'
+            : '스탠다드 VTON 엔진 연결 준비 중입니다. 현재는 [프리미엄 실사] 탭을 이용해 주세요.',
         });
         return;
       }

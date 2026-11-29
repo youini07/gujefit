@@ -1,0 +1,60 @@
+# [gpu-worker/cloudrun/Dockerfile]
+# 구제핏(GUJEFIT) Track 1 — Google Cloud Run 서버리스 NVIDIA L4 GPU (FASHN VTON v1.5) 컨테이너 이미지
+#
+# 왜 빌드 시점에 ~2GB 모델 가중치를 이미지에 사전 내장하는가:
+# - Cloud Run 서버리스(--min-instances=0)는 유휴 시 인스턴스를 0개로 완전 절전하므로,
+#   런타임에 외부에서 가중치를 매번 받으면 콜드스타트가 2~3분으로 길어지고 네트워크 장애 위험이 생깁니다.
+# - 이미지 빌드 단계에서 /opt/fashn_weights에 미리 구워두면 콜드스타트 시 외부 다운로드 0초로
+#   L4 GPU VRAM에 즉시 적재되어 안정적으로 빠른 응답을 보장합니다.
+
+FROM python:3.11-slim
+
+ENV FASHN_WEIGHTS_DIR=/opt/fashn_weights \
+    FASHN_REPO_DIR=/opt/fashn-vton-1.5 \
+    PORT=8080 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+
+WORKDIR /app
+
+# OpenCV / Pillow / Git 실행에 필요한 최소 시스템 라이브러리 설치
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git \
+    libgl1 \
+    libglib2.0-0 \
+    libgomp1 \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# --no-build-isolation 편집 모드 설치 안정성을 위해 빌드 도구 선설치
+RUN pip install --no-cache-dir --upgrade pip setuptools wheel
+
+# Google Cloud Run L4 GPU (CUDA 12.4 호환) PyTorch 설치
+RUN pip install --no-cache-dir \
+    torch \
+    torchvision \
+    --index-url https://download.pytorch.org/whl/cu124
+
+# FastAPI 웹 서버 및 ONNX GPU / 이미지 처리 라이브러리 설치
+RUN pip install --no-cache-dir \
+    onnxruntime-gpu \
+    fastapi \
+    "uvicorn[standard]" \
+    requests \
+    pillow
+
+# 공식 FASHN VTON v1.5 (Apache 2.0) 저장소 클론 및 패키지 설치
+RUN git clone --depth 1 https://github.com/fashn-AI/fashn-vton-1.5.git /opt/fashn-vton-1.5 \
+    && pip install --no-cache-dir --no-build-isolation -e /opt/fashn-vton-1.5
+
+# 약 2GB 모델 가중치를 이미지에 사전 내장 (콜드스타트 외부 다운로드 0초)
+RUN mkdir -p /opt/fashn_weights \
+    && python /opt/fashn-vton-1.5/scripts/download_weights.py --weights-dir /opt/fashn_weights
+
+# 앱 코드는 마지막에 복사해 코드만 수정할 때 무거운 가중치 레이어 캐시를 재사용
+COPY app.py /app/app.py
+
+EXPOSE 8080
+
+# L4 GPU VRAM 안전성을 위해 단일 워커 프로세스(--workers 1)로 실행
+CMD ["sh", "-c", "uvicorn app:app --host 0.0.0.0 --port ${PORT:-8080} --workers 1"]
