@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, BookmarkPlus, Check, Clock, Layers,
-  RefreshCw, Sparkles, Trash2, UserCheck, X, Zap,
+  AlertTriangle, BookmarkPlus, Check, ChevronDown, ChevronUp, Clock, Layers,
+  RefreshCw, SlidersHorizontal, Sparkles, Trash2, UserCheck, X, Zap,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import type {
-  AiFittingOptions, ArchivedFittingModel, FittingStatusResponse,
-  FittingTrack, GarmentVolumeTier, ProductItem, VtonRecipeKey,
+  AiFittingOptions, ArchivedFittingModel, FittingAgeGroupKey, FittingBackgroundKey,
+  FittingEthnicityKey, FittingFramingKey, FittingPoseStyleKey, FittingStatusResponse,
+  FittingStylingMoodKey, FittingTrack, GarmentVolumeTier, ProductItem, VtonRecipeKey,
 } from '../../shared/types';
 import { useToast } from './ToastContext';
 
@@ -28,10 +29,8 @@ interface FittingTrackResult {
   volumeTier?: GarmentVolumeTier;
 }
 
-type GenerateFittingResponse = Partial<FittingTrackResult> & {
-  imageUrl: string;
-  fittingCredits?: number;
-};
+type GenerateFittingResponse = Partial<FittingTrackResult> & { imageUrl: string; fittingCredits?: number };
+type BodyTypeKey = AiFittingOptions['bodyType'];
 
 const VTON_RECIPE_OPTIONS: Array<{ value: VtonRecipeKey; label: string }> = [
   { value: 'balanced_flat', label: '기본 균형 (30스텝 · 추천)' },
@@ -41,69 +40,139 @@ const VTON_RECIPE_OPTIONS: Array<{ value: VtonRecipeKey; label: string }> = [
   { value: 'structured_hanger', label: '옷걸이 촬영 최적화 (36스텝)' },
 ];
 
-const BODY_TYPE_OPTIONS: Array<{ value: AiFittingOptions['bodyType']; label: string }> = [
-  { value: 'level_1', label: '1단계 · 슬렌더 마른 체형' },
-  { value: 'level_2', label: '2단계 · 슬림 스탠다드 (추천)' },
-  { value: 'level_3', label: '3단계 · 내추럴 표준 체형' },
-  { value: 'level_4', label: '4단계 · 탄탄한 세미 애슬레틱' },
-  { value: 'level_5', label: '5단계 · 볼륨 / 머슬 체형' },
+// 성별에 따라 체형 실루엣 뉘앙스가 다르므로 여성/남성 라벨을 분리해 오해를 방지합니다.
+const FEMALE_BODY_TYPE_OPTIONS: Array<{ value: BodyTypeKey; label: string }> = [
+  { value: 'level_1', label: 'Lv.1 리니어 슬렌더핏 (마른 모델핏)' },
+  { value: 'level_2', label: 'Lv.2 슬렌더 모델핏 (기본)' },
+  { value: 'level_3', label: 'Lv.3 슬림 스탠다드핏' },
+  { value: 'level_4', label: 'Lv.4 세미 글래머' },
+  { value: 'level_5', label: 'Lv.5 글래머 (핫걸 와이드 스트릿 · S라인)' },
 ];
 
-const BG_THEME_OPTIONS: Array<{
-  value: AiFittingOptions['backgroundTheme'];
-  label: string;
-  shortLabel: string;
-}> = [
-  { value: 'minimal_studio', label: '화이트 미니멀 호리존', shortLabel: '화이트 호리존' },
-  { value: 'warm_wood', label: '우드·아이보리 편집샵', shortLabel: '우드 편집샵' },
-  { value: 'street_daylight', label: '성수·한남 데이라이트 거리', shortLabel: '데이라이트 거리' },
-  { value: 'concrete_loft', label: '모던 콘크리트 로프트', shortLabel: '콘크리트 로프트' },
-  { value: 'mirror_room', label: '감성 드레스룸', shortLabel: '드레스룸' },
+const MALE_BODY_TYPE_OPTIONS: Array<{ value: BodyTypeKey; label: string }> = [
+  { value: 'level_1', label: 'Lv.1 리니어 슬렌더핏 (마른 모델핏)' },
+  { value: 'level_2', label: 'Lv.2 슬림 모델핏 (기본)' },
+  { value: 'level_3', label: 'Lv.3 내추럴 스탠다드핏' },
+  { value: 'level_4', label: 'Lv.4 애슬레틱 세미머슬핏' },
+  { value: 'level_5', label: 'Lv.5 탄탄 머슬핏' },
 ];
 
-const STYLING_MOOD_OPTIONS: Array<{ value: AiFittingOptions['stylingMood']; label: string }> = [
-  { value: 'auto', label: '상의 컬러 맞춤 자동 코디' },
-  { value: 'clean_minimal', label: '클린 미니멀 슬랙스' },
-  { value: 'street_casual', label: '스트릿 와이드 데님' },
-  { value: 'amekaji_vintage', label: '아메카지 치노/생지' },
-  { value: 'preppy_classic', label: '프레피 클래식' },
+const BG_OPTION_GROUPS: Array<{ groupLabel: string; options: Array<{ value: FittingBackgroundKey; label: string }> }> = [
+  {
+    groupLabel: '추천 / 랜덤',
+    options: [
+      { value: 'home_mirror', label: '실내 · 개인 옷방 (기본)' },
+      { value: 'ai_recommend', label: '자동 · 의류 스타일 맞춤 추천' },
+      { value: 'indoor_outdoor_random', label: '랜덤 · 실내/실외 전체 랜덤' },
+    ],
+  },
+  {
+    groupLabel: '실내',
+    options: [
+      { value: 'fitting_room', label: '실내 · 편집샵 쇼룸' },
+      { value: 'cafe_lounge', label: '실내 · 감성 카페' },
+      { value: 'concrete_studio', label: '실내 · 콘크리트 스튜디오' },
+      { value: 'studio', label: '실내 · 화이트/베이지 벽면' },
+      { value: 'daylight', label: '실내 · 자연광 창가 옷방' },
+    ],
+  },
+  {
+    groupLabel: '실외 (거리 골목 벽면)',
+    options: [
+      { value: 'seongsu_concrete', label: '실외 · 성수동 (시멘트 벽면)' },
+      { value: 'hongdae_alley', label: '실외 · 홍대/연남 (벽돌 골목)' },
+      { value: 'garosugil_wall', label: '실외 · 가로수길 (쇼룸 외벽)' },
+      { value: 'hannam_terrace', label: '실외 · 한남/청담 (부티크 거리)' },
+      { value: 'outdoor_random', label: '실외 · 핫플 거리 랜덤' },
+    ],
+  },
+];
+
+// 실외 거리 배경에서는 거울 셀카 구도가 성립하지 않으므로 일반 스냅 자동 전환 기준 집합을 둡니다.
+const OUTDOOR_BG_KEYS = new Set<FittingBackgroundKey>([
+  'seongsu_concrete', 'hongdae_alley', 'garosugil_wall', 'hannam_terrace', 'outdoor_random',
+]);
+
+// 베이스 모델 뱅크 저장 시 13종 정식 배경 + 레거시 별칭 키 모두 깔끔한 라벨로 매핑합니다.
+const BG_LABELS: Record<FittingBackgroundKey, string> = {
+  home_mirror: '개인 옷방', ai_recommend: '스타일 맞춤 추천', indoor_outdoor_random: '실내외 랜덤',
+  fitting_room: '편집샵 쇼룸', cafe_lounge: '감성 카페', concrete_studio: '콘크리트 스튜디오',
+  studio: '화이트/베이지 벽면', daylight: '자연광 창가 옷방', seongsu_concrete: '성수동 시멘트',
+  hongdae_alley: '홍대/연남 골목', garosugil_wall: '가로수길 쇼룸', hannam_terrace: '한남/청담 거리',
+  outdoor_random: '핫플 거리 랜덤', minimal_studio: '화이트 호리존', warm_wood: '편집샵 쇼룸',
+  street_daylight: '데이라이트 거리', concrete_loft: '콘크리트 스튜디오', mirror_room: '개인 옷방',
+};
+
+const FRAMING_OPTIONS: Array<{ value: FittingFramingKey; label: string }> = [
+  { value: 'neck_down', label: '일반 스냅샷 (남이 찍어준 구도)' },
+  { value: 'mirror_selfie', label: '거울 셀카샷 (실내 전용)' },
+];
+
+const STYLING_MOOD_OPTIONS: Array<{ value: FittingStylingMoodKey; label: string }> = [
+  { value: 'auto', label: '자동 · 오버핏 스트릿 중심 + 클래식 맞춤 (기본)' },
+  { value: 'street_wide', label: '오버핏 스트릿 · 힙합 와이드 (배기 데님 · 카고)' },
+  { value: 'blokecore', label: '블로코어 (Blokecore) · 스포티 스트릿' },
+  { value: 'gorpcore_work', label: '고프코어 · 아메카지 워크 (파라슈트 · 퍼티그)' },
+  { value: 'modern_classic', label: '모던 클래식 · 시티보이 (와이드 슬랙스 · 생지)' },
+];
+
+const ZIPPER_OPTIONS: Array<{ value: AiFittingOptions['zipperState']; label: string }> = [
+  { value: 'auto', label: '자동 맞춤' },
+  { value: 'closed', label: '잠금 유지' },
+  { value: 'open', label: '자연 오픈' },
+];
+
+const POSE_STYLE_OPTIONS: Array<{ value: FittingPoseStyleKey; label: string; shortLabel: string }> = [
+  { value: 'auto', label: '자동 · 스트릿/일상 스냅 순환', shortLabel: '자동 포즈' },
+  { value: 'calm_lookbook', label: '차분한 정면 룩북', shortLabel: '정면 룩북' },
+  { value: 'candid_snap', label: '자연스러운 일상 스냅', shortLabel: '일상 스냅' },
+  { value: 'relaxed_pocket', label: '여유로운 포켓·뒷짐', shortLabel: '포켓·뒷짐' },
+  { value: 'trendy_street', label: '감각적인 스트릿 스냅', shortLabel: '스트릿 스냅' },
+];
+
+const ETHNICITY_OPTIONS: Array<{ value: FittingEthnicityKey; label: string }> = [
+  { value: 'korean', label: '한국인' },
+  { value: 'east_asian', label: '동아시아인' },
+  { value: 'caucasian', label: '서양인' },
+  { value: 'black', label: '흑인' },
+];
+
+const AGE_GROUP_OPTIONS: Array<{ value: FittingAgeGroupKey; label: string; shortLabel: string }> = [
+  { value: '20s30s', label: '20~30대 · 세련/데일리', shortLabel: '20~30대' },
+  { value: 'teen20s', label: '10~20대 · 캐주얼/스트릿', shortLabel: '10~20대' },
 ];
 
 const VOLUME_TIER_LABELS: Record<GarmentVolumeTier, string> = {
-  inner_light: '이너',
-  slim_outer: '슬림아우터',
-  mid_outer: '미드아우터',
-  heavy_outer: '헤비아우터',
+  inner_light: '이너', slim_outer: '슬림아우터', mid_outer: '미드아우터', heavy_outer: '헤비아우터',
 };
 
 const LABEL_CLS = 'block text-xs font-bold text-slate-700 mb-1';
 const FIELD_CLS =
-  'w-full min-h-10 px-3 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm bg-white text-slate-800';
+  'w-full min-h-10 px-3 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm bg-white text-slate-800 disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed';
 
 function formatElapsedSec(elapsedMs: number): string {
   return `${(Math.max(0, elapsedMs) / 1000).toFixed(1)}초`;
 }
 
-function getBgShortLabel(theme: AiFittingOptions['backgroundTheme']): string {
-  return BG_THEME_OPTIONS.find((item) => item.value === theme)?.shortLabel || '스튜디오';
+function resolveEffectiveGender(selected: AiFittingOptions['gender'], productGender?: string): '여성' | '남성' {
+  if (selected === '여성' || selected === '남성') return selected;
+  return productGender?.includes('여') ? '여성' : '남성';
+}
+
+function getDefaultHeightCm(effectiveGender: '여성' | '남성'): number {
+  return effectiveGender === '여성' ? 160 : 176;
 }
 
 /** 반복되는 드롭다운 옵션 필드를 Clean Studio 공통 스타일로 통일 */
 function SelectField<T extends string>({
-  label,
-  value,
-  options,
-  onChange,
+  label, value, options, onChange, disabled = false,
 }: {
-  label: string;
-  value: T;
-  options: Array<{ value: T; label: string }>;
-  onChange: (next: T) => void;
+  label: string; value: T; options: Array<{ value: T; label: string }>; onChange: (next: T) => void; disabled?: boolean;
 }) {
   return (
     <div>
       <label className={LABEL_CLS}>{label}</label>
-      <select value={value} onChange={(e) => onChange(e.target.value as T)} className={FIELD_CLS}>
+      <select value={value} disabled={disabled} onChange={(e) => onChange(e.target.value as T)} className={FIELD_CLS}>
         {options.map((opt) => (
           <option key={opt.value} value={opt.value}>{opt.label}</option>
         ))}
@@ -114,15 +183,9 @@ function SelectField<T extends string>({
 
 /** A/B 나란히 비교 화면에서 스탠다드/프리미엄 결과 카드를 동일한 규격으로 렌더링 */
 function ComparisonTrackCard({
-  title,
-  result,
-  isSelected,
-  onSelect,
+  title, result, isSelected, onSelect,
 }: {
-  title: string;
-  result: FittingTrackResult;
-  isSelected: boolean;
-  onSelect: () => void;
+  title: string; result: FittingTrackResult; isSelected: boolean; onSelect: () => void;
 }) {
   return (
     <button
@@ -165,31 +228,33 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
   const [archives, setArchives] = useState<ArchivedFittingModel[]>([]);
   const [loadingMeta, setLoadingMeta] = useState(false);
 
-  // 공통 · 프리미엄 실사 옵션
+  // 공통 · 프리미엄 실사 풀옵션 (밴드어드민 100% 복원)
   const [gender, setGender] = useState<AiFittingOptions['gender']>('자동(상품성별)');
-  const [heightCm, setHeightCm] = useState<number>(product?.gender === '여성' ? 163 : 177);
-  const [bodyType, setBodyType] = useState<AiFittingOptions['bodyType']>('level_2');
-  const [backgroundTheme, setBackgroundTheme] =
-    useState<AiFittingOptions['backgroundTheme']>('minimal_studio');
-  const [zipperState, setZipperState] = useState<AiFittingOptions['zipperState']>('closed');
-  const [stylingMood, setStylingMood] = useState<AiFittingOptions['stylingMood']>('auto');
+  const [heightCm, setHeightCm] = useState<number>(() =>
+    getDefaultHeightCm(resolveEffectiveGender('자동(상품성별)', product?.gender))
+  );
+  const [bodyType, setBodyType] = useState<BodyTypeKey>('level_2');
+  const [backgroundTheme, setBackgroundTheme] = useState<FittingBackgroundKey>('home_mirror');
+  const [framing, setFraming] = useState<FittingFramingKey>('neck_down');
+  const [stylingMood, setStylingMood] = useState<FittingStylingMoodKey>('auto');
+  const [zipperState, setZipperState] = useState<AiFittingOptions['zipperState']>('auto');
+  const [poseStyle, setPoseStyle] = useState<FittingPoseStyleKey>('auto');
+  const [ethnicity, setEthnicity] = useState<FittingEthnicityKey>('korean');
+  const [ageGroup, setAgeGroup] = useState<FittingAgeGroupKey>('20s30s');
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
-  // 스탠다드 VTON 전용 옵션
+  // 스탠다드 VTON 전용 옵션 & 독립 A/B 결과 슬롯
   const [vtonRecipe, setVtonRecipe] = useState<VtonRecipeKey>('balanced_flat');
   const [selectedBaseModelId, setSelectedBaseModelId] = useState<number | undefined>(undefined);
-
-  // 트랙별 독립 결과 슬롯 (스탠다드/프리미엄이 서로 덮어쓰지 않고 한 화면 A/B 비교)
   const [standardResult, setStandardResult] = useState<FittingTrackResult | null>(null);
   const [premiumResult, setPremiumResult] = useState<FittingTrackResult | null>(null);
   const [selectedTrack, setSelectedTrack] = useState<FittingTrack | null>(null);
 
-  // 비동기 작업 진행 상태
+  // 비동기 작업 진행 & 원클릭 베이스 모델 저장 상태
   const [generatingTrack, setGeneratingTrack] = useState<FittingTrack | null>(null);
   const [applying, setApplying] = useState(false);
   const [savingArchive, setSavingArchive] = useState(false);
   const [deletingArchiveId, setDeletingArchiveId] = useState<number | null>(null);
-
-  // 프리미엄 결과 → 베이스 모델 뱅크 원클릭 저장 상태
   const [archiveLabel, setArchiveLabel] = useState('');
   const [saveAsPublic, setSaveAsPublic] = useState(false);
   const [savedPremiumImageUrl, setSavedPremiumImageUrl] = useState('');
@@ -207,7 +272,6 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
 
       let nextVtonReady = false;
       let nextArchives: ArchivedFittingModel[] = [];
-
       if (statusRes.status === 'fulfilled' && statusRes.value) {
         setStatus(statusRes.value);
         nextVtonReady = Boolean(statusRes.value.vtonConfigured);
@@ -229,10 +293,9 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
   // 모달이 상시 마운트 구조(App.tsx / MobileApp.tsx)이므로 대상 상품 변경 시 상태를 초기화
   useEffect(() => {
     if (!product) return;
-
     userTouchedTrackRef.current = false;
     setGender('자동(상품성별)');
-    setHeightCm(product.gender === '여성' ? 163 : 177);
+    setHeightCm(getDefaultHeightCm(resolveEffectiveGender('자동(상품성별)', product.gender)));
     setSelectedBaseModelId(undefined);
     setStandardResult(null);
     setPremiumResult(null);
@@ -241,7 +304,6 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
     setSaveAsPublic(false);
     setSavedPremiumImageUrl('');
     setActiveTrack('premium_gemini');
-
     void refreshStudioMeta(true);
   }, [product?.id, refreshStudioMeta]);
 
@@ -250,17 +312,12 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
   const premiumCreditCost = status?.credits?.premium ?? 2;
   const vtonConfigured = status?.vtonConfigured ?? false;
   // 스탠다드 VTON 워커 미연동 시 불필요한 API 호출과 에러 토스트를 방지하기 위한 가드 상태
-  const isStandardUnavailable =
-    activeTrack === 'standard_vton' && Boolean(status) && !vtonConfigured;
+  const isStandardUnavailable = activeTrack === 'standard_vton' && Boolean(status) && !vtonConfigured;
 
   const filteredArchives = useMemo(() => {
-    if (gender === '남성' || gender === '여성') {
-      return archives.filter((item) => item.gender === gender);
-    }
-    const targetGender = product?.gender === '여성' ? '여성' : '남성';
-    return [...archives].sort(
-      (a, b) => (a.gender === targetGender ? 0 : 1) - (b.gender === targetGender ? 0 : 1)
-    );
+    if (gender === '남성' || gender === '여성') return archives.filter((item) => item.gender === gender);
+    const targetGender = resolveEffectiveGender('자동(상품성별)', product?.gender);
+    return [...archives].sort((a, b) => (a.gender === targetGender ? 0 : 1) - (b.gender === targetGender ? 0 : 1));
   }, [archives, gender, product?.gender]);
 
   if (!product) return null;
@@ -272,17 +329,29 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
     product.images[0]?.url ||
     product.thumbnailUrl;
 
+  const resolvedGender = resolveEffectiveGender(gender, product.gender);
+  const bodyTypeOptions = resolvedGender === '여성' ? FEMALE_BODY_TYPE_OPTIONS : MALE_BODY_TYPE_OPTIONS;
+  const isOutdoorBg = OUTDOOR_BG_KEYS.has(backgroundTheme);
+  const effectiveFraming: FittingFramingKey = isOutdoorBg ? 'neck_down' : framing;
+  const isPoseDisabled = !isOutdoorBg && effectiveFraming === 'mirror_selfie';
+  const effectivePoseStyle: FittingPoseStyleKey = isPoseDisabled ? 'auto' : poseStyle;
+
   const hasBothResults = Boolean(standardResult && premiumResult);
   const singleResult = standardResult || premiumResult;
   const activeResult: FittingTrackResult | null =
-    selectedTrack === 'standard_vton'
-      ? standardResult
-      : selectedTrack === 'premium_gemini'
-        ? premiumResult
+    selectedTrack === 'standard_vton' ? standardResult
+      : selectedTrack === 'premium_gemini' ? premiumResult
         : singleResult;
 
-  const resolveEffectiveGender = () =>
-    gender === '자동(상품성별)' ? (product.gender === '여성' ? '여성' : '남성') : gender;
+  const ethnicitySummary = ETHNICITY_OPTIONS.find((o) => o.value === ethnicity)?.label || '한국인';
+  const ageSummary = AGE_GROUP_OPTIONS.find((o) => o.value === ageGroup)?.shortLabel || '20~30대';
+  const poseSummary = POSE_STYLE_OPTIONS.find((o) => o.value === effectivePoseStyle)?.shortLabel || '자동 포즈';
+  const advancedSummary = `${ethnicitySummary} · ${ageSummary} · ${poseSummary}`;
+
+  const getSafeHeightCm = () =>
+    Number.isFinite(heightCm) && heightCm >= 140 && heightCm <= 210
+      ? Math.round(heightCm)
+      : getDefaultHeightCm(resolvedGender);
 
   const handleSelectTrackTab = (nextTrack: FittingTrack) => {
     userTouchedTrackRef.current = true;
@@ -291,14 +360,22 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
 
   const handleGenderChange = (nextGender: AiFittingOptions['gender']) => {
     setGender(nextGender);
-    if (nextGender === '여성') setHeightCm(163);
-    else if (nextGender === '남성') setHeightCm(177);
-
+    setHeightCm(getDefaultHeightCm(resolveEffectiveGender(nextGender, product.gender)));
     // 성별 필터 변경 시 호환되지 않는 베이스 모델 선택을 자동 매칭으로 정리
     if (selectedBaseModelId && (nextGender === '남성' || nextGender === '여성')) {
       const current = archives.find((m) => m.id === selectedBaseModelId);
       if (current && current.gender !== nextGender) setSelectedBaseModelId(undefined);
     }
+  };
+
+  const handleBackgroundChange = (nextBg: FittingBackgroundKey) => {
+    setBackgroundTheme(nextBg);
+    if (OUTDOOR_BG_KEYS.has(nextBg)) setFraming('neck_down');
+  };
+
+  const handleFramingChange = (nextFraming: FittingFramingKey) => {
+    setFraming(nextFraming);
+    if (nextFraming === 'mirror_selfie') setPoseStyle('auto');
   };
 
   const handleGenerate = async () => {
@@ -307,15 +384,21 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
     // 워커 미연동 상태에서 스탠다드 요청이 전송되어 에러 토스트가 노출되지 않도록 사전 차단
     if (trackToRun === 'standard_vton' && status && !vtonConfigured) return;
     const startedAt = Date.now();
+    const safeHeight = getSafeHeightCm();
     setGeneratingTrack(trackToRun);
 
     try {
       const optionsPayload: AiFittingOptions = {
         track: trackToRun,
         gender,
-        heightCm,
+        heightCm: safeHeight,
         bodyType,
         backgroundTheme,
+        background: backgroundTheme,
+        framing: effectiveFraming,
+        poseStyle: effectivePoseStyle,
+        ethnicity,
+        ageGroup,
         zipperState,
         stylingMood,
         ...(trackToRun === 'standard_vton' ? { baseModelId: selectedBaseModelId, vtonRecipe } : {}),
@@ -332,15 +415,11 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
         track: resolvedTrack,
         appliedFitSummary: res.appliedFitSummary || '',
         appliedBgLabel: res.appliedBgLabel || '',
-        modelUsed:
-          res.modelUsed || (resolvedTrack === 'standard_vton' ? 'FASHN VTON' : 'Gemini Vision'),
+        modelUsed: res.modelUsed || (resolvedTrack === 'standard_vton' ? 'FASHN VTON' : 'Gemini Vision'),
         elapsedMs: typeof res.elapsedMs === 'number' ? res.elapsedMs : Date.now() - startedAt,
-        creditCost:
-          typeof res.creditCost === 'number'
-            ? res.creditCost
-            : resolvedTrack === 'standard_vton'
-              ? standardCreditCost
-              : premiumCreditCost,
+        creditCost: typeof res.creditCost === 'number'
+          ? res.creditCost
+          : (resolvedTrack === 'standard_vton' ? standardCreditCost : premiumCreditCost),
         baseModelUsed: res.baseModelUsed,
         volumeTier: res.volumeTier,
       };
@@ -349,7 +428,7 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
         setStandardResult(resultItem);
       } else {
         setPremiumResult(resultItem);
-        setArchiveLabel(`${resolveEffectiveGender()} ${heightCm}cm · ${getBgShortLabel(backgroundTheme)}`);
+        setArchiveLabel(`${resolvedGender} ${safeHeight}cm · ${BG_LABELS[backgroundTheme]}`);
         setSavedPremiumImageUrl('');
       }
 
@@ -357,7 +436,6 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
       if (typeof res.fittingCredits === 'number') {
         setStatus((prev) => (prev ? { ...prev, fittingCredits: res.fittingCredits as number } : prev));
       }
-
       toast.success(
         resolvedTrack === 'standard_vton' ? '스탠다드 VTON 생성 완료' : '프리미엄 실사 생성 완료',
         '결과를 비교한 뒤 대표사진으로 적용하세요.'
@@ -372,35 +450,25 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
   const handleSavePremiumToBank = async () => {
     if (!premiumResult || savingArchive) return;
     setSavingArchive(true);
-
     try {
-      const resolvedGender = resolveEffectiveGender();
-      const finalLabel =
-        archiveLabel.trim() || `${resolvedGender} ${heightCm}cm · ${getBgShortLabel(backgroundTheme)}`;
+      const safeHeight = getSafeHeightCm();
+      const defaultBgName = BG_LABELS[backgroundTheme];
+      const finalLabel = archiveLabel.trim() || `${resolvedGender} ${safeHeight}cm · ${defaultBgName}`;
 
       await apiFetch<{ item: ArchivedFittingModel }>('/api/fitting/archives', {
         method: 'POST',
         body: JSON.stringify({
-          label: finalLabel,
-          gender: resolvedGender,
-          heightCm,
-          bodyType,
-          volumeTier: premiumResult.volumeTier,
-          bgLabel: premiumResult.appliedBgLabel || getBgShortLabel(backgroundTheme),
+          label: finalLabel, gender: resolvedGender, heightCm: safeHeight, bodyType,
+          volumeTier: premiumResult.volumeTier, bgLabel: premiumResult.appliedBgLabel || defaultBgName,
           zipperState: zipperState === 'open' ? 'open' : 'closed',
-          isPublic: isAdmin ? saveAsPublic : false,
-          imageUrl: premiumResult.imageUrl,
-          category: product.category,
-          productName: product.productName,
+          isPublic: isAdmin ? saveAsPublic : false, imageUrl: premiumResult.imageUrl,
+          category: product.category, productName: product.productName,
         }),
       });
 
       setSavedPremiumImageUrl(premiumResult.imageUrl);
       await refreshStudioMeta(false);
-      toast.success(
-        '베이스 모델 저장 완료',
-        '스탠다드 VTON 탭에서 방금 저장한 모델로 바로 비교할 수 있습니다.'
-      );
+      toast.success('베이스 모델 저장 완료', '스탠다드 VTON 탭에서 방금 저장한 모델로 바로 비교할 수 있습니다.');
     } catch (err: unknown) {
       toast.error('모델 저장 실패', err instanceof Error ? err.message : '저장에 실패했습니다.');
     } finally {
@@ -411,7 +479,6 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
   const handleDeleteArchive = async (model: ArchivedFittingModel) => {
     if (deletingArchiveId !== null) return;
     setDeletingArchiveId(model.id);
-
     try {
       await apiFetch(`/api/fitting/archives/${model.id}`, { method: 'DELETE' });
       setArchives((prev) => prev.filter((item) => item.id !== model.id));
@@ -428,15 +495,12 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
   const handleApplyAsMain = async () => {
     if (!activeResult || applying) return;
     setApplying(true);
-
     try {
-      const trackPrefix =
-        activeResult.track === 'standard_vton' ? '스탠다드 VTON' : '프리미엄 실사';
+      const trackPrefix = activeResult.track === 'standard_vton' ? '스탠다드 VTON' : '프리미엄 실사';
       const res = await apiFetch<{ product: ProductItem }>('/api/fitting/apply', {
         method: 'POST',
         body: JSON.stringify({
-          productId: product.id,
-          imageUrl: activeResult.imageUrl,
+          productId: product.id, imageUrl: activeResult.imageUrl,
           label: `AI 모델착샷 · ${trackPrefix} (${activeResult.appliedFitSummary || '피팅'})`,
         }),
       });
@@ -450,21 +514,38 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
     }
   };
 
-  const isSavedCurrentPremium =
-    Boolean(premiumResult) && savedPremiumImageUrl === premiumResult?.imageUrl;
-
+  const isSavedCurrentPremium = Boolean(premiumResult) && savedPremiumImageUrl === premiumResult?.imageUrl;
   const genderSelectOptions: Array<{ value: AiFittingOptions['gender']; label: string }> = [
     { value: '자동(상품성별)', label: `자동 (${product.gender || '남성'})` },
-    { value: '남성', label: activeTrack === 'standard_vton' ? '남성' : '남성 모델' },
-    { value: '여성', label: activeTrack === 'standard_vton' ? '여성' : '여성 모델 (오버핏 지원)' },
+    { value: '여성', label: '여성' },
+    { value: '남성', label: '남성' },
   ];
+
+  const trackTabs = [
+    {
+      key: 'standard_vton' as const, title: '스탠다드 VTON', icon: Zap,
+      sub: status && !vtonConfigured
+        ? (isAdmin ? '미연동 · 워커 설정 필요' : '연결 준비 중')
+        : `${standardCreditCost}크레딧 · 빠름/저원가`,
+    },
+    {
+      key: 'premium_gemini' as const, title: '프리미엄 실사', icon: Sparkles,
+      sub: `${premiumCreditCost}크레딧 · 실측/오픈 자유`,
+    },
+  ];
+
+  const generateButtonLabel =
+    generatingTrack === 'standard_vton' ? '스탠다드 VTON 합성 중 (약 5~15초)...'
+      : generatingTrack === 'premium_gemini' ? '프리미엄 실사 합성 중 (약 10~20초)...'
+        : isStandardUnavailable ? (isAdmin ? 'GPU 워커 미연동 (연결 후 생성 가능)' : '스탠다드 VTON 연결 준비 중')
+          : activeTrack === 'standard_vton'
+            ? `스탠다드 VTON ${standardResult ? '다시 ' : ''}생성하기 (${standardCreditCost}크레딧)`
+            : `프리미엄 실사 ${premiumResult ? '다시 ' : ''}생성하기 (${premiumCreditCost}크레딧)`;
 
   return (
     <div
       className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4"
-      onClick={function (e) {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
     >
       <div
         className="bg-white rounded-2xl sm:rounded-3xl max-w-5xl w-full max-h-[92vh] overflow-y-auto p-4 sm:p-6 shadow-2xl border border-slate-200"
@@ -487,12 +568,7 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
                 잔여 {status.fittingCredits}크레딧
               </span>
             )}
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="닫기"
-              className="min-h-10 min-w-10 flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
-            >
+            <button type="button" onClick={onClose} aria-label="닫기" className="min-h-10 min-w-10 flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer">
               <X className="w-5 h-5" />
             </button>
           </div>
@@ -505,27 +581,7 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
             <div className="space-y-4">
               {/* 상단 투트랙 세그먼트 전환기 */}
               <div className="bg-slate-100 p-1 rounded-xl grid grid-cols-2 gap-1">
-                {(
-                  [
-                    {
-                      key: 'standard_vton' as const,
-                      title: '스탠다드 VTON',
-                      sub:
-                        status && !vtonConfigured
-                          ? isAdmin
-                            ? '미연동 · 워커 설정 필요'
-                            : '연결 준비 중'
-                          : `${standardCreditCost}크레딧 · 빠름/저원가`,
-                      icon: Zap,
-                    },
-                    {
-                      key: 'premium_gemini' as const,
-                      title: '프리미엄 실사',
-                      sub: `${premiumCreditCost}크레딧 · 실측/오픈 자유`,
-                      icon: Sparkles,
-                    },
-                  ] as const
-                ).map((tab) => {
+                {trackTabs.map((tab) => {
                   const Icon = tab.icon;
                   const active = activeTrack === tab.key;
                   return (
@@ -534,9 +590,7 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
                       type="button"
                       onClick={() => handleSelectTrackTab(tab.key)}
                       className={`min-h-12 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-white text-slate-900 shadow-2xs border border-slate-200'
-                          : 'text-slate-600 hover:text-slate-900 border border-transparent'
+                        active ? 'bg-white text-slate-900 shadow-2xs border border-slate-200' : 'text-slate-600 hover:text-slate-900 border border-transparent'
                       }`}
                     >
                       <div className="flex items-center gap-1.5 text-xs font-bold">
@@ -565,18 +619,8 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
                   )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <SelectField
-                      label="모델 성별 필터"
-                      value={gender}
-                      options={genderSelectOptions}
-                      onChange={handleGenderChange}
-                    />
-                    <SelectField
-                      label="합성 레시피"
-                      value={vtonRecipe}
-                      options={VTON_RECIPE_OPTIONS}
-                      onChange={setVtonRecipe}
-                    />
+                    <SelectField label="모델 성별 필터" value={gender} options={genderSelectOptions} onChange={handleGenderChange} />
+                    <SelectField label="합성 레시피" value={vtonRecipe} options={VTON_RECIPE_OPTIONS} onChange={setVtonRecipe} />
                   </div>
 
                   {/* 베이스 모델 뱅크 */}
@@ -586,11 +630,7 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
                       <span className="text-[11px] text-slate-500">
                         {loadingMeta
                           ? '불러오는 중...'
-                          : `보유 ${archives.length}개${
-                              status?.archiveCounts
-                                ? ` (내 모델 ${status.archiveCounts.mine} · 공용 ${status.archiveCounts.publicBank})`
-                                : ''
-                            }`}
+                          : `보유 ${archives.length}개${status?.archiveCounts ? ` (내 모델 ${status.archiveCounts.mine} · 공용 ${status.archiveCounts.publicBank})` : ''}`}
                       </span>
                     </div>
 
@@ -607,67 +647,42 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
                         <Layers className="w-4 h-4 text-emerald-600 shrink-0" />
                         <div className="min-w-0">
                           <div className="text-xs font-bold">체급 맞춤 자동 매칭</div>
-                          <div className="text-[11px] text-slate-500 truncate">
-                            상품 두께·성별 기준 최적 베이스 모델 자동 선택
-                          </div>
+                          <div className="text-[11px] text-slate-500 truncate">상품 두께·성별 기준 최적 베이스 모델 자동 선택</div>
                         </div>
                       </div>
-                      {selectedBaseModelId === undefined && (
-                        <Check className="w-4 h-4 text-emerald-600 shrink-0" />
-                      )}
+                      {selectedBaseModelId === undefined && <Check className="w-4 h-4 text-emerald-600 shrink-0" />}
                     </button>
 
                     {archives.length === 0 && !loadingMeta ? (
                       <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3.5 py-4 text-xs text-slate-600 leading-relaxed space-y-2">
-                        <p>
-                          등록된 베이스 모델이 없습니다. [프리미엄 실사]로 착샷을 1장 생성한 뒤
-                          [베이스 모델 저장]을 누르면 즉시 사용할 수 있습니다.
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => handleSelectTrackTab('premium_gemini')}
-                          className="min-h-10 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 text-xs font-semibold cursor-pointer"
-                        >
+                        <p>등록된 베이스 모델이 없습니다. [프리미엄 실사]로 착샷을 1장 생성한 뒤 [베이스 모델 저장]을 누르면 즉시 사용할 수 있습니다.</p>
+                        <button type="button" onClick={() => handleSelectTrackTab('premium_gemini')} className="min-h-10 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 text-xs font-semibold cursor-pointer">
                           프리미엄 실사 탭으로 이동
                         </button>
                       </div>
                     ) : filteredArchives.length === 0 ? (
                       <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-xs text-slate-600">
-                        선택한 성별({gender})의 베이스 모델이 없습니다. 성별 필터를 자동(상품성별)로
-                        두면 전체 {archives.length}개를 확인할 수 있습니다.
+                        선택한 성별({gender})의 베이스 모델이 없습니다. 성별 필터를 자동(상품성별)로 두면 전체 {archives.length}개를 확인할 수 있습니다.
                       </div>
                     ) : (
                       <div className="flex gap-2.5 overflow-x-auto pb-1.5 pt-0.5">
                         {filteredArchives.map((model) => {
                           const isSelected = selectedBaseModelId === model.id;
-                          const tierText =
-                            (model.volumeTier && VOLUME_TIER_LABELS[model.volumeTier]) || '표준';
+                          const tierText = (model.volumeTier && VOLUME_TIER_LABELS[model.volumeTier]) || '표준';
                           const allowDelete = isAdmin || model.userId === product.userId;
 
                           return (
                             <div
                               key={model.id}
                               className={`relative shrink-0 w-[112px] rounded-xl bg-white overflow-hidden transition-colors ${
-                                isSelected
-                                  ? 'border-2 border-emerald-600'
-                                  : 'border border-slate-200 hover:border-slate-300'
+                                isSelected ? 'border-2 border-emerald-600' : 'border border-slate-200 hover:border-slate-300'
                               }`}
                             >
-                              <button
-                                type="button"
-                                onClick={() => setSelectedBaseModelId(model.id)}
-                                className="w-full text-left cursor-pointer block"
-                              >
+                              <button type="button" onClick={() => setSelectedBaseModelId(model.id)} className="w-full text-left cursor-pointer block">
                                 <div className="relative h-[120px] w-full bg-slate-100 overflow-hidden">
-                                  <img
-                                    src={model.imageUrl}
-                                    alt={model.label}
-                                    className="w-full h-full object-cover"
-                                  />
+                                  <img src={model.imageUrl} alt={model.label} className="w-full h-full object-cover" />
                                   {model.isPublic && (
-                                    <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-slate-900/80 text-white text-[10px] font-semibold">
-                                      공용
-                                    </span>
+                                    <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-slate-900/80 text-white text-[10px] font-semibold">공용</span>
                                   )}
                                   {isSelected && (
                                     <span className="absolute bottom-1.5 left-1.5 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold">
@@ -676,28 +691,18 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
                                   )}
                                 </div>
                                 <div className="p-2 space-y-1">
-                                  <div className="text-[11px] font-bold text-slate-900 truncate">
-                                    {model.label}
-                                  </div>
+                                  <div className="text-[11px] font-bold text-slate-900 truncate">{model.label}</div>
                                   <div className="flex items-center justify-between gap-1">
-                                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 truncate">
-                                      {tierText}
-                                    </span>
-                                    <span className="text-[10px] text-slate-400 shrink-0">
-                                      {model.heightCm}cm
-                                    </span>
+                                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 truncate">{tierText}</span>
+                                    <span className="text-[10px] text-slate-400 shrink-0">{model.heightCm}cm</span>
                                   </div>
                                 </div>
                               </button>
-
                               {allowDelete && (
                                 <button
                                   type="button"
                                   disabled={deletingArchiveId === model.id}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    void handleDeleteArchive(model);
-                                  }}
+                                  onClick={(e) => { e.stopPropagation(); void handleDeleteArchive(model); }}
                                   aria-label={`${model.label} 삭제`}
                                   title="베이스 모델 삭제"
                                   className="absolute top-1.5 right-1.5 w-7 h-7 rounded-lg bg-white/95 border border-slate-200 text-slate-500 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 disabled:opacity-50 flex items-center justify-center cursor-pointer"
@@ -713,8 +718,8 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
                   </div>
                 </div>
               ) : (
-                /* 프리미엄 실사 기존 5개 컨트롤 유지 */
-                <div className="space-y-4">
+                /* 프리미엄 실사 풀옵션 (13종 배경 · 구도 · 코디 5종 · 지퍼 3종 · 세부 모델/포즈 접이식) */
+                <div className="space-y-3.5">
                   <div className="grid grid-cols-2 gap-3">
                     <SelectField label="모델 성별" value={gender} options={genderSelectOptions} onChange={handleGenderChange} />
                     <div>
@@ -722,29 +727,81 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
                       <input type="number" min={148} max={195} value={heightCm} onChange={(e) => setHeightCm(Number(e.target.value))} className={FIELD_CLS} />
                     </div>
                   </div>
-                  <SelectField label="체형 레벨 (5단계)" value={bodyType} options={BODY_TYPE_OPTIONS} onChange={setBodyType} />
+
+                  <SelectField label={`모델 체형 5단계 (${resolvedGender})`} value={bodyType} options={bodyTypeOptions} onChange={setBodyType} />
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <SelectField label="배경 무드" value={backgroundTheme} options={BG_THEME_OPTIONS} onChange={setBackgroundTheme} />
-                    <SelectField label="하의 코디 스타일" value={stylingMood} options={STYLING_MOOD_OPTIONS} onChange={setStylingMood} />
+                    <div>
+                      <label className={LABEL_CLS}>배경 스타일 (13종)</label>
+                      <select value={backgroundTheme} onChange={(e) => handleBackgroundChange(e.target.value as FittingBackgroundKey)} className={FIELD_CLS}>
+                        {BG_OPTION_GROUPS.map((group) => (
+                          <optgroup key={group.groupLabel} label={group.groupLabel}>
+                            {group.options.map((opt) => (
+                              <option key={opt.value} value={opt.value}>{opt.label}</option>
+                            ))}
+                          </optgroup>
+                        ))}
+                      </select>
+                    </div>
+                    <SelectField label="촬영 구도" value={effectiveFraming} options={FRAMING_OPTIONS} onChange={handleFramingChange} disabled={isOutdoorBg} />
                   </div>
+
+                  <SelectField label="코디 스타일 무드" value={stylingMood} options={STYLING_MOOD_OPTIONS} onChange={setStylingMood} />
+
                   <div>
                     <label className={LABEL_CLS}>아우터 지퍼/단추 연출</label>
-                    <div className="grid grid-cols-2 gap-2">
-                      {([['closed', '잠금 상태 유지'], ['open', '자연스럽게 오픈']] as const).map(([key, label]) => (
+                    <div className="grid grid-cols-3 gap-2">
+                      {ZIPPER_OPTIONS.map((opt) => (
                         <button
-                          key={key}
+                          key={opt.value}
                           type="button"
-                          onClick={() => setZipperState(key)}
-                          className={`min-h-10 py-2 px-2.5 rounded-xl text-xs font-bold border cursor-pointer transition-colors ${
-                            zipperState === key
+                          onClick={() => setZipperState(opt.value)}
+                          className={`min-h-10 py-2 px-2 rounded-xl text-xs font-bold border cursor-pointer transition-colors ${
+                            zipperState === opt.value
                               ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
                               : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                           }`}
                         >
-                          {label}
+                          {opt.label}
                         </button>
                       ))}
                     </div>
+                  </div>
+
+                  {/* 세부 모델·포즈 설정 (기본 접힘 Disclosure 패널) */}
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 overflow-hidden">
+                    <button
+                      type="button"
+                      aria-expanded={advancedOpen}
+                      onClick={() => setAdvancedOpen((prev) => !prev)}
+                      className="w-full min-h-10 px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-slate-100/70 transition-colors cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 shrink-0">
+                        <SlidersHorizontal className="w-3.5 h-3.5 text-slate-500" />
+                        <span>세부 모델·포즈 설정</span>
+                      </span>
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-[11px] font-medium text-slate-500 truncate">{advancedSummary}</span>
+                        {advancedOpen
+                          ? <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
+                          : <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />}
+                      </span>
+                    </button>
+
+                    {advancedOpen && (
+                      <div className="px-3 pb-3 pt-2.5 border-t border-slate-200 space-y-3">
+                        <div>
+                          <SelectField label="포즈 무드" value={effectivePoseStyle} options={POSE_STYLE_OPTIONS} onChange={setPoseStyle} disabled={isPoseDisabled} />
+                          {isPoseDisabled && (
+                            <p className="text-[11px] text-slate-500 mt-1">거울 셀카 구도에서는 포즈가 자동으로 고정됩니다.</p>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <SelectField label="모델 인종" value={ethnicity} options={ETHNICITY_OPTIONS} onChange={setEthnicity} />
+                          <SelectField label="모델 연령대" value={ageGroup} options={AGE_GROUP_OPTIONS} onChange={setAgeGroup} />
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -761,28 +818,11 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
                   : 'bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white cursor-pointer'
               }`}
             >
-              {generatingTrack !== null ? (
-                <RefreshCw className="w-4 h-4 animate-spin text-emerald-400 shrink-0" />
-              ) : isStandardUnavailable ? (
-                <Clock className="w-4 h-4 text-slate-400 shrink-0" />
-              ) : activeTrack === 'standard_vton' ? (
-                <Zap className="w-4 h-4 text-emerald-400 shrink-0" />
-              ) : (
-                <Sparkles className="w-4 h-4 text-emerald-400 shrink-0" />
-              )}
-              <span>
-                {generatingTrack === 'standard_vton'
-                  ? '스탠다드 VTON 합성 중 (약 5~15초)...'
-                  : generatingTrack === 'premium_gemini'
-                    ? '프리미엄 실사 합성 중 (약 10~20초)...'
-                    : isStandardUnavailable
-                      ? isAdmin
-                        ? 'GPU 워커 미연동 (연결 후 생성 가능)'
-                        : '스탠다드 VTON 연결 준비 중'
-                      : activeTrack === 'standard_vton'
-                        ? `스탠다드 VTON ${standardResult ? '다시 ' : ''}생성하기 (${standardCreditCost}크레딧)`
-                        : `프리미엄 실사 ${premiumResult ? '다시 ' : ''}생성하기 (${premiumCreditCost}크레딧)`}
-              </span>
+              {generatingTrack !== null ? <RefreshCw className="w-4 h-4 animate-spin text-emerald-400 shrink-0" />
+                : isStandardUnavailable ? <Clock className="w-4 h-4 text-slate-400 shrink-0" />
+                  : activeTrack === 'standard_vton' ? <Zap className="w-4 h-4 text-emerald-400 shrink-0" />
+                    : <Sparkles className="w-4 h-4 text-emerald-400 shrink-0" />}
+              <span>{generateButtonLabel}</span>
             </button>
           </div>
 
@@ -808,22 +848,10 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
                     <div className="aspect-[3/4] rounded-lg overflow-hidden bg-slate-100">
                       <img src={originalGarmentUrl} alt="원본 의류" className="w-full h-full object-cover" />
                     </div>
-                    <div className="mt-2 px-0.5 text-[11px] text-slate-500 truncate">
-                      {product.size || '실측 기준'} · 정면 원본
-                    </div>
+                    <div className="mt-2 px-0.5 text-[11px] text-slate-500 truncate">{product.size || '실측 기준'} · 정면 원본</div>
                   </div>
-                  <ComparisonTrackCard
-                    title="스탠다드 VTON"
-                    result={standardResult}
-                    isSelected={selectedTrack === 'standard_vton'}
-                    onSelect={() => setSelectedTrack('standard_vton')}
-                  />
-                  <ComparisonTrackCard
-                    title="프리미엄 실사"
-                    result={premiumResult}
-                    isSelected={selectedTrack === 'premium_gemini'}
-                    onSelect={() => setSelectedTrack('premium_gemini')}
-                  />
+                  <ComparisonTrackCard title="스탠다드 VTON" result={standardResult} isSelected={selectedTrack === 'standard_vton'} onSelect={() => setSelectedTrack('standard_vton')} />
+                  <ComparisonTrackCard title="프리미엄 실사" result={premiumResult} isSelected={selectedTrack === 'premium_gemini'} onSelect={() => setSelectedTrack('premium_gemini')} />
                 </div>
               ) : (
                 <div className="grid grid-cols-2 gap-3">
@@ -833,15 +861,10 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
                       <img src={originalGarmentUrl} alt="원본 의류" className="w-full h-full object-cover" />
                     </div>
                   </div>
-
                   <div>
                     <div className="flex items-center justify-between gap-1 mb-1.5">
                       <span className="text-[11px] font-bold text-slate-700 truncate">
-                        {singleResult
-                          ? singleResult.track === 'standard_vton'
-                            ? '스탠다드 VTON 결과'
-                            : '프리미엄 실사 결과'
-                          : 'AI 모델 착샷 결과'}
+                        {singleResult ? (singleResult.track === 'standard_vton' ? '스탠다드 VTON 결과' : '프리미엄 실사 결과') : 'AI 모델 착샷 결과'}
                       </span>
                       {singleResult && (
                         <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-700 shrink-0">
@@ -849,23 +872,15 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
                         </span>
                       )}
                     </div>
-
-                    <div
-                      className={`aspect-[3/4] rounded-xl overflow-hidden bg-white flex items-center justify-center ${
-                        singleResult ? 'border-2 border-emerald-600' : 'border border-dashed border-slate-300'
-                      }`}
-                    >
+                    <div className={`aspect-[3/4] rounded-xl overflow-hidden bg-white flex items-center justify-center ${singleResult ? 'border-2 border-emerald-600' : 'border border-dashed border-slate-300'}`}>
                       {singleResult ? (
                         <img src={singleResult.imageUrl} alt="AI 모델 착샷" className="w-full h-full object-cover" />
                       ) : (
                         <div className="text-center p-4 text-xs text-slate-400 leading-relaxed">
-                          좌측 트랙과 옵션을 선택하고
-                          <br />
-                          생성 버튼을 눌러주세요.
+                          좌측 트랙과 옵션을 선택하고<br />생성 버튼을 눌러주세요.
                         </div>
                       )}
                     </div>
-
                     {singleResult && (
                       <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-500">
                         <span className="inline-flex items-center gap-1 font-semibold text-slate-700 shrink-0">
@@ -881,26 +896,20 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
 
               {activeResult && (activeResult.appliedFitSummary || activeResult.baseModelUsed) && (
                 <div className="text-xs text-slate-700 bg-white border border-slate-200 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-medium">
-                    적용 정보: {activeResult.appliedFitSummary || activeResult.appliedBgLabel}
-                  </span>
+                  <span className="font-medium">적용 정보: {activeResult.appliedFitSummary || activeResult.appliedBgLabel}</span>
                   {activeResult.baseModelUsed && (
-                    <span className="text-[11px] text-slate-500">
-                      베이스 모델: {activeResult.baseModelUsed.label}
-                    </span>
+                    <span className="text-[11px] text-slate-500">베이스 모델: {activeResult.baseModelUsed.label}</span>
                   )}
                 </div>
               )}
 
-              {singleResult &&
-                !hasBothResults &&
-                (vtonConfigured || singleResult.track === 'standard_vton') && (
-                  <p className="text-[11px] text-slate-500">
-                    {singleResult.track === 'premium_gemini'
-                      ? '스탠다드 VTON 탭에서도 생성하면 원본과 함께 3열로 나란히 비교할 수 있습니다.'
-                      : '프리미엄 실사 탭에서도 생성하면 원본과 함께 3열로 나란히 비교할 수 있습니다.'}
-                  </p>
-                )}
+              {singleResult && !hasBothResults && (vtonConfigured || singleResult.track === 'standard_vton') && (
+                <p className="text-[11px] text-slate-500">
+                  {singleResult.track === 'premium_gemini'
+                    ? '스탠다드 VTON 탭에서도 생성하면 원본과 함께 3열로 나란히 비교할 수 있습니다.'
+                    : '프리미엄 실사 탭에서도 생성하면 원본과 함께 3열로 나란히 비교할 수 있습니다.'}
+                </p>
+              )}
             </div>
 
             {/* 우측 하단 액션 푸터 */}
@@ -913,7 +922,7 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
                         type="text"
                         value={archiveLabel}
                         onChange={(e) => setArchiveLabel(e.target.value)}
-                        placeholder="베이스 모델 이름 (예: 남성 177 화이트 호리존)"
+                        placeholder="베이스 모델 이름 (예: 남성 176cm · 성수동 시멘트)"
                         className="flex-1 min-h-10 px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs text-slate-800"
                       />
                       <button
@@ -922,16 +931,10 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
                         onClick={() => void handleSavePremiumToBank()}
                         className="min-h-10 px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-60 text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-colors"
                       >
-                        {savingArchive ? (
-                          <RefreshCw className="w-3.5 h-3.5 animate-spin text-slate-500" />
-                        ) : isSavedCurrentPremium ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-600" />
-                        ) : (
-                          <BookmarkPlus className="w-3.5 h-3.5 text-slate-600" />
-                        )}
-                        <span>
-                          {isSavedCurrentPremium ? '베이스 모델 저장됨' : '이 모델을 VTON 베이스로 저장'}
-                        </span>
+                        {savingArchive ? <RefreshCw className="w-3.5 h-3.5 animate-spin text-slate-500" />
+                          : isSavedCurrentPremium ? <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            : <BookmarkPlus className="w-3.5 h-3.5 text-slate-600" />}
+                        <span>{isSavedCurrentPremium ? '베이스 모델 저장됨' : '이 모델을 VTON 베이스로 저장'}</span>
                       </button>
                     </div>
 
@@ -958,11 +961,7 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
                     className="w-full min-h-12 py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-xs cursor-pointer transition-colors"
                   >
                     <Check className="w-4 h-4 shrink-0" />
-                    <span>
-                      {applying
-                        ? '대표사진 반영 중...'
-                        : '선택한 컷을 1번 대표사진으로 적용 (원본 정면 보존)'}
-                    </span>
+                    <span>{applying ? '대표사진 반영 중...' : '선택한 컷을 1번 대표사진으로 적용 (원본 정면 보존)'}</span>
                   </button>
                 )}
               </div>

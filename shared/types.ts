@@ -160,15 +160,81 @@ export type VtonRecipeKey =
   | 'slim_base_clean'
   | 'structured_hanger';
 
+/**
+ * AI 피팅 배경 키 (밴드어드민 정식 13종 + 구제핏 레거시 5종 하위 호환)
+ * - 신규 스튜디오 UI는 밴드어드민 13종 정식 키를 직접 전달하고,
+ *   구버전 클라이언트/저장 설정의 레거시 별칭도 컴파일·런타임 모두 깨지지 않게 유지합니다.
+ */
+export type FittingBackgroundKey =
+  | 'home_mirror'
+  | 'ai_recommend'
+  | 'indoor_outdoor_random'
+  | 'fitting_room'
+  | 'cafe_lounge'
+  | 'concrete_studio'
+  | 'studio'
+  | 'daylight'
+  | 'seongsu_concrete'
+  | 'hongdae_alley'
+  | 'garosugil_wall'
+  | 'hannam_terrace'
+  | 'outdoor_random'
+  | 'minimal_studio'
+  | 'warm_wood'
+  | 'street_daylight'
+  | 'concrete_loft'
+  | 'mirror_room';
+
+/**
+ * AI 피팅 코디 무드 키 (밴드어드민 정식 5종 + 구제핏 레거시 4종 하위 호환)
+ */
+export type FittingStylingMoodKey =
+  | 'auto'
+  | 'street_wide'
+  | 'blokecore'
+  | 'gorpcore_work'
+  | 'modern_classic'
+  | 'clean_minimal'
+  | 'street_casual'
+  | 'amekaji_vintage'
+  | 'preppy_classic';
+
+/** AI 피팅 촬영 구도 키 (3인칭 넥다운 스냅 vs 실내 거울 셀카) */
+export type FittingFramingKey = 'neck_down' | 'mirror_selfie';
+
+/** AI 피팅 3인칭 포즈 무드 키 (5종) */
+export type FittingPoseStyleKey =
+  | 'auto'
+  | 'calm_lookbook'
+  | 'candid_snap'
+  | 'relaxed_pocket'
+  | 'trendy_street';
+
+/** AI 피팅 모델 인종/스킨톤 키 (4종) */
+export type FittingEthnicityKey = 'korean' | 'east_asian' | 'caucasian' | 'black';
+
+/** AI 피팅 모델 연령대 키 (2종) */
+export type FittingAgeGroupKey = 'teen20s' | '20s30s';
+
 export interface AiFittingOptions {
+  /** 미지정 시 서버 기본 정책을 적용해 기존 클라이언트 호출과의 하위 호환을 유지합니다. */
+  track?: FittingTrack;
   gender: '남성' | '여성' | '자동(상품성별)';
   heightCm: number;
   bodyType: 'level_1' | 'level_2' | 'level_3' | 'level_4' | 'level_5';
-  backgroundTheme: 'minimal_studio' | 'warm_wood' | 'street_daylight' | 'concrete_loft' | 'mirror_room';
+  backgroundTheme: FittingBackgroundKey;
+  /** 밴드어드민 코어 직결 배경 키 (명시 시 backgroundTheme보다 우선 적용) */
+  background?: FittingBackgroundKey;
   zipperState: 'auto' | 'closed' | 'open';
-  stylingMood: 'auto' | 'clean_minimal' | 'street_casual' | 'amekaji_vintage' | 'preppy_classic';
-  /** 미지정 시 서버 기본 정책을 적용해 기존 클라이언트 호출과의 하위 호환을 유지합니다. */
-  track?: FittingTrack;
+  stylingMood: FittingStylingMoodKey;
+  /** 촬영 구도 (미지정 시 3인칭 neck_down 기본 적용) */
+  framing?: FittingFramingKey;
+  /** 포즈 무드 (미지정 시 auto 기본 적용) */
+  poseStyle?: FittingPoseStyleKey;
+  /** 모델 인종/피부톤 (미지정 시 korean 기본 적용) */
+  ethnicity?: FittingEthnicityKey;
+  /** 모델 연령대 (미지정 시 20s30s 기본 적용) */
+  ageGroup?: FittingAgeGroupKey;
   /** 스탠다드 VTON에서 사용할 베이스 모델 아카이브 ID (개인 또는 공용 모델 뱅크) */
   baseModelId?: number;
   /** 스탠다드 VTON 추론 레시피 키 */
