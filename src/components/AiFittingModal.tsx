@@ -117,11 +117,8 @@ const STYLING_MOOD_OPTIONS: Array<{ value: FittingStylingMoodKey; label: string 
 ];
 
 const ZIPPER_OPTIONS: Array<{ value: AiFittingOptions['zipperState']; label: string }> = [
-  { value: 'auto', label: '자동 맞춤' },
-  { value: 'closed', label: '잠금 유지' },
-  { value: 'open', label: '자연 오픈' },
+  { value: 'auto', label: '자동 맞춤' }, { value: 'closed', label: '잠금 유지' }, { value: 'open', label: '자연 오픈' },
 ];
-
 const POSE_STYLE_OPTIONS: Array<{ value: FittingPoseStyleKey; label: string; shortLabel: string }> = [
   { value: 'auto', label: '자동 · 스트릿/일상 스냅 순환', shortLabel: '자동 포즈' },
   { value: 'calm_lookbook', label: '차분한 정면 룩북', shortLabel: '정면 룩북' },
@@ -129,26 +126,20 @@ const POSE_STYLE_OPTIONS: Array<{ value: FittingPoseStyleKey; label: string; sho
   { value: 'relaxed_pocket', label: '여유로운 포켓·뒷짐', shortLabel: '포켓·뒷짐' },
   { value: 'trendy_street', label: '감각적인 스트릿 스냅', shortLabel: '스트릿 스냅' },
 ];
-
 const ETHNICITY_OPTIONS: Array<{ value: FittingEthnicityKey; label: string }> = [
-  { value: 'korean', label: '한국인' },
-  { value: 'east_asian', label: '동아시아인' },
-  { value: 'caucasian', label: '서양인' },
-  { value: 'black', label: '흑인' },
+  { value: 'korean', label: '한국인' }, { value: 'east_asian', label: '동아시아인' },
+  { value: 'caucasian', label: '서양인' }, { value: 'black', label: '흑인' },
 ];
-
 const AGE_GROUP_OPTIONS: Array<{ value: FittingAgeGroupKey; label: string; shortLabel: string }> = [
   { value: '20s30s', label: '20~30대 · 세련/데일리', shortLabel: '20~30대' },
   { value: 'teen20s', label: '10~20대 · 캐주얼/스트릿', shortLabel: '10~20대' },
 ];
-
 const VOLUME_TIER_LABELS: Record<GarmentVolumeTier, string> = {
   inner_light: '이너', slim_outer: '슬림아우터', mid_outer: '미드아우터', heavy_outer: '헤비아우터',
 };
-
 const LABEL_CLS = 'block text-xs font-bold text-slate-700 mb-1';
 const FIELD_CLS =
-  'w-full min-h-10 px-3 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm bg-white text-slate-800 disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed';
+  'w-full min-h-10 px-3 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm bg-white text-slate-800 focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed';
 
 function formatElapsedSec(elapsedMs: number): string {
   return `${(Math.max(0, elapsedMs) / 1000).toFixed(1)}초`;
@@ -198,8 +189,8 @@ function ComparisonTrackCard({
       <div className="flex items-center justify-between gap-1 mb-1.5 px-0.5 w-full">
         <span className="text-[11px] font-bold text-slate-800 truncate">{title}</span>
         {isSelected && (
-          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-700 shrink-0">
-            <Check className="w-2.5 h-2.5" />선택됨
+          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-700 whitespace-nowrap shrink-0">
+            <Check className="w-2.5 h-2.5 shrink-0" />선택됨
           </span>
         )}
       </div>
@@ -207,7 +198,7 @@ function ComparisonTrackCard({
         <img src={result.imageUrl} alt={`${title} 착샷`} className="w-full h-full object-cover" />
       </div>
       <div className="mt-2 px-0.5 space-y-0.5 w-full">
-        <div className="flex items-center gap-1 text-[11px] font-semibold text-slate-700">
+        <div className="flex items-center gap-1 text-[11px] font-semibold text-slate-700 tabular-nums">
           <Clock className="w-3 h-3 text-slate-400 shrink-0" />
           <span>{formatElapsedSec(result.elapsedMs)}</span>
           <span className="text-slate-300">·</span>
@@ -566,11 +557,11 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
           </div>
           <div className="flex items-center gap-2 shrink-0">
             {status && (
-              <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-xs font-semibold">
+              <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-xs font-semibold whitespace-nowrap shrink-0 tabular-nums">
                 잔여 {status.fittingCredits}크레딧
               </span>
             )}
-            <button type="button" onClick={onClose} aria-label="닫기" className="min-h-10 min-w-10 flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer">
+            <button type="button" onClick={onClose} aria-label="닫기" className="min-h-10 min-w-10 flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition cursor-pointer">
               <X className="w-5 h-5" />
             </button>
           </div>
@@ -628,8 +619,8 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
                   {/* 베이스 모델 뱅크 */}
                   <div className="space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
-                      <label className="text-xs font-bold text-slate-700">베이스 모델 뱅크</label>
-                      <span className="text-[11px] text-slate-500">
+                      <label className="text-xs font-bold text-slate-700 whitespace-nowrap">베이스 모델 뱅크</label>
+                      <span className="text-[11px] text-slate-500 tabular-nums">
                         {loadingMeta
                           ? '불러오는 중...'
                           : `보유 ${archives.length}개${status?.archiveCounts ? ` (내 모델 ${status.archiveCounts.mine} · 공용 ${status.archiveCounts.publicBank})` : ''}`}
@@ -696,7 +687,7 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
                                   <div className="text-[11px] font-bold text-slate-900 truncate">{model.label}</div>
                                   <div className="flex items-center justify-between gap-1">
                                     <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 truncate">{tierText}</span>
-                                    <span className="text-[10px] text-slate-400 shrink-0">{model.heightCm}cm</span>
+                                    <span className="text-[10px] text-slate-400 tabular-nums shrink-0">{model.heightCm}cm</span>
                                   </div>
                                 </div>
                               </button>
@@ -726,7 +717,7 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
                     <SelectField label="모델 성별" value={gender} options={genderSelectOptions} onChange={handleGenderChange} />
                     <div>
                       <label className={LABEL_CLS}>모델 신장 (cm)</label>
-                      <input type="number" min={148} max={195} value={heightCm} onChange={(e) => setHeightCm(Number(e.target.value))} className={FIELD_CLS} />
+                      <input type="number" min={148} max={195} value={heightCm} onChange={(e) => setHeightCm(Number(e.target.value))} className={`${FIELD_CLS} tabular-nums`} />
                     </div>
                   </div>
 
@@ -758,7 +749,7 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
                           key={opt.value}
                           type="button"
                           onClick={() => setZipperState(opt.value)}
-                          className={`min-h-10 py-2 px-2 rounded-xl text-xs font-bold border cursor-pointer transition-colors ${
+                          className={`min-h-10 py-2 px-2 rounded-xl text-xs font-bold border whitespace-nowrap cursor-pointer transition-colors ${
                             zipperState === opt.value
                               ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
                               : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
@@ -885,8 +876,8 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
                     </div>
                     {singleResult && (
                       <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-500">
-                        <span className="inline-flex items-center gap-1 font-semibold text-slate-700 shrink-0">
-                          <Clock className="w-3 h-3 text-slate-400" />
+                        <span className="inline-flex items-center gap-1 font-semibold text-slate-700 tabular-nums shrink-0">
+                          <Clock className="w-3 h-3 text-slate-400 shrink-0" />
                           {formatElapsedSec(singleResult.elapsedMs)}
                         </span>
                         <span className="truncate">{singleResult.modelUsed}</span>
@@ -925,13 +916,13 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
                         value={archiveLabel}
                         onChange={(e) => setArchiveLabel(e.target.value)}
                         placeholder="베이스 모델 이름 (예: 남성 176cm · 성수동 시멘트)"
-                        className="flex-1 min-h-10 px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs text-slate-800"
+                        className="flex-1 min-h-10 px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
                       />
                       <button
                         type="button"
                         disabled={savingArchive}
                         onClick={() => void handleSavePremiumToBank()}
-                        className="min-h-10 px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-60 text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+                        className="min-h-10 px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-60 text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                       >
                         {savingArchive ? <RefreshCw className="w-3.5 h-3.5 animate-spin text-slate-500" />
                           : isSavedCurrentPremium ? <Check className="w-3.5 h-3.5 text-emerald-600" />

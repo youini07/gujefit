@@ -107,7 +107,8 @@ export async function cancelAllActiveUploads(): Promise<void> {
 
 export async function openMarketLoginSession(
   market: 'bunjang' | 'joongna' | 'fruits' | 'charan',
-  onLog?: (msg: string) => void
+  onLog?: (msg: string) => void,
+  fruitsMode?: FruitsUploadMode
 ): Promise<void> {
   if (market === 'bunjang') {
     await withMarketResourceLock('chrome-9322', () => checkBunjangSession(onLog));
@@ -118,6 +119,11 @@ export async function openMarketLoginSession(
     return;
   }
   if (market === 'fruits') {
+    // 후르츠패밀리 LDPlayer 앱 모드 선택 시 크롬(9324) 대신 LDPlayer 에뮬레이터 부팅·ADB 연결 상태를 점검합니다.
+    if (fruitsMode === 'ldplayer') {
+      await withMarketResourceLock('ldplayer', () => ensureLDPlayerRunning(0, onLog));
+      return;
+    }
     await withMarketResourceLock('chrome-9324', () => checkFruitsSession(onLog));
     return;
   }

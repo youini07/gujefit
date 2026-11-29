@@ -22,7 +22,13 @@ import { apiFetch, apiFetchBlob } from '../lib/api';
 import { removeBackgroundInBrowser } from '../lib/imageTools';
 import { formatMarketTitleWithCode } from '../../shared/priceUtils';
 import { getChannelPlacementPreview, STANDARD_CATEGORIES } from '../../shared/categories';
-import type { PriceResearchResult, ProductItem, TargetGroup } from '../../shared/types';
+import type {
+  AutoUploadAction,
+  PriceResearchResult,
+  ProductItem,
+  TargetGroup,
+} from '../../shared/types';
+import { ProductChannelChips, type WorkspaceChannelKey } from './WorkspaceChannelBar';
 import { useToast } from './ToastContext';
 
 interface AnalysisStudioViewProps {
@@ -32,6 +38,12 @@ interface AnalysisStudioViewProps {
   onOpenGallery: (product: ProductItem) => void;
   onOpenFitting: (product: ProductItem) => void;
   onTrySampleUpload: () => void;
+  onRunChannelAction?: (
+    channel: WorkspaceChannelKey,
+    action: AutoUploadAction,
+    productIds: number[]
+  ) => Promise<void>;
+  busyChannel?: string | null;
 }
 
 const TARGET_GROUP_OPTIONS: TargetGroup[] = ['여성', '남성', '유니섹스', '키즈'];
@@ -69,11 +81,19 @@ function StudioProductCard({
   onRefresh,
   onOpenGallery,
   onOpenFitting,
+  onRunChannelAction,
+  busyChannel,
 }: {
   product: ProductItem;
   onRefresh: () => void;
   onOpenGallery: (product: ProductItem) => void;
   onOpenFitting: (product: ProductItem) => void;
+  onRunChannelAction?: (
+    channel: WorkspaceChannelKey,
+    action: AutoUploadAction,
+    productIds: number[]
+  ) => Promise<void>;
+  busyChannel?: string | null;
 }) {
   const toast = useToast();
   const [draft, setDraft] = useState<ProductItem>(product);
@@ -270,7 +290,7 @@ function StudioProductCard({
       {/* 카드 상단 상태 줄 */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 mb-3 border-b border-slate-100">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
-          <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white font-mono text-[11px] font-extrabold whitespace-nowrap shrink-0">
+          <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white font-mono text-[11px] font-extrabold whitespace-nowrap shrink-0 tabular-nums">
             코드 #{product.seqNum}
           </span>
           {(draft.productCode || '').trim() && (
@@ -279,8 +299,8 @@ function StudioProductCard({
             </span>
           )}
           {product.analysisStatus === 'analyzing' ? (
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold">
-              <RefreshCw className="w-3 h-3 animate-spin" />
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold whitespace-nowrap shrink-0">
+              <RefreshCw className="w-3 h-3 animate-spin shrink-0" />
               AI가 브랜드·소재·디테일컷을 분석 중입니다...
             </span>
           ) : product.analysisStatus === 'failed' ? (
@@ -293,36 +313,36 @@ function StudioProductCard({
               <span>분석 재시도 필요 ({product.analysisError || '클릭하여 재분석'})</span>
             </button>
           ) : (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[11px] font-extrabold">
-              <CheckCircle2 className="w-3 h-3" />
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[11px] font-extrabold whitespace-nowrap shrink-0">
+              <CheckCircle2 className="w-3 h-3 shrink-0" />
               AI 분석 완료
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => void handleReanalyze()}
-            className="px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-600 flex items-center gap-1 cursor-pointer"
+            className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-600 hover:text-slate-900 inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
+            <RefreshCw className="w-3.5 h-3.5 shrink-0" />
             <span>AI 다시 분석</span>
           </button>
           <button
             type="button"
             disabled={saving}
             onClick={() => void handleSaveCard()}
-            className={`px-3 py-1 rounded-lg text-xs font-extrabold flex items-center gap-1 transition cursor-pointer ${
+            className={`h-8 px-3 rounded-lg text-xs font-extrabold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer ${
               dirty
                 ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs'
                 : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
             }`}
           >
             {saving ? (
-              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
             ) : (
-              <Save className="w-3.5 h-3.5" />
+              <Save className="w-3.5 h-3.5 shrink-0" />
             )}
             <span>{dirty ? '수정내용 저장' : '저장됨'}</span>
           </button>
@@ -345,7 +365,7 @@ function StudioProductCard({
               />
             )}
 
-            <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded-md bg-slate-900/75 text-white text-[10px] font-bold">
+            <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded-md bg-slate-900/75 text-white text-[10px] font-bold tabular-nums">
               {detailCount > 0 ? `디테일컷 ${detailCount}장` : `사진 ${product.images.length}장`}
             </span>
           </div>
@@ -353,7 +373,7 @@ function StudioProductCard({
           <button
             type="button"
             onClick={() => onOpenGallery(product)}
-            className="w-full py-1.5 px-2.5 rounded-lg border border-slate-300 hover:border-emerald-600 hover:bg-emerald-50/40 text-[11px] font-extrabold text-slate-800 flex items-center justify-center gap-1 transition cursor-pointer"
+            className="w-full h-8 px-2.5 rounded-lg border border-slate-300 bg-white hover:border-emerald-600 hover:bg-emerald-50/40 text-[11px] font-extrabold text-slate-800 inline-flex items-center justify-center gap-1 whitespace-nowrap tabular-nums transition cursor-pointer"
           >
             <Images className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
             <span>이미지 전체보기 ({product.images.length}장)</span>
@@ -364,7 +384,7 @@ function StudioProductCard({
               type="button"
               disabled={removingBg}
               onClick={() => void handleQuickNukki()}
-              className="py-1.5 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-60"
+              className="h-8 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap transition cursor-pointer disabled:opacity-60"
             >
               <Wand2 className="w-3 h-3 text-emerald-400 shrink-0" />
               <span className="truncate">{removingBg ? '분리중...' : '흰배경 누끼'}</span>
@@ -372,7 +392,7 @@ function StudioProductCard({
             <button
               type="button"
               onClick={() => onOpenFitting(product)}
-              className="py-1.5 px-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-[11px] font-extrabold flex items-center justify-center gap-1 cursor-pointer"
+              className="h-8 px-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-[11px] font-extrabold inline-flex items-center justify-center gap-1 whitespace-nowrap transition cursor-pointer"
             >
               <UserCheck className="w-3 h-3 text-emerald-700 shrink-0" />
               <span className="truncate">AI 모델착샷</span>
@@ -399,13 +419,13 @@ function StudioProductCard({
                 value={draft.productName}
                 onChange={(e) => updateField('productName', e.target.value)}
                 placeholder="AI 추출 상품명"
-                className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs sm:text-sm font-bold text-slate-900 focus:outline-none focus:border-emerald-600"
+                className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm font-bold text-slate-900 focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
               />
               <button
                 type="button"
                 onClick={() => updateField('includeCodeInTitle', !includeCodeInTitle)}
                 title="오픈마켓 엑셀·구제로 업로드 시 상품명 뒤에 (No-관리품번) 자동 표기 여부 (관리품번 미입력 시 미표기)"
-                className={`px-2.5 py-1 rounded-lg border text-[10px] font-extrabold leading-tight shrink-0 cursor-pointer ${
+                className={`px-2.5 py-1 rounded-lg border text-[10px] font-extrabold leading-tight whitespace-nowrap shrink-0 transition cursor-pointer ${
                   includeCodeInTitle
                     ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
                     : 'border-slate-200 bg-slate-50 text-slate-400'
@@ -428,7 +448,7 @@ function StudioProductCard({
                 value={draft.productCode || ''}
                 onChange={(e) => updateField('productCode', e.target.value)}
                 placeholder="예: A-01, MC9-001"
-                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs sm:text-sm font-mono font-bold text-slate-900 focus:outline-none focus:border-emerald-600"
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm font-mono font-bold text-slate-900 focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
               />
             </div>
             <div>
@@ -440,7 +460,7 @@ function StudioProductCard({
                 value={draft.styleCode || ''}
                 onChange={(e) => updateField('styleCode', e.target.value)}
                 placeholder="제조사 품번 · 시세검색"
-                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs sm:text-sm font-mono font-semibold text-slate-900 focus:outline-none focus:border-emerald-600"
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm font-mono font-semibold text-slate-900 focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
               />
             </div>
             <div>
@@ -450,7 +470,7 @@ function StudioProductCard({
                 value={draft.color || ''}
                 onChange={(e) => updateField('color', e.target.value)}
                 placeholder="예: 블랙"
-                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs sm:text-sm focus:outline-none focus:border-emerald-600"
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
               />
             </div>
             <div>
@@ -460,7 +480,7 @@ function StudioProductCard({
                 value={draft.brand}
                 onChange={(e) => updateField('brand', e.target.value)}
                 placeholder="브랜드명"
-                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs sm:text-sm font-semibold focus:outline-none focus:border-emerald-600"
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm font-semibold focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
               />
             </div>
           </div>
@@ -477,7 +497,7 @@ function StudioProductCard({
                   value={draft.salePrice || ''}
                   onChange={(e) => updateField('salePrice', Number(e.target.value))}
                   placeholder="판매가를 입력하세요"
-                  className="w-full px-2.5 py-1.5 pr-8 rounded-lg border border-slate-300 text-xs sm:text-sm font-extrabold text-emerald-700 focus:outline-none focus:border-emerald-600"
+                  className="w-full px-2.5 py-1.5 pr-8 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm font-extrabold text-emerald-700 tabular-nums focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
                 />
                 <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
                   원
@@ -488,7 +508,7 @@ function StudioProductCard({
                 type="button"
                 disabled={researchingPrice}
                 onClick={() => void handlePriceResearch(false)}
-                className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60"
+                className="h-9 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer disabled:opacity-60"
               >
                 {researchingPrice ? (
                   <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-600 shrink-0" />
@@ -503,7 +523,7 @@ function StudioProductCard({
                   href={googleLensUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold flex items-center gap-1 whitespace-nowrap"
+                  className="h-9 px-2.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition"
                 >
                   <ExternalLink className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                   <span>구글렌즈</span>
@@ -528,13 +548,13 @@ function StudioProductCard({
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                     <span
-                      className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-extrabold ${strategyMeta.className}`}
+                      className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-extrabold whitespace-nowrap shrink-0 ${strategyMeta.className}`}
                     >
                       {strategyMeta.label}
                     </span>
 
                     {priceResearch.detectedStyleCode && (
-                      <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-white border border-slate-200 font-mono text-[10px] font-bold text-slate-700">
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-white border border-slate-200 font-mono text-[10px] font-bold text-slate-700 whitespace-nowrap shrink-0">
                         {priceResearch.detectedStyleCode}
                       </span>
                     )}
@@ -546,7 +566,7 @@ function StudioProductCard({
                             ? `참고 신품 정가 ${priceResearch.retailReferencePrice.toLocaleString()}원 기준 감가`
                             : '신품 정가 기준 중고 감가 산출'
                         }
-                        className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-bold text-amber-800"
+                        className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-bold text-amber-800 whitespace-nowrap shrink-0"
                       >
                         신품 정가 감가 적용
                       </span>
@@ -564,9 +584,9 @@ function StudioProductCard({
                     disabled={researchingPrice}
                     onClick={() => void handlePriceResearch(true)}
                     title="Cloud Vision 이미지 검색을 강제 포함해 다시 조회합니다."
-                    className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600 hover:text-emerald-700 cursor-pointer shrink-0"
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600 hover:text-emerald-700 whitespace-nowrap shrink-0 transition cursor-pointer"
                   >
-                    <ScanSearch className="w-3 h-3" />
+                    <ScanSearch className="w-3 h-3 shrink-0" />
                     <span>이미지 재검색</span>
                   </button>
                 </div>
@@ -690,7 +710,7 @@ function StudioProductCard({
                       key={tg}
                       type="button"
                       onClick={() => updateField('targetGroup', tg)}
-                      className={`py-1.5 rounded-full text-xs font-extrabold border transition cursor-pointer ${
+                      className={`py-1.5 rounded-full text-xs font-extrabold border whitespace-nowrap transition cursor-pointer ${
                         selected
                           ? 'border-emerald-600 bg-emerald-50 text-emerald-700'
                           : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
@@ -711,7 +731,7 @@ function StudioProductCard({
                 value={draft.material || ''}
                 onChange={(e) => updateField('material', e.target.value)}
                 placeholder="예: 면 100%, 나일론 100%"
-                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs sm:text-sm focus:outline-none focus:border-emerald-600"
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
               />
             </div>
           </div>
@@ -719,21 +739,21 @@ function StudioProductCard({
           {/* 5행: 카테고리 + 표기 사이즈 + 실측 + 컨디션 */}
           <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5">
             <div className="col-span-2 sm:col-span-5">
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-[11px] font-extrabold text-slate-700">카테고리</label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="text-[11px] font-extrabold text-slate-700 whitespace-nowrap">카테고리</label>
                 <button
                   type="button"
                   onClick={() => setShowChannelPreview((v) => !v)}
-                  className="text-[10px] font-bold text-emerald-700 hover:underline flex items-center gap-1 cursor-pointer"
+                  className="text-[10px] font-bold text-emerald-700 hover:underline inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <Eye className="w-3 h-3" />
+                  <Eye className="w-3 h-3 shrink-0" />
                   <span>게시 위치 미리보기</span>
                 </button>
               </div>
               <select
                 value={draft.category || '상의 > 반팔티'}
                 onChange={(e) => updateField('category', e.target.value)}
-                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs sm:text-sm bg-white font-semibold focus:outline-none focus:border-emerald-600"
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs sm:text-sm bg-white font-semibold focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
               >
                 {!STANDARD_CATEGORIES.includes(draft.category as any) && draft.category && (
                   <option value={draft.category}>{draft.category}</option>
@@ -768,7 +788,7 @@ function StudioProductCard({
                 value={draft.size}
                 onChange={(e) => updateField('size', e.target.value)}
                 placeholder="105 / L"
-                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs sm:text-sm focus:outline-none focus:border-emerald-600"
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
               />
             </div>
 
@@ -781,7 +801,7 @@ function StudioProductCard({
                 value={draft.realSize}
                 onChange={(e) => updateField('realSize', e.target.value)}
                 placeholder="58,72"
-                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs sm:text-sm focus:outline-none focus:border-emerald-600"
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm tabular-nums focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
               />
             </div>
 
@@ -790,7 +810,7 @@ function StudioProductCard({
               <select
                 value={draft.condition || '사용감 적음'}
                 onChange={(e) => updateField('condition', e.target.value)}
-                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs sm:text-sm bg-white font-semibold focus:outline-none focus:border-emerald-600"
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs sm:text-sm bg-white font-semibold focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
               >
                 <option value="새상품">새상품 (미사용)</option>
                 <option value="사용감 없음">최상 · 사용감 없음</option>
@@ -805,16 +825,16 @@ function StudioProductCard({
             <button
               type="button"
               onClick={() => setShowDescDrawer((v) => !v)}
-              className="w-full py-2 px-3 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-bold text-slate-700 flex items-center justify-between cursor-pointer"
+              className="w-full py-2 px-3 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-bold text-slate-700 flex items-center justify-between transition cursor-pointer"
             >
               <span className="flex items-center gap-1.5">
                 <FileText className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                 <span>AI 생성 상세 본문 & 해시태그 확인·수정</span>
               </span>
               {showDescDrawer ? (
-                <ChevronUp className="w-4 h-4" />
+                <ChevronUp className="w-4 h-4 shrink-0" />
               ) : (
-                <ChevronDown className="w-4 h-4" />
+                <ChevronDown className="w-4 h-4 shrink-0" />
               )}
             </button>
 
@@ -828,7 +848,7 @@ function StudioProductCard({
                     rows={4}
                     value={draft.marketDescription}
                     onChange={(e) => updateField('marketDescription', e.target.value)}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm leading-relaxed focus:outline-none focus:border-emerald-600"
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm leading-relaxed focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
                   />
                 </div>
                 <div>
@@ -839,7 +859,7 @@ function StudioProductCard({
                     type="text"
                     value={draft.hashtags}
                     onChange={(e) => updateField('hashtags', e.target.value)}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm focus:outline-none focus:border-emerald-600"
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
                   />
                 </div>
                 {dirty && (
@@ -847,10 +867,10 @@ function StudioProductCard({
                     <button
                       type="button"
                       onClick={() => void handleSaveCard()}
-                      className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                      className="h-8 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
                     >
-                      <Check className="w-3.5 h-3.5" />
-                      <span>본문 및 전체 항목 저장하기</span>
+                      <Check className="w-3.5 h-3.5 shrink-0" />
+                      <span>본문 및 전체 항목 저장</span>
                     </button>
                   </div>
                 )}
@@ -859,6 +879,23 @@ function StudioProductCard({
           </div>
         </div>
       </div>
+
+      {/* 하단 1줄 5채널 등록 · 관리 바 */}
+      {onRunChannelAction && (
+        <div className="border-t border-slate-100 pt-2.5 mt-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span className="text-[11px] font-bold text-slate-500 whitespace-nowrap shrink-0">채널 전송</span>
+            <ProductChannelChips
+              product={product}
+              busyChannel={busyChannel || null}
+              onRunChannelAction={onRunChannelAction}
+            />
+          </div>
+          <span className="text-[11px] text-slate-400 whitespace-nowrap">
+            미등록 클릭 시 업로드 · 등록됨 클릭 시 관리
+          </span>
+        </div>
+      )}
     </div>
   );
 }
@@ -870,6 +907,8 @@ export function AnalysisStudioView({
   onOpenGallery,
   onOpenFitting,
   onTrySampleUpload,
+  onRunChannelAction,
+  busyChannel,
 }: AnalysisStudioViewProps) {
   return (
     <div className="space-y-3.5">
@@ -885,7 +924,7 @@ export function AnalysisStudioView({
               )}
             </div>
             <div className="min-w-0">
-              <h3 className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
+              <h3 className="text-sm sm:text-base font-extrabold text-slate-900 truncate tabular-nums">
                 {analyzingCount > 0
                   ? `AI 상품 분석 진행 중 (${analyzingCount}건 처리 중)`
                   : `AI 상품 분석 스튜디오 (총 ${products.length}건)`}
@@ -899,7 +938,7 @@ export function AnalysisStudioView({
           <button
             type="button"
             onClick={onTrySampleUpload}
-            className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-bold whitespace-nowrap cursor-pointer shrink-0"
+            className="h-8 px-3 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-bold inline-flex items-center whitespace-nowrap shrink-0 transition cursor-pointer"
           >
             샘플 이미지 체험
           </button>
@@ -915,6 +954,8 @@ export function AnalysisStudioView({
             onRefresh={onRefresh}
             onOpenGallery={onOpenGallery}
             onOpenFitting={onOpenFitting}
+            onRunChannelAction={onRunChannelAction}
+            busyChannel={busyChannel}
           />
         ))}
       </div>

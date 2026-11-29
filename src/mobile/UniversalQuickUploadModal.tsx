@@ -227,12 +227,12 @@ export function UniversalQuickUploadModal({
       }}
     >
       <div
-        className="bg-slate-900 text-slate-100 border-t sm:border border-slate-700 rounded-t-3xl sm:rounded-3xl w-full max-w-lg max-h-[92vh] overflow-y-auto p-5 space-y-4"
+        className="bg-slate-900 text-slate-100 border-t sm:border border-slate-700 rounded-t-3xl sm:rounded-3xl w-full max-w-lg max-h-[92vh] overflow-y-auto p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:pb-5 shadow-2xl space-y-4"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <div className="text-[11px] font-bold text-emerald-400">
+            <div className="text-[11px] font-bold text-emerald-400 tabular-nums">
               #{safeCode} · 모바일 수동 업로드
             </div>
             <h3 className="text-base font-extrabold text-white line-clamp-1">
@@ -242,7 +242,8 @@ export function UniversalQuickUploadModal({
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-xl text-slate-400 hover:bg-slate-800 shrink-0"
+            aria-label="닫기"
+            className="min-w-10 min-h-10 flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-white shrink-0 transition cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -255,7 +256,7 @@ export function UniversalQuickUploadModal({
               key={p.key}
               type="button"
               onClick={() => setPreset(p.key)}
-              className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition ${
+              className={`min-h-10 px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition cursor-pointer ${
                 preset === p.key
                   ? 'bg-white text-slate-950'
                   : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
@@ -269,15 +270,15 @@ export function UniversalQuickUploadModal({
         {/* 1단계: 사진첩 일괄 저장 */}
         <div className="p-4 rounded-2xl bg-slate-800/80 border border-slate-700 space-y-3">
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <span className="text-xs font-extrabold text-white">
+            <span className="text-xs font-extrabold text-white tabular-nums">
               1. 사진 일괄 저장 ({selectedIndices.size}장)
             </span>
-            <label className="flex items-center gap-1.5 text-[11px] text-emerald-300 font-bold cursor-pointer">
+            <label className="min-h-8 flex items-center gap-1.5 text-[11px] text-emerald-300 font-bold whitespace-nowrap cursor-pointer">
               <input
                 type="checkbox"
                 checked={reverseOrderForGallery}
                 onChange={(e) => setReverseOrderForGallery(e.target.checked)}
-                className="w-3.5 h-3.5 accent-emerald-500"
+                className="w-4 h-4 accent-emerald-500"
               />
               <span>대표순 정렬(역순 저장)</span>
             </label>
@@ -295,12 +296,12 @@ export function UniversalQuickUploadModal({
                     else next.add(idx);
                     setSelectedIndices(next);
                   }}
-                  className={`relative aspect-[3/4] rounded-xl overflow-hidden border-2 cursor-pointer ${
+                  className={`relative aspect-[3/4] rounded-xl overflow-hidden border-2 cursor-pointer transition ${
                     checked ? 'border-emerald-500' : 'border-slate-700 opacity-45'
                   }`}
                 >
                   <img src={im.url} alt={im.label} className="w-full h-full object-cover" />
-                  <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-slate-950/75 text-[9px] font-bold text-white">
+                  <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-slate-950/75 text-[9px] font-bold text-white tabular-nums">
                     {idx === 0 ? '대표' : `#${idx + 1}`}
                   </span>
                 </div>
@@ -312,13 +313,13 @@ export function UniversalQuickUploadModal({
             type="button"
             disabled={isPreloading}
             onClick={() => void handleSavePhotosToGallery()}
-            className="w-full min-h-[42px] py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold flex items-center justify-center gap-2 shadow-2xs"
+            className="w-full min-h-11 py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold flex items-center justify-center gap-2 shadow-2xs whitespace-nowrap tabular-nums transition cursor-pointer"
           >
             {isPreloading ? (
               <span>고화질 사진 준비 중...</span>
             ) : (
               <>
-                <Share2 className="w-4 h-4" />
+                <Share2 className="w-4 h-4 shrink-0" />
                 <span>사진 {selectedIndices.size}장 갤러리 저장 · 공유</span>
               </>
             )}
@@ -335,7 +336,7 @@ export function UniversalQuickUploadModal({
             <button
               type="button"
               onClick={() => void copyText('제목', formattedTitle)}
-              className="min-h-[40px] py-2.5 px-3 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-bold flex items-center justify-center gap-1.5"
+              className="min-w-0 min-h-11 py-2.5 px-3 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer"
             >
               <Copy className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               <span>제목 복사</span>
@@ -343,7 +344,7 @@ export function UniversalQuickUploadModal({
             <button
               type="button"
               onClick={() => void copyText('판매가격', String(product.salePrice || ''))}
-              className="min-h-[40px] py-2.5 px-3 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-bold flex items-center justify-center gap-1.5"
+              className="min-w-0 min-h-11 py-2.5 px-3 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap tabular-nums transition cursor-pointer"
             >
               <Copy className="w-3.5 h-3.5 text-slate-300 shrink-0" />
               <span className="truncate">가격 ({(product.salePrice || 0).toLocaleString()}원)</span>
@@ -356,7 +357,7 @@ export function UniversalQuickUploadModal({
                   `${product.marketDescription}\n\n${product.hashtags}`.trim()
                 )
               }
-              className="min-h-[40px] py-2.5 px-3 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-bold flex items-center justify-center gap-1.5"
+              className="min-w-0 min-h-11 py-2.5 px-3 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer"
             >
               <FileText className="w-3.5 h-3.5 text-slate-300 shrink-0" />
               <span>상세본문 복사</span>
@@ -364,7 +365,7 @@ export function UniversalQuickUploadModal({
             <button
               type="button"
               onClick={() => void copyText('실측 사이즈', measurementText)}
-              className="min-h-[40px] py-2.5 px-3 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-bold flex items-center justify-center gap-1.5"
+              className="min-w-0 min-h-11 py-2.5 px-3 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer"
             >
               <Ruler className="w-3.5 h-3.5 text-slate-300 shrink-0" />
               <span>실측 복사</span>
@@ -372,7 +373,7 @@ export function UniversalQuickUploadModal({
             <button
               type="button"
               onClick={() => void copyText('해시태그', product.hashtags)}
-              className="min-h-[40px] py-2.5 px-3 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-bold flex items-center justify-center gap-1.5"
+              className="min-w-0 min-h-11 py-2.5 px-3 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer"
             >
               <Hash className="w-3.5 h-3.5 text-slate-300 shrink-0" />
               <span>해시태그 복사</span>
@@ -385,7 +386,7 @@ export function UniversalQuickUploadModal({
                   `${product.nameEN}\n\n${product.descEN}`.trim()
                 )
               }
-              className="min-h-[40px] py-2.5 px-3 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-bold flex items-center justify-center gap-1.5"
+              className="min-w-0 min-h-11 py-2.5 px-3 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer"
             >
               <Globe className="w-3.5 h-3.5 text-slate-300 shrink-0" />
               <span>영문 설명 복사</span>
@@ -402,7 +403,7 @@ export function UniversalQuickUploadModal({
                 }\n\n${product.hashtags}`
               )
             }
-            className="w-full min-h-[40px] py-2.5 px-3 rounded-xl border border-slate-600 hover:bg-slate-700/60 text-xs font-bold text-slate-200 flex items-center justify-center gap-1.5"
+            className="w-full min-h-11 py-2.5 px-3 rounded-xl border border-slate-600 hover:bg-slate-700/60 text-xs font-bold text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer"
           >
             <CheckSquare className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
             <span>제목 + 가격 + 본문 전체 복사</span>
@@ -412,7 +413,7 @@ export function UniversalQuickUploadModal({
             <button
               type="button"
               onClick={() => void handleCopyBodyAndOpenApp()}
-              className="w-full min-h-[42px] py-3 px-4 rounded-xl bg-white hover:bg-slate-100 text-slate-950 text-xs font-extrabold flex items-center justify-center gap-1.5 mt-1"
+              className="w-full min-h-11 py-3 px-4 rounded-xl bg-white hover:bg-slate-100 text-slate-950 text-xs font-extrabold flex items-center justify-center gap-1.5 mt-1 whitespace-nowrap transition cursor-pointer"
             >
               <ExternalLink className="w-4 h-4 shrink-0" />
               <span>본문 복사 후 {activePresetInfo.label} 열기</span>

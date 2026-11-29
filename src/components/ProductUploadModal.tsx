@@ -214,7 +214,7 @@ export function ProductUploadModal({
         });
       } else {
         toast.success(
-          `사진 ${analyzed.length}장이 ${fastGrouped.length}개 상품으로 분류되었습니다!`,
+          `사진 ${analyzed.length}장이 ${fastGrouped.length}개 상품으로 분류되었습니다.`,
           '하단 [업로드 및 AI 데이터 생성 시작]을 누르면 상품명·브랜드·소재·디테일컷이 생성됩니다.'
         );
       }
@@ -233,8 +233,8 @@ export function ProductUploadModal({
       setGroups([makeEmptyGroup(samplePhotos)]);
       setStep('grouping');
       toast.info(
-        '샘플 상품 3종(정면 · 브랜드택 · 소재라벨)이 로드되었습니다!',
-        '하단 초록색 [업로드 및 AI 데이터 생성 시작] 버튼을 눌러보세요.'
+        '샘플 상품 3종(정면 · 브랜드택 · 소재라벨)이 로드되었습니다.',
+        '하단 [업로드 및 AI 데이터 생성 시작] 버튼을 눌러 확인하세요.'
       );
     } finally {
       setIsAnalyzingLocal(false);
@@ -396,8 +396,9 @@ export function ProductUploadModal({
         >
           <button
             type="button"
+            aria-label="닫기"
             onClick={resetAndClose}
-            className="absolute top-4 right-4 p-2 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+            className="absolute top-4 right-4 p-2 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -534,13 +535,13 @@ export function ProductUploadModal({
           {/* 업로드 전송 진행 시 명확한 전면 오버레이 */}
           {submitting && (
             <div className="absolute inset-0 z-30 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-6">
-              <div className="bg-white rounded-3xl p-7 max-w-md w-full text-center shadow-2xl space-y-3">
+              <div className="bg-white rounded-3xl p-7 max-w-md w-full text-center shadow-2xl border border-slate-200 space-y-3">
                 <RefreshCw className="w-9 h-9 text-emerald-600 animate-spin mx-auto" />
-                <div className="text-lg font-extrabold text-slate-900">
+                <div className="text-lg font-extrabold text-slate-900 tabular-nums">
                   클라우드 업로드 및 AI 분석 시작 중 ({submitProgress.current}/{submitProgress.total}번째 상품)
                 </div>
                 <p className="text-xs text-slate-500 leading-relaxed">
-                  사진을 Cloudflare R2에 안전하게 저장하고 서버 AI 분석 대기열에 등록하고 있습니다. 잠시만 기다려 주세요!
+                  사진을 클라우드에 저장하고 서버 AI 분석 대기열에 등록하고 있습니다.
                 </p>
                 <div className="w-full h-2.5 rounded-full bg-slate-100 overflow-hidden">
                   <div
@@ -558,14 +559,14 @@ export function ProductUploadModal({
 
           {/* 상단 고정 헤더 바 */}
           <div className="bg-white border-b border-slate-200 px-5 sm:px-7 py-4 flex flex-wrap items-center justify-between gap-3 shrink-0">
-            <div className="flex items-center gap-3 flex-wrap">
-              <h3 className="text-lg font-extrabold text-slate-900">상품 분류 확인</h3>
-              <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 text-xs font-extrabold">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h3 className="text-lg font-extrabold text-slate-900 whitespace-nowrap">상품 분류 확인</h3>
+              <span className="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200/70 text-emerald-800 text-xs font-extrabold whitespace-nowrap shrink-0 tabular-nums">
                 총 {totalPhotosCount}장 → {validGroupCount}개 상품
               </span>
               {isAiRegrouping && (
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900 text-emerald-300 text-xs font-extrabold animate-pulse">
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900 text-emerald-300 text-xs font-extrabold whitespace-nowrap shrink-0">
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
                   <span>AI 자동 그룹 분류 중...</span>
                 </span>
               )}
@@ -575,13 +576,13 @@ export function ProductUploadModal({
               <button
                 type="button"
                 onClick={() => setShowTipBox((v) => !v)}
-                className="px-2.5 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-600 flex items-center gap-1 cursor-pointer"
+                className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-600 hover:text-slate-900 inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
               >
-                <HelpCircle className="w-3.5 h-3.5 text-slate-500" />
+                <HelpCircle className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                 <span>분류 도움말</span>
               </button>
 
-              <div className="hidden sm:flex items-center rounded-xl border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-bold">
+              <div className="hidden sm:inline-flex h-8 items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-bold shrink-0">
                 {[3, 4, 5].map((n) => (
                   <button
                     key={n}
@@ -590,7 +591,7 @@ export function ProductUploadModal({
                       userTouchedGroupsRef.current = true;
                       setGroups((prev) => regroupByFixedChunkSize(prev, n));
                     }}
-                    className="px-2 py-1 rounded-lg hover:bg-white text-slate-600 hover:text-slate-900 cursor-pointer"
+                    className="h-full px-2 rounded-md hover:bg-white text-slate-600 hover:text-slate-900 whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer"
                   >
                     {n}장씩
                   </button>
@@ -604,17 +605,18 @@ export function ProductUploadModal({
                   userTouchedGroupsRef.current = false;
                   void runServerAiRegroupOnPhotos(groups.flatMap((g) => g.photos));
                 }}
-                className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                className="h-8 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
               >
-                <Bot className="w-3.5 h-3.5 text-emerald-400" />
+                <Bot className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                 <span>{isAiRegrouping ? 'AI 분류 중...' : 'AI 정밀 다시묶기'}</span>
               </button>
 
               <button
                 type="button"
+                aria-label="닫기"
                 disabled={submitting}
                 onClick={resetAndClose}
-                className="p-2 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+                className="p-2 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0 transition cursor-pointer"
                 title="닫기"
               >
                 <X className="w-5 h-5" />
@@ -670,28 +672,28 @@ export function ProductUploadModal({
                   className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-2xs hover:border-emerald-300 transition"
                 >
                   <div className="flex items-start gap-4">
-                    <div className="w-8 pt-1 text-sm font-black text-slate-800 shrink-0 text-center">
+                    <div className="w-8 pt-1 text-sm font-black text-slate-800 shrink-0 text-center tabular-nums">
                       {gIdx + 1}
                     </div>
 
                     <div className="flex-1 min-w-0 space-y-3">
                       <div className="flex flex-wrap items-center gap-2">
                         <span
-                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold whitespace-nowrap shrink-0 ${
                             check.passed
                               ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                               : 'bg-amber-50 text-amber-800 border border-amber-200'
                           }`}
                         >
                           {check.passed ? (
-                            <CheckCircle2 className="w-3 h-3" />
+                            <CheckCircle2 className="w-3 h-3 shrink-0" />
                           ) : (
-                            <AlertTriangle className="w-3 h-3" />
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
                           )}
                           <span>{check.badgeText}</span>
                         </span>
 
-                        <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-600 ml-auto cursor-pointer">
+                        <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-600 ml-auto whitespace-nowrap cursor-pointer">
                           <input
                             type="checkbox"
                             checked={group.applyNukki}
@@ -790,7 +792,7 @@ export function ProductUploadModal({
                             value={group.productCode}
                             onChange={(e) => updateGroupField(gIdx, 'productCode', e.target.value)}
                             placeholder="예: A-01, MC9-001 (미입력 시 비움)"
-                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono focus:outline-none focus:border-emerald-600"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
                           />
                         </div>
                         <div>
@@ -802,7 +804,7 @@ export function ProductUploadModal({
                             value={group.salePrice}
                             onChange={(e) => updateGroupField(gIdx, 'salePrice', e.target.value)}
                             placeholder="판매가 (원, 선택)"
-                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs focus:outline-none focus:border-emerald-600"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs tabular-nums focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
                           />
                         </div>
                         <div>
@@ -814,7 +816,7 @@ export function ProductUploadModal({
                             value={group.chestWidth}
                             onChange={(e) => updateGroupField(gIdx, 'chestWidth', e.target.value)}
                             placeholder="가슴/허리 단면(cm)"
-                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs focus:outline-none focus:border-emerald-600"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs tabular-nums focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
                           />
                         </div>
                         <div>
@@ -826,7 +828,7 @@ export function ProductUploadModal({
                             value={group.totalLength}
                             onChange={(e) => updateGroupField(gIdx, 'totalLength', e.target.value)}
                             placeholder="총장(cm)"
-                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs focus:outline-none focus:border-emerald-600"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs tabular-nums focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
                           />
                         </div>
                         <div>
@@ -838,7 +840,7 @@ export function ProductUploadModal({
                             value={group.defect}
                             onChange={(e) => updateGroupField(gIdx, 'defect', e.target.value)}
                             placeholder="하자 메모 (선택)"
-                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs focus:outline-none focus:border-emerald-600"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
                           />
                         </div>
                       </div>
@@ -923,18 +925,18 @@ export function ProductUploadModal({
 
           {/* 하단 고정 메인 실행 바 */}
           <div className="bg-white border-t border-slate-200 px-5 sm:px-7 py-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 shrink-0">
-            <div className="text-xs text-slate-600">
+            <div className="text-xs text-slate-600 tabular-nums">
               <strong className="text-slate-900">
                 준비 완료: 총 {validGroupCount}개 상품 ({totalPhotosCount}장)
               </strong>{' '}
               · 업로드 시 클라우드 저장과 AI 상품 데이터 생성이 시작됩니다.
             </div>
-            <div className="flex items-center justify-end gap-2">
+            <div className="flex items-center justify-end gap-2 shrink-0">
               <button
                 type="button"
                 disabled={submitting}
                 onClick={resetAndClose}
-                className="px-4 py-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs sm:text-sm font-bold text-slate-700 cursor-pointer"
+                className="h-11 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs sm:text-sm font-bold text-slate-700 whitespace-nowrap shrink-0 transition cursor-pointer"
               >
                 취소
               </button>
@@ -942,9 +944,9 @@ export function ProductUploadModal({
                 type="button"
                 disabled={submitting || validGroupCount === 0}
                 onClick={() => void handleUploadAllGroups()}
-                className="px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-sm font-extrabold shadow-xs flex items-center justify-center gap-2 transition cursor-pointer"
+                className="h-11 px-6 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-sm font-extrabold shadow-xs inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer"
               >
-                <Upload className="w-4 h-4" />
+                <Upload className="w-4 h-4 shrink-0" />
                 <span>
                   {submitting
                     ? `업로드 진행 중 (${submitProgress.current}/${submitProgress.total})...`

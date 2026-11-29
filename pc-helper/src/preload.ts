@@ -9,8 +9,10 @@ contextBridge.exposeInMainWorld('gujefitHelper', {
   getConfig: () => ipcRenderer.invoke('helper:getConfig'),
   saveConfig: (partial: Record<string, unknown>) => ipcRenderer.invoke('helper:saveConfig', partial),
   getState: () => ipcRenderer.invoke('helper:getState'),
-  openSession: (market: 'bunjang' | 'joongna' | 'fruits' | 'charan') =>
-    ipcRenderer.invoke('helper:openSession', market),
+  openSession: (
+    market: 'bunjang' | 'joongna' | 'fruits' | 'charan',
+    options?: { fruitsMode?: 'web' | 'ldplayer' }
+  ) => ipcRenderer.invoke('helper:openSession', market, options),
   cancelAll: () => ipcRenderer.invoke('helper:cancelAll'),
   openExternal: (url: string) => ipcRenderer.invoke('helper:openExternal', url),
   onLog: (callback: (line: string) => void) => {

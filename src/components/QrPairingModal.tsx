@@ -49,27 +49,28 @@ export function QrPairingModal({ isOpen, onClose }: QrPairingModalProps) {
       >
         <button
           type="button"
+          aria-label="닫기"
           onClick={onClose}
-          className="absolute top-4 right-4 p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+          className="absolute top-4 right-4 p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition cursor-pointer"
         >
           <X className="w-5 h-5" />
         </button>
 
-        <div className="w-12 h-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center mx-auto mb-3 shadow-xs">
-          <Smartphone className="w-6 h-6" />
+        <div className="w-11 h-11 rounded-2xl bg-emerald-600 text-white flex items-center justify-center mx-auto mb-3 shadow-2xs">
+          <Smartphone className="w-5 h-5" />
         </div>
-        <h3 className="text-lg font-extrabold text-slate-900">스마트폰 전용 웹앱 연결 (QR)</h3>
+        <h3 className="text-lg font-extrabold text-slate-900">스마트폰 전용 웹앱 연결</h3>
         <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-          스마트폰 카메라로 QR을 스캔하면 로그인 없이 촬영 등록 및 마켓 복사 웹앱이 열립니다.
+          카메라로 QR을 스캔하면 로그인 없이 모바일 촬영·복사 웹앱이 열립니다.
         </p>
 
-        <div className="my-5 p-5 rounded-2xl bg-slate-50 border border-slate-200 inline-flex items-center justify-center">
+        <div className="my-5 p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs inline-flex items-center justify-center">
           {mobileUrl && <QRCodeSVG value={mobileUrl} size={196} level="M" includeMargin />}
         </div>
 
-        <div className="text-left bg-emerald-50/70 border border-emerald-200 rounded-2xl p-3.5 text-xs text-emerald-950 space-y-1 mb-4">
-          <div className="font-bold flex items-center gap-1.5">
-            <Smartphone className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+        <div className="text-left bg-slate-50 border border-slate-200 rounded-xl p-3.5 text-xs text-slate-600 space-y-1 mb-4">
+          <div className="font-bold text-slate-800 flex items-center gap-1.5">
+            <Smartphone className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
             <span>스마트폰 웹앱 주요 기능</span>
           </div>
           <div>• 의류 연속 촬영 시 클라우드 자동 저장 및 AI 상품 설명 생성</div>
@@ -81,18 +82,18 @@ export function QrPairingModal({ isOpen, onClose }: QrPairingModalProps) {
           <button
             type="button"
             onClick={handleCopy}
-            className="flex-1 py-2.5 px-3 rounded-xl border border-slate-300 hover:bg-slate-50 text-xs font-bold text-slate-700 flex items-center justify-center gap-1.5 cursor-pointer"
+            className="flex-1 h-10 px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
           >
-            {copied ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+            {copied ? <Check className="w-4 h-4 text-emerald-600 shrink-0" /> : <Copy className="w-4 h-4 shrink-0" />}
             <span>{copied ? '링크 복사됨' : '접속 링크 복사'}</span>
           </button>
           <a
             href="/m"
             target="_blank"
             rel="noreferrer"
-            className="flex-1 py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+            className="flex-1 h-10 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition"
           >
-            <ExternalLink className="w-4 h-4" />
+            <ExternalLink className="w-4 h-4 shrink-0" />
             <span>모바일 화면 열기</span>
           </a>
         </div>

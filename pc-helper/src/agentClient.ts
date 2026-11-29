@@ -25,7 +25,7 @@ import {
   resolveResourceLockForJob,
 } from './jobExecutor';
 
-const HELPER_VERSION = '1.0.0';
+const HELPER_VERSION = '1.0.1';
 const POLL_INTERVAL_MS = 4000;
 const ITEM_SAFE_DELAY_MS = 2500;
 
@@ -118,12 +118,18 @@ export function getQuickSessionStates(fruitsMode?: 'web' | 'ldplayer'): {
   ldplayerInstalled: boolean;
   ldplayerRunning: boolean;
 } {
+  const cfg = loadHelperConfig();
+  const effectiveFruitsMode = fruitsMode ?? cfg.fruitsMode ?? 'web';
   const ld = getQuickLdPlayerState(0);
   const bunjang = getQuickWebSessionState('bunjang');
   const joongna = getQuickWebSessionState('joongna');
-  const fruitsWeb = getQuickWebSessionState('fruits');
-  const effectiveFruits =
-    fruitsMode === 'ldplayer' ? (ld.running ? 'logged_in' : fruitsWeb) : fruitsWeb;
+  // 후르츠패밀리가 LDPlayer 앱 모드일 때는 크롬(9324) 미러를 보지 않고 LDPlayer 준비 상태를 반영합니다.
+  const effectiveFruits: 'logged_in' | 'logged_out' | 'unknown' =
+    effectiveFruitsMode === 'ldplayer'
+      ? ld.status === 'ready'
+        ? 'logged_in'
+        : 'logged_out'
+      : getQuickWebSessionState('fruits');
 
   return {
     sessions: {

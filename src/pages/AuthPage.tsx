@@ -159,15 +159,15 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
       </div>
 
       {/* 우측 로그인 / 시작하기 영역 */}
-      <div className="lg:w-1/2 flex items-center justify-center p-6 lg:p-16">
-        <div className="w-full max-w-md bg-white rounded-3xl border border-slate-200 p-7 sm:p-8 shadow-xs">
+      <div className="lg:w-1/2 flex items-center justify-center p-5 sm:p-8 lg:p-16">
+        <div className="w-full max-w-md bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-xs">
           {!emailSignupEnabled ? (
             <>
               <div className="mb-6">
                 <h2 className="text-xl font-extrabold text-slate-900 tracking-tight">
                   구제핏 시작하기
                 </h2>
-                <p className="mt-1.5 text-xs text-slate-500 leading-relaxed">
+                <p className="mt-1.5 text-xs text-slate-500 leading-relaxed tabular-nums">
                   신규 가입은 카카오로 1초 만에 완료됩니다. (무료 분석{' '}
                   {INITIAL_FREE_ANALYSIS_CREDITS}회 · 착샷 {INITIAL_FREE_FITTING_CREDITS}회 자동
                   지급)
@@ -178,7 +178,7 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
                 type="button"
                 disabled={loading}
                 onClick={handleKakaoLogin}
-                className="w-full min-h-12 py-3 px-4 rounded-xl bg-[#FEE500] hover:bg-[#F5DC00] disabled:opacity-60 text-[#191919] font-bold text-sm flex items-center justify-center gap-2 transition cursor-pointer"
+                className="w-full min-h-12 py-3 px-4 rounded-xl bg-[#FEE500] hover:bg-[#F5DC00] disabled:opacity-60 text-[#191919] font-bold text-xs sm:text-sm flex items-center justify-center gap-2 whitespace-nowrap transition cursor-pointer"
               >
                 <KakaoSymbol />
                 <span>카카오로 1초 시작하기 (구제로 계정 연동)</span>
@@ -190,7 +190,7 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
 
               <div className="my-6 flex items-center gap-3">
                 <div className="h-px flex-1 bg-slate-200" />
-                <span className="text-xs font-medium text-slate-400 shrink-0">
+                <span className="text-xs font-medium text-slate-400 whitespace-nowrap shrink-0">
                   직원 · 타 PC 아이디 로그인
                 </span>
                 <div className="h-px flex-1 bg-slate-200" />
@@ -202,7 +202,7 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
                 <button
                   type="button"
                   onClick={() => setMode('login')}
-                  className={`py-2.5 text-sm font-bold rounded-lg transition cursor-pointer ${
+                  className={`min-h-10 py-2 text-sm font-bold rounded-lg whitespace-nowrap transition cursor-pointer ${
                     effectiveMode === 'login'
                       ? 'bg-white text-slate-900 shadow-2xs'
                       : 'text-slate-500 hover:text-slate-700'
@@ -213,7 +213,7 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
                 <button
                   type="button"
                   onClick={() => setMode('signup')}
-                  className={`py-2.5 text-sm font-bold rounded-lg transition cursor-pointer ${
+                  className={`min-h-10 py-2 text-sm font-bold rounded-lg whitespace-nowrap transition cursor-pointer ${
                     effectiveMode === 'signup'
                       ? 'bg-white text-emerald-700 shadow-2xs'
                       : 'text-slate-500 hover:text-slate-700'
@@ -224,7 +224,7 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
               </div>
 
               {effectiveMode === 'signup' && (
-                <div className="mb-5 p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 font-medium flex items-start gap-2">
+                <div className="mb-5 p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 font-medium flex items-start gap-2 tabular-nums">
                   <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                   <span>
                     신규 가입 시 <strong>AI 상품분석 {INITIAL_FREE_ANALYSIS_CREDITS}회</strong> ·{' '}
@@ -251,7 +251,7 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
                   placeholder={
                     emailSignupEnabled ? '아이디 또는 이메일 입력' : '예: shop822 또는 youini07'
                   }
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600"
+                  className="w-full min-h-10 px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600/15 focus:border-emerald-600 transition"
                 />
               </div>
             ) : (
@@ -267,7 +267,7 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     placeholder="예: vintage_seoul"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600"
+                    className="w-full min-h-10 px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600/15 focus:border-emerald-600 transition"
                   />
                 </div>
                 <div>
@@ -279,7 +279,7 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="you@example.com"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600"
+                    className="w-full min-h-10 px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600/15 focus:border-emerald-600 transition"
                   />
                 </div>
                 <div>
@@ -291,7 +291,7 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
                     value={shopName}
                     onChange={(e) => setShopName(e.target.value)}
                     placeholder="예: 성수 아카이브 빈티지"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600"
+                    className="w-full min-h-10 px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600/15 focus:border-emerald-600 transition"
                   />
                 </div>
               </>
@@ -308,14 +308,14 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
                 placeholder={
                   effectiveMode === 'signup' ? '비밀번호 입력 (6자 이상)' : '비밀번호 입력'
                 }
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600"
+                className="w-full min-h-10 px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600/15 focus:border-emerald-600 transition"
               />
             </div>
 
             <button
               type="submit"
               disabled={loading}
-              className="w-full min-h-11 py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-2xs transition cursor-pointer"
+              className="w-full min-h-11 py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold text-sm flex items-center justify-center gap-2 whitespace-nowrap shadow-2xs transition cursor-pointer"
             >
               <span>
                 {loading
@@ -324,7 +324,7 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
                     ? '아이디로 로그인'
                     : '무료 가입하고 시작하기'}
               </span>
-              <ArrowRight className="w-4 h-4" />
+              <ArrowRight className="w-4 h-4 shrink-0" />
             </button>
           </form>
 
@@ -337,7 +337,9 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
             <div className="mt-5">
               <div className="flex items-center gap-3 mb-4">
                 <div className="h-px flex-1 bg-slate-200" />
-                <span className="text-xs font-medium text-slate-400 shrink-0">또는 간편 시작</span>
+                <span className="text-xs font-medium text-slate-400 whitespace-nowrap shrink-0">
+                  또는 간편 시작
+                </span>
                 <div className="h-px flex-1 bg-slate-200" />
               </div>
 
@@ -345,7 +347,7 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
                 type="button"
                 disabled={loading}
                 onClick={handleKakaoLogin}
-                className="w-full min-h-11 py-3 px-4 rounded-xl bg-[#FEE500] hover:bg-[#F5DC00] disabled:opacity-60 text-[#191919] font-bold text-sm flex items-center justify-center gap-2 transition cursor-pointer"
+                className="w-full min-h-11 py-3 px-4 rounded-xl bg-[#FEE500] hover:bg-[#F5DC00] disabled:opacity-60 text-[#191919] font-bold text-xs sm:text-sm flex items-center justify-center gap-2 whitespace-nowrap transition cursor-pointer"
               >
                 <KakaoSymbol />
                 <span>

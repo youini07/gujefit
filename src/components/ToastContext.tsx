@@ -40,23 +40,29 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   return (
     <ToastContext.Provider value={{ toast }}>
       {children}
-      <div className="fixed top-4 right-4 z-[100] flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] pointer-events-none">
+      <div
+        role="region"
+        aria-label="알림"
+        className="fixed top-4 right-4 z-[100] flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] pointer-events-none"
+      >
         {items.map((item) => (
           <div
             key={item.id}
-            className="pointer-events-auto flex items-start gap-3 rounded-2xl border border-slate-200 bg-white/95 backdrop-blur px-4 py-3 shadow-lg transition-all"
+            role="status"
+            className="pointer-events-auto flex items-start gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-lg transition-all"
           >
-            {item.type === 'success' && <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />}
-            {item.type === 'error' && <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />}
-            {item.type === 'info' && <Info className="w-5 h-5 text-sky-600 shrink-0 mt-0.5" />}
+            {item.type === 'success' && <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />}
+            {item.type === 'error' && <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />}
+            {item.type === 'info' && <Info className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />}
             <div className="min-w-0 flex-1">
-              <div className="text-sm font-bold text-slate-900">{item.title}</div>
+              <div className="text-xs sm:text-sm font-bold text-slate-900 leading-snug">{item.title}</div>
               {item.desc && <div className="text-xs text-slate-500 mt-0.5 leading-relaxed">{item.desc}</div>}
             </div>
             <button
               type="button"
+              aria-label="알림 닫기"
               onClick={() => setItems((prev) => prev.filter((t) => t.id !== item.id))}
-              className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              className="p-1 -mr-1 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-600 shrink-0 transition cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>

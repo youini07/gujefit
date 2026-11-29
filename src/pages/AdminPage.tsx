@@ -274,7 +274,7 @@ export function AdminPage() {
       {/* 상단 헤더 */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl lg:text-2xl font-extrabold text-slate-900">
+          <h2 className="text-xl lg:text-2xl font-extrabold text-slate-900 tracking-tight">
             계정관리 · AI 사용량 콘솔
           </h2>
           <p className="text-xs lg:text-sm text-slate-500 mt-0.5">
@@ -285,9 +285,9 @@ export function AdminPage() {
           type="button"
           onClick={() => void loadUsers()}
           disabled={loading}
-          className="min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 self-start sm:self-auto transition cursor-pointer disabled:opacity-50"
+          className="min-h-10 px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 self-start sm:self-auto whitespace-nowrap shrink-0 shadow-2xs transition cursor-pointer disabled:opacity-50"
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${loading ? 'animate-spin' : ''}`} />
           <span>새로고침</span>
         </button>
       </div>
@@ -350,7 +350,7 @@ export function AdminPage() {
           <div className="mt-2 text-xl lg:text-2xl font-extrabold text-slate-900 tabular-nums tracking-tight">
             약 {summary.totalEstimatedCostKrw.toLocaleString()}원
           </div>
-          <div className="mt-1 text-[11px] text-slate-500">
+          <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
             분석 3원 · 프리미엄 95원 · VTON 12원 기준
           </div>
         </div>
@@ -366,7 +366,7 @@ export function AdminPage() {
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="아이디, 카카오 ID, 상점명, 이메일 검색"
             aria-label="아이디, 카카오 ID, 상점명, 이메일 검색"
-            className="w-full h-10 pl-10 pr-9 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600 transition"
+            className="w-full h-10 pl-10 pr-9 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600/15 focus:border-emerald-600 transition"
           />
           {searchQuery && (
             <button
@@ -381,14 +381,14 @@ export function AdminPage() {
         </div>
 
         <div className="flex items-center justify-between sm:justify-end gap-2.5">
-          <span className="text-xs font-semibold text-slate-500 tabular-nums whitespace-nowrap">
+          <span className="text-xs font-semibold text-slate-500 tabular-nums whitespace-nowrap shrink-0">
             {filteredUsers.length.toLocaleString()} / {users.length.toLocaleString()}계정
           </span>
           <select
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as SortKey)}
             aria-label="계정 정렬 기준"
-            className="h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-700 focus:outline-none focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600 cursor-pointer"
+            className="h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-700 shrink-0 focus:outline-none focus:ring-2 focus:ring-emerald-600/15 focus:border-emerald-600 transition cursor-pointer"
           >
             <option value="latest">최신 가입순</option>
             <option value="analysis">분석 횟수 많은순</option>
@@ -421,10 +421,13 @@ export function AdminPage() {
                 </tr>
               ) : filteredUsers.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-12 text-center text-xs font-semibold text-slate-500">
-                    {searchQuery.trim()
-                      ? '검색 조건에 일치하는 계정이 없습니다.'
-                      : '등록된 계정이 없습니다.'}
+                  <td colSpan={6} className="px-4 py-14 text-center">
+                    <Users className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+                    <div className="text-xs font-bold text-slate-700">
+                      {searchQuery.trim()
+                        ? '검색 조건에 일치하는 계정이 없습니다.'
+                        : '등록된 계정이 없습니다.'}
+                    </div>
                   </td>
                 </tr>
               ) : (
@@ -447,17 +450,17 @@ export function AdminPage() {
                             #{u.id} · {u.username}
                           </span>
                           {u.role === 'admin' && (
-                            <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold">
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold whitespace-nowrap shrink-0">
                               슈퍼관리자
                             </span>
                           )}
                           {u.kakaoLinked && (
-                            <span className="px-1.5 py-0.5 rounded bg-[#FEE500]/50 border border-[#E5CE00] text-[#191919] text-[10px] font-bold">
+                            <span className="px-1.5 py-0.5 rounded bg-[#FEE500]/50 border border-[#E5CE00] text-[#191919] text-[10px] font-bold whitespace-nowrap shrink-0">
                               카카오 연동
                             </span>
                           )}
                           {u.isSuspended && (
-                            <span className="px-1.5 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 text-[10px] font-bold">
+                            <span className="px-1.5 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 text-[10px] font-bold whitespace-nowrap shrink-0">
                               정지됨
                             </span>
                           )}
@@ -466,7 +469,7 @@ export function AdminPage() {
                         {u.kakaoLinked &&
                         u.kakaoLoginId &&
                         u.kakaoLoginId.toLowerCase() !== u.username.toLowerCase() ? (
-                          <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700">
+                          <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700 whitespace-nowrap">
                             <Link2 className="w-3 h-3 text-slate-500 shrink-0" />
                             <span>카카오 {u.kakaoLoginId}</span>
                           </div>
@@ -529,7 +532,7 @@ export function AdminPage() {
                       {/* 5. 잔여 크레딧 */}
                       <td className="px-4 py-3.5 align-middle whitespace-nowrap">
                         {u.role === 'admin' ? (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-xs font-bold">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold whitespace-nowrap shrink-0">
                             무제한
                           </span>
                         ) : (
@@ -554,18 +557,18 @@ export function AdminPage() {
                               type="button"
                               disabled={isBusy}
                               onClick={() => void handleGrantCredit(u, 'analysis', 100)}
-                              className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
+                              className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer disabled:opacity-50"
                             >
-                              <PlusCircle className="w-3.5 h-3.5" />
+                              <PlusCircle className="w-3.5 h-3.5 shrink-0" />
                               <span>분석 +100</span>
                             </button>
                             <button
                               type="button"
                               disabled={isBusy}
                               onClick={() => void handleGrantCredit(u, 'fitting', 30)}
-                              className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-800 text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
+                              className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-800 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer disabled:opacity-50"
                             >
-                              <PlusCircle className="w-3.5 h-3.5" />
+                              <PlusCircle className="w-3.5 h-3.5 shrink-0" />
                               <span>착샷 +30</span>
                             </button>
                           </div>
@@ -575,15 +578,15 @@ export function AdminPage() {
                               type="button"
                               disabled={isBusy}
                               onClick={() => void handleResetUsage(u)}
-                              className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-semibold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
+                              className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer disabled:opacity-50"
                             >
-                              <RotateCcw className="w-3 h-3" />
+                              <RotateCcw className="w-3 h-3 shrink-0" />
                               <span>초기화</span>
                             </button>
 
                             {isProtected ? (
-                              <span className="px-2 py-1 rounded-lg bg-slate-50 border border-slate-200 text-slate-400 text-[11px] font-semibold inline-flex items-center gap-1">
-                                <ShieldCheck className="w-3 h-3" />
+                              <span className="px-2 py-1 rounded-lg bg-slate-50 border border-slate-200 text-slate-400 text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0">
+                                <ShieldCheck className="w-3 h-3 shrink-0" />
                                 <span>보호 계정</span>
                               </span>
                             ) : u.isSuspended ? (
@@ -591,9 +594,9 @@ export function AdminPage() {
                                 type="button"
                                 disabled={isBusy}
                                 onClick={() => void handleToggleSuspend(u)}
-                                className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
+                                className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer disabled:opacity-50"
                               >
-                                <CheckCircle2 className="w-3 h-3" />
+                                <CheckCircle2 className="w-3 h-3 shrink-0" />
                                 <span>복구</span>
                               </button>
                             ) : (
@@ -601,9 +604,9 @@ export function AdminPage() {
                                 type="button"
                                 disabled={isBusy}
                                 onClick={() => void handleToggleSuspend(u)}
-                                className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
+                                className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer disabled:opacity-50"
                               >
-                                <Ban className="w-3 h-3" />
+                                <Ban className="w-3 h-3 shrink-0" />
                                 <span>정지</span>
                               </button>
                             )}

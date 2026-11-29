@@ -245,6 +245,7 @@ function RootController() {
                   }}
                   onEditProduct={(p) => setEditingProduct(p)}
                   onFittingProduct={(p) => setFittingProduct(p)}
+                  onNavigateSettings={() => setActiveMenu('settings')}
                 />
               )}
               {activeMenu === 'channels' && (
@@ -253,13 +254,6 @@ function RootController() {
                   products={products}
                   onRefreshUser={() => void loadFullData()}
                   onRefreshProducts={() => void loadFullData()}
-                  onNavigatePcHelper={() => setActiveMenu('pc_helper')}
-                />
-              )}
-              {activeMenu === 'pc_helper' && (
-                <PcHelperPage
-                  products={products}
-                  onRefresh={() => void loadFullData()}
                 />
               )}
               {activeMenu === 'shipping' && (

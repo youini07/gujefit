@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { AlertCircle, CheckCircle2, KeyRound, Save, Shield } from 'lucide-react';
 import { apiFetch, setAuthToken } from '../lib/api';
 import type { UserProfile } from '../../shared/types';
+import { PcHelperSettingsCard } from '../components/PcHelperSettingsCard';
 import { useToast } from '../components/ToastContext';
 
 // 백엔드 schema.ts와 동일한 슈퍼관리자 보호 계정 목록 (아이디 변경 차단)
@@ -168,11 +169,11 @@ export function SettingsPage({
   return (
     <div className="max-w-3xl space-y-6">
       <div>
-        <h2 className="text-xl lg:text-2xl font-extrabold text-slate-900">
+        <h2 className="text-xl lg:text-2xl font-extrabold text-slate-900 tracking-tight">
           상점 · AI 프롬프트 맞춤 설정
         </h2>
         <p className="text-xs lg:text-sm text-slate-500 mt-0.5">
-          계정 연동, 직원 공용 로그인 정보, 관리품번 규칙 및 AI 분석 지침을 관리합니다.
+          계정 연동, PC 헬퍼 연결, 관리품번 규칙 및 AI 분석 지침을 관리합니다.
         </p>
       </div>
 
@@ -192,8 +193,8 @@ export function SettingsPage({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-bold text-slate-700">카카오 계정 연결</span>
             {isKakaoLinked && (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold">
-                <CheckCircle2 className="w-3.5 h-3.5" />
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold whitespace-nowrap shrink-0">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                 <span>카카오 계정 연결됨</span>
               </span>
             )}
@@ -213,7 +214,7 @@ export function SettingsPage({
                 type="button"
                 disabled={linkingKakao}
                 onClick={handleLinkKakao}
-                className="min-h-10 px-4 py-2.5 rounded-xl bg-[#FEE500] hover:bg-[#F5DC00] disabled:opacity-60 text-[#191919] text-xs font-bold inline-flex items-center justify-center gap-2 shrink-0 transition cursor-pointer"
+                className="min-h-10 px-4 py-2.5 rounded-xl bg-[#FEE500] hover:bg-[#F5DC00] disabled:opacity-60 text-[#191919] text-xs font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition cursor-pointer"
               >
                 <KakaoSymbol />
                 <span>{linkingKakao ? '연결 화면 이동 중...' : '내 계정에 카카오 연결하기'}</span>
@@ -230,13 +231,13 @@ export function SettingsPage({
                 직원 · 타 PC 공용 로그인 아이디 · 비밀번호
               </span>
               <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
-                <span>현재 로그인 아이디:</span>
-                <code className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-900 font-bold">
+                <span className="whitespace-nowrap">현재 로그인 아이디:</span>
+                <code className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-900 font-bold whitespace-nowrap shrink-0">
                   {user.username}
                 </code>
                 {isProtectedSuperAdmin && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[11px] font-semibold">
-                    <Shield className="w-3 h-3" />
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-slate-600 text-[11px] font-semibold whitespace-nowrap shrink-0">
+                    <Shield className="w-3 h-3 shrink-0" />
                     <span>보호 계정</span>
                   </span>
                 )}
@@ -266,7 +267,7 @@ export function SettingsPage({
               value={loginId}
               onChange={(e) => setLoginId(e.target.value)}
               placeholder="예: vintage_822"
-              className={`w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:border-emerald-600 ${
+              className={`w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/15 focus:border-emerald-600 transition ${
                 isProtectedSuperAdmin
                   ? 'bg-slate-100 text-slate-500 cursor-not-allowed'
                   : 'bg-white text-slate-900 placeholder:text-slate-400'
@@ -292,7 +293,7 @@ export function SettingsPage({
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 placeholder="새 비밀번호 입력"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600/15 focus:border-emerald-600 transition"
               />
             </div>
 
@@ -308,7 +309,7 @@ export function SettingsPage({
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="새 비밀번호 다시 입력"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600/15 focus:border-emerald-600 transition"
               />
             </div>
           </div>
@@ -317,14 +318,17 @@ export function SettingsPage({
             <button
               type="submit"
               disabled={savingCredentials}
-              className="min-h-10 px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition cursor-pointer"
+              className="min-h-10 px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition cursor-pointer"
             >
-              <KeyRound className="w-4 h-4" />
+              <KeyRound className="w-4 h-4 shrink-0" />
               <span>{savingCredentials ? '저장 중...' : '공용 아이디 · 비밀번호 저장'}</span>
             </button>
           </div>
         </form>
       </section>
+
+      {/* 중단 독립 카드: PC 헬퍼 연결 · 설치파일 다운로드 */}
+      <PcHelperSettingsCard />
 
       {/* 하단 독립 카드: 상점 · AI 프롬프트 맞춤 설정 (별도 form) */}
       <form
@@ -346,7 +350,7 @@ export function SettingsPage({
             type="text"
             value={shopName}
             onChange={(e) => setShopName(e.target.value)}
-            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-emerald-600"
+            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600/15 focus:border-emerald-600 transition"
           />
         </div>
 
@@ -359,7 +363,7 @@ export function SettingsPage({
             value={customCodeRule}
             onChange={(e) => setCustomCodeRule(e.target.value)}
             placeholder="예: 남성 아우터는 MO-0001, 남성 상의는 MT-0001, 여성 의류는 W-0001 형식으로 부여 (비워두면 관리품번 미지정 · 고정 코드 #1, #2, #3 사용)"
-            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600"
+            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600/15 focus:border-emerald-600 transition"
           />
           <p className="mt-1.5 text-[11px] text-slate-500">
             비워두면 관리품번은 비어 있으며, 상품 목록이나 스튜디오에서 직접 입력할 수 있습니다.
@@ -375,7 +379,7 @@ export function SettingsPage({
             value={marketFooterText}
             onChange={(e) => setMarketFooterText(e.target.value)}
             placeholder="비워두면 기본 빈티지 안내 문구가 1회 삽입되며, 영문·태국어 본문에도 번역되어 반영됩니다."
-            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600"
+            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600/15 focus:border-emerald-600 transition"
           />
         </div>
 
@@ -388,17 +392,17 @@ export function SettingsPage({
             value={customAnalysisPrompt}
             onChange={(e) => setCustomAnalysisPrompt(e.target.value)}
             placeholder="비워두면 표준 빈티지 상품분석 프롬프트가 사용됩니다. 별도 말투나 강조 키워드가 필요할 때만 작성하세요."
-            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600"
+            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600/15 focus:border-emerald-600 transition"
           />
         </div>
 
-        <div className="flex justify-end">
+        <div className="flex justify-end pt-1">
           <button
             type="submit"
             disabled={saving}
-            className="min-h-10 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition cursor-pointer"
+            className="min-h-10 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 shadow-2xs transition cursor-pointer"
           >
-            <Save className="w-4 h-4" />
+            <Save className="w-4 h-4 shrink-0" />
             <span>{saving ? '저장 중...' : '맞춤 설정 저장하기'}</span>
           </button>
         </div>

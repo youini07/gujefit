@@ -46,7 +46,7 @@ async function fetchBufferWithRetry(fullUrl: string, retries: number = 2): Promi
       const res = await fetch(fullUrl, {
         method: 'GET',
         headers: {
-          'User-Agent': 'Gujefit-PC-Helper/1.0.0',
+          'User-Agent': 'Gujefit-PC-Helper/1.0.1',
           'Accept': 'image/*,*/*;q=0.8',
         },
         signal: AbortSignal.timeout(25000),

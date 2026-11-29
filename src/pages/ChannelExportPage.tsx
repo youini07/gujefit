@@ -1,9 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   AlertCircle,
-  ArrowRight,
   FileSpreadsheet,
-  Monitor,
   Trash2,
   Upload,
   Link2,
@@ -21,7 +19,6 @@ interface ChannelExportPageProps {
   products: ProductItem[];
   onRefreshUser: () => void;
   onRefreshProducts: () => void;
-  onNavigatePcHelper?: () => void;
 }
 
 export function ChannelExportPage({
@@ -29,7 +26,6 @@ export function ChannelExportPage({
   products,
   onRefreshUser,
   onRefreshProducts,
-  onNavigatePcHelper,
 }: ChannelExportPageProps) {
   const toast = useToast();
 
@@ -187,54 +183,33 @@ export function ChannelExportPage({
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="text-xl lg:text-2xl font-extrabold text-slate-900">
+        <h2 className="text-xl lg:text-2xl font-extrabold text-slate-900 tracking-tight">
           멀티채널 연동 · 대량등록 엑셀 출력
         </h2>
         <p className="text-xs lg:text-sm text-slate-500 mt-0.5">
-          분석 완료된 판매중 상품 <strong>{onsaleProducts.length}개</strong>를 마켓별 엑셀로 내보내거나 구제로에 업로드합니다.
+          분석 완료된 판매중 상품{' '}
+          <strong className="text-slate-900 tabular-nums">{onsaleProducts.length}개</strong>를 마켓별 엑셀로 내보내거나 구제로에 업로드합니다.
         </p>
       </div>
 
-      {onNavigatePcHelper && (
-        <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-start sm:items-center gap-3">
-            <Monitor className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5 sm:mt-0" />
-            <div>
-              <div className="text-sm font-extrabold text-slate-900">오토 업로더 · PC 헬퍼</div>
-              <p className="text-xs text-slate-500 mt-0.5">
-                번개장터 · 중고나라 · 후르츠 · 차란 자동 등록 및 설치파일 다운로드
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onNavigatePcHelper}
-            className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
-          >
-            <span>오토 업로더 열기</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
       {/* 1. 대량등록 엑셀 내보내기 */}
       <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-2xs space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="pb-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h3 className="text-lg font-extrabold text-slate-900">
+            <h3 className="text-base sm:text-lg font-extrabold text-slate-900">
               오픈마켓 대량등록 엑셀(.xlsx) 다운로드
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
               번개장터·스마트스토어·카페24 일괄등록 표준 양식에 클라우드 이미지 URL을 포함해 생성합니다.
             </p>
           </div>
-          <div className="flex items-center gap-2">
-            <label className="text-xs font-bold text-slate-600">기본 배송비(원)</label>
+          <div className="flex items-center gap-2 shrink-0">
+            <label className="text-xs font-bold text-slate-600 whitespace-nowrap">기본 배송비(원)</label>
             <input
               type="number"
               value={shippingFee}
               onChange={(e) => setShippingFee(e.target.value)}
-              className="w-28 px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-bold"
+              className="w-28 min-h-10 px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-600/15 focus:border-emerald-600 transition"
             />
           </div>
         </div>
@@ -243,19 +218,23 @@ export function ChannelExportPage({
           <div className="p-5 rounded-2xl border border-slate-200 bg-slate-50/60 flex flex-col justify-between gap-4">
             <div>
               <div className="flex items-center gap-2">
-                <Store className="w-4 h-4 text-rose-600" />
+                <Store className="w-4 h-4 text-rose-600 shrink-0" />
                 <span className="font-extrabold text-sm text-slate-900">번개장터 프로상점</span>
               </div>
               <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
-                9자리 카테고리 코드, 40자 상품명, 해시태그 5개, 이미지 URL(<code>||</code> 구분) 자동 기입
+                9자리 카테고리 코드, 40자 상품명, 해시태그 5개, 이미지 URL(
+                <code className="px-1 py-0.5 rounded bg-slate-200/70 font-mono text-[11px] text-slate-700">
+                  ||
+                </code>{' '}
+                구분) 자동 기입
               </p>
             </div>
             <button
               type="button"
               onClick={() => void handleDownloadStandardExcel('bunjang')}
-              className="w-full py-2.5 px-4 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-900 text-xs font-bold flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
+              className="w-full min-h-10 py-2.5 px-4 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-900 text-xs font-bold flex items-center justify-center gap-1.5 shadow-2xs whitespace-nowrap transition cursor-pointer"
             >
-              <FileSpreadsheet className="w-4 h-4 text-rose-600" />
+              <FileSpreadsheet className="w-4 h-4 text-rose-600 shrink-0" />
               <span>번개장터 엑셀 다운로드</span>
             </button>
           </div>
@@ -263,7 +242,7 @@ export function ChannelExportPage({
           <div className="p-5 rounded-2xl border border-slate-200 bg-slate-50/60 flex flex-col justify-between gap-4">
             <div>
               <div className="flex items-center gap-2">
-                <Store className="w-4 h-4 text-emerald-600" />
+                <Store className="w-4 h-4 text-emerald-600 shrink-0" />
                 <span className="font-extrabold text-sm text-slate-900">네이버 스마트스토어</span>
               </div>
               <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
@@ -273,9 +252,9 @@ export function ChannelExportPage({
             <button
               type="button"
               onClick={() => void handleDownloadStandardExcel('naver_smartstore')}
-              className="w-full py-2.5 px-4 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-900 text-xs font-bold flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
+              className="w-full min-h-10 py-2.5 px-4 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-900 text-xs font-bold flex items-center justify-center gap-1.5 shadow-2xs whitespace-nowrap transition cursor-pointer"
             >
-              <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+              <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" />
               <span>스마트스토어 엑셀 다운로드</span>
             </button>
           </div>
@@ -283,7 +262,7 @@ export function ChannelExportPage({
           <div className="p-5 rounded-2xl border border-slate-200 bg-slate-50/60 flex flex-col justify-between gap-4">
             <div>
               <div className="flex items-center gap-2">
-                <Store className="w-4 h-4 text-slate-700" />
+                <Store className="w-4 h-4 text-slate-700 shrink-0" />
                 <span className="font-extrabold text-sm text-slate-900">카페24 자사몰</span>
               </div>
               <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
@@ -293,9 +272,9 @@ export function ChannelExportPage({
             <button
               type="button"
               onClick={() => void handleDownloadStandardExcel('cafe24')}
-              className="w-full py-2.5 px-4 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-900 text-xs font-bold flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
+              className="w-full min-h-10 py-2.5 px-4 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-900 text-xs font-bold flex items-center justify-center gap-1.5 shadow-2xs whitespace-nowrap transition cursor-pointer"
             >
-              <FileSpreadsheet className="w-4 h-4 text-slate-700" />
+              <FileSpreadsheet className="w-4 h-4 text-slate-700 shrink-0" />
               <span>카페24 엑셀 다운로드</span>
             </button>
           </div>
@@ -303,21 +282,25 @@ export function ChannelExportPage({
 
         {/* 최신 원본 양식 파일 업로드 자동 매핑 */}
         <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-          <div className="text-xs text-slate-600">
-            <strong className="text-slate-800">맞춤 양식 매핑:</strong> 판매자센터에서 받은 최신 빈 양식(<code>.xlsx</code>)을 선택하면 열 순서를 유지한 채 데이터를 채워 내려받습니다.
+          <div className="text-xs text-slate-600 leading-relaxed">
+            <strong className="text-slate-800">맞춤 양식 매핑:</strong> 판매자센터에서 받은 최신 빈 양식(
+            <code className="px-1 py-0.5 rounded bg-slate-200/70 font-mono text-[11px] text-slate-700">
+              .xlsx
+            </code>
+            )을 선택하면 열 순서를 유지한 채 데이터를 채워 내려받습니다.
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <select
               value={customTarget}
               onChange={(e) => setCustomTarget(e.target.value as any)}
-              className="px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold"
+              className="min-h-10 px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-600/15 focus:border-emerald-600 transition cursor-pointer"
             >
               <option value="bunjang">번개장터 양식</option>
               <option value="naver_smartstore">스마트스토어 양식</option>
               <option value="cafe24">카페24 양식</option>
             </select>
-            <label className="px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-xs font-bold text-slate-800 inline-flex items-center gap-1.5 cursor-pointer shadow-2xs">
-              <Upload className="w-3.5 h-3.5 text-slate-600" />
+            <label className="min-h-10 px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-xs font-bold text-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer shadow-2xs transition">
+              <Upload className="w-3.5 h-3.5 text-slate-600 shrink-0" />
               <span>내 양식 파일에 채워 받기</span>
               <input
                 type="file"
@@ -336,22 +319,22 @@ export function ChannelExportPage({
       </div>
 
       {/* 2. 구제로(GUJERO) 실시간 자동 업로드 */}
-      <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-2xs space-y-4">
-        <div>
+      <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-2xs space-y-5">
+        <div className="pb-4 border-b border-slate-100">
           <div className="flex items-center gap-2 flex-wrap">
-            <h3 className="text-lg font-extrabold text-slate-900">
+            <h3 className="text-base sm:text-lg font-extrabold text-slate-900">
               구제로 (GUJERO) 자동 업로드 · 품절 연동
             </h3>
             {gujeroLiveServerReady === true ? (
-              <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 text-[11px] font-bold">
+              <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold whitespace-nowrap shrink-0">
                 실시간 서버 연동
               </span>
             ) : gujeroLiveServerReady === false ? (
-              <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-bold">
+              <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-bold whitespace-nowrap shrink-0">
                 연동 키 미설정
               </span>
             ) : (
-              <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[11px] font-bold">
+              <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-slate-600 text-[11px] font-bold whitespace-nowrap shrink-0">
                 연동 상태 확인 중
               </span>
             )}
@@ -365,7 +348,8 @@ export function ChannelExportPage({
           <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
             <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
             <span>
-              판매가가 미입력된 상품 <strong>{unpricedOnsaleCount}건</strong>은 제외됩니다. 상품 워크스페이스에서 판매가를 저장해 주세요.
+              판매가가 미입력된 상품{' '}
+              <strong className="tabular-nums">{unpricedOnsaleCount}건</strong>은 제외됩니다. 상품 워크스페이스에서 판매가를 저장해 주세요.
             </span>
           </div>
         )}
@@ -377,7 +361,7 @@ export function ChannelExportPage({
               type="text"
               value={gujeroVendorId}
               onChange={(e) => setGujeroVendorId(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
+              className="w-full min-h-10 px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600/15 focus:border-emerald-600 transition"
             />
           </div>
           <div>
@@ -390,14 +374,14 @@ export function ChannelExportPage({
               max={90}
               value={gujeroDiscount}
               onChange={(e) => setGujeroDiscount(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
+              className="w-full min-h-10 px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-600/15 focus:border-emerald-600 transition"
             />
           </div>
           <div className="flex gap-2">
             <button
               type="button"
               onClick={() => void handleSaveGujeroAndUploadAll(false)}
-              className="px-4 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className="min-h-10 px-4 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 transition cursor-pointer"
             >
               설정 저장
             </button>
@@ -405,9 +389,9 @@ export function ChannelExportPage({
               type="button"
               disabled={uploadingGujero}
               onClick={() => void handleSaveGujeroAndUploadAll(true)}
-              className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
+              className="flex-1 min-h-10 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-2xs whitespace-nowrap tabular-nums transition cursor-pointer"
             >
-              <Upload className="w-4 h-4" />
+              <Upload className="w-4 h-4 shrink-0" />
               <span>판매중 {onsaleProducts.length}건 업로드</span>
             </button>
           </div>
@@ -415,7 +399,7 @@ export function ChannelExportPage({
 
         <div className="pt-4 border-t border-slate-100 space-y-3">
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <h4 className="text-sm font-extrabold text-slate-900">
+            <h4 className="text-sm font-extrabold text-slate-900 tabular-nums">
               구제로 등록중 상품 관리 ({registeredGujeroProducts.length}건)
             </h4>
             {registeredGujeroProducts.length > 0 && (
@@ -428,9 +412,9 @@ export function ChannelExportPage({
                     `구제로에 등록된 상품 ${registeredGujeroProducts.length}건을 일괄 삭제하시겠습니까?`
                   )
                 }
-                className="px-3 py-1.5 rounded-xl bg-white border border-rose-200 hover:bg-rose-50 disabled:opacity-60 text-rose-600 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                className="min-h-9 px-3 py-1.5 rounded-xl bg-white border border-rose-200 hover:bg-rose-50 disabled:opacity-60 text-rose-600 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
               >
-                <Trash2 className="w-3.5 h-3.5" />
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
                 <span>등록 상품 일괄 구제로 삭제</span>
               </button>
             )}
@@ -443,24 +427,43 @@ export function ChannelExportPage({
               {registeredGujeroProducts.map((p) => {
                 const discounted = computeSafeGujeroDiscountedPrice(p.salePrice, Number(gujeroDiscount) || 0);
                 return (
-                  <div key={p.id} className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
+                  <div
+                    key={p.id}
+                    className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs hover:bg-slate-50/70 transition"
+                  >
                     <div className="min-w-0 flex items-center gap-2.5">
-                      <span className="font-mono font-extrabold text-slate-900 shrink-0">코드 #{p.seqNum}</span>
-                      {p.productCode && <span className="font-mono text-slate-500 shrink-0">{p.productCode}</span>}
+                      <span className="font-mono font-extrabold text-slate-900 tabular-nums whitespace-nowrap shrink-0">
+                        코드 #{p.seqNum}
+                      </span>
+                      {p.productCode && (
+                        <span className="font-mono text-slate-500 whitespace-nowrap shrink-0">
+                          {p.productCode}
+                        </span>
+                      )}
                       <div className="w-9 h-11 rounded-lg overflow-hidden bg-slate-100 border border-slate-200 shrink-0">
-                        {p.thumbnailUrl && <img src={p.thumbnailUrl} alt={p.productName} className="w-full h-full object-cover" />}
+                        {p.thumbnailUrl && (
+                          <img src={p.thumbnailUrl} alt={p.productName} className="w-full h-full object-cover" />
+                        )}
                       </div>
                       <span className="font-bold text-slate-900 truncate">{p.productName}</span>
                     </div>
                     <div className="flex items-center gap-3 shrink-0">
-                      <span className="font-extrabold text-slate-800">{discounted.toLocaleString()}원</span>
+                      <span className="font-extrabold text-slate-800 tabular-nums whitespace-nowrap">
+                        {discounted.toLocaleString()}원
+                      </span>
                       <button
                         type="button"
                         disabled={deletingGujero}
-                        onClick={() => void handleDeleteGujeroProducts([p.id], `코드 #${p.seqNum} (${p.productName}) 상품을 구제로에서 삭제하시겠습니까?`)}
-                        className="px-2.5 py-1.5 rounded-lg bg-white border border-rose-200 hover:bg-rose-50 disabled:opacity-60 text-rose-600 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                        onClick={() =>
+                          void handleDeleteGujeroProducts(
+                            [p.id],
+                            `코드 #${p.seqNum} (${p.productName}) 상품을 구제로에서 삭제하시겠습니까?`
+                          )
+                        }
+                        className="px-2.5 py-1.5 rounded-lg bg-white border border-rose-200 hover:bg-rose-50 disabled:opacity-60 text-rose-600 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
                       >
-                        <Trash2 className="w-3 h-3" /><span>구제로 삭제</span>
+                        <Trash2 className="w-3 h-3 shrink-0" />
+                        <span>구제로 삭제</span>
                       </button>
                     </div>
                   </div>
@@ -474,19 +477,19 @@ export function ChannelExportPage({
       {/* 3. 네이버 스마트스토어 & 카페24 API 사전 설정 */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         <div className="bg-white rounded-3xl border border-slate-200 p-6 space-y-4 shadow-2xs">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 flex-wrap min-w-0">
               <h4 className="font-extrabold text-base text-slate-900">
                 스마트스토어 API 연동 설정
               </h4>
-              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md">
-                <Clock className="w-3 h-3" />
-                추후 개통
+              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md whitespace-nowrap shrink-0">
+                <Clock className="w-3 h-3 shrink-0" />
+                <span>추후 개통</span>
               </span>
             </div>
-            <Link2 className="w-4 h-4 text-slate-400" />
+            <Link2 className="w-4 h-4 text-slate-400 shrink-0" />
           </div>
-          <p className="text-xs text-slate-500">
+          <p className="text-xs text-slate-500 leading-relaxed">
             커머스 API 개통 전까지는 상단의 스마트스토어 엑셀 다운로드를 이용해 주세요.
           </p>
           <div className="flex gap-2">
@@ -495,33 +498,33 @@ export function ChannelExportPage({
               value={naverClientId}
               onChange={(e) => setNaverClientId(e.target.value)}
               placeholder="애플리케이션 ID 사전 등록 (선택)"
-              className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
+              className="flex-1 min-w-0 min-h-10 px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600/15 focus:border-emerald-600 transition"
             />
             <button
               type="button"
               onClick={() => void handleSaveFutureApiConfig('naver_smartstore')}
-              className="px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1 cursor-pointer shrink-0"
+              className="min-h-10 px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
             >
-              <Settings2 className="w-3.5 h-3.5" />
+              <Settings2 className="w-3.5 h-3.5 shrink-0" />
               <span>저장</span>
             </button>
           </div>
         </div>
 
         <div className="bg-white rounded-3xl border border-slate-200 p-6 space-y-4 shadow-2xs">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 flex-wrap min-w-0">
               <h4 className="font-extrabold text-base text-slate-900">
                 카페24 Open API 연동 설정
               </h4>
-              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md">
-                <Clock className="w-3 h-3" />
-                추후 개통
+              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md whitespace-nowrap shrink-0">
+                <Clock className="w-3 h-3 shrink-0" />
+                <span>추후 개통</span>
               </span>
             </div>
-            <Link2 className="w-4 h-4 text-slate-400" />
+            <Link2 className="w-4 h-4 text-slate-400 shrink-0" />
           </div>
-          <p className="text-xs text-slate-500">
+          <p className="text-xs text-slate-500 leading-relaxed">
             카페24 OAuth 연동 개통 전까지는 상단의 카페24 엑셀 다운로드를 이용해 주세요.
           </p>
           <div className="flex gap-2">
@@ -530,14 +533,14 @@ export function ChannelExportPage({
               value={cafe24MallId}
               onChange={(e) => setCafe24MallId(e.target.value)}
               placeholder="카페24 몰 아이디 (예: myvintageshop)"
-              className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
+              className="flex-1 min-w-0 min-h-10 px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600/15 focus:border-emerald-600 transition"
             />
             <button
               type="button"
               onClick={() => void handleSaveFutureApiConfig('cafe24')}
-              className="px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1 cursor-pointer shrink-0"
+              className="min-h-10 px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
             >
-              <Settings2 className="w-3.5 h-3.5" />
+              <Settings2 className="w-3.5 h-3.5 shrink-0" />
               <span>저장</span>
             </button>
           </div>

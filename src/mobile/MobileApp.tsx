@@ -139,15 +139,15 @@ export function MobileApp({
   const onsaleItems = products.filter((p) => p.status !== 'sold');
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 pb-24">
+    <div className="min-h-screen bg-slate-950 text-slate-100 pb-[calc(6rem+env(safe-area-inset-bottom))]">
       {/* 상단 상태 바 */}
       <header className="sticky top-0 z-30 bg-slate-950/90 backdrop-blur border-b border-slate-800 px-4 py-3 flex items-center justify-between gap-2">
         <div className="min-w-0">
           <div className="text-sm font-extrabold text-white flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
-            <span>{BRAND_NAME} 모바일</span>
+            <span className="truncate">{BRAND_NAME} 모바일</span>
           </div>
-          <div className="text-[11px] text-slate-400 truncate">
+          <div className="text-[11px] text-slate-400 truncate tabular-nums">
             {user.shopName} · 분석잔여 {user.role === 'admin' ? '무제한' : user.analysisCredits}
             {analyzingCount > 0 && (
               <span className="ml-1.5 text-emerald-400 font-bold">
@@ -158,9 +158,9 @@ export function MobileApp({
         </div>
         <a
           href="/"
-          className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold flex items-center gap-1 shrink-0"
+          className="min-h-10 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
         >
-          <Monitor className="w-3.5 h-3.5" />
+          <Monitor className="w-3.5 h-3.5 shrink-0" />
           <span>PC 스튜디오</span>
         </a>
       </header>
@@ -169,8 +169,8 @@ export function MobileApp({
       {tab === 'shoot' && (
         <form onSubmit={handleMobileRegister} className="p-4 space-y-4 max-w-lg mx-auto">
           <div className="grid grid-cols-2 gap-2.5">
-            <label className="py-5 rounded-2xl bg-slate-800 active:bg-slate-700 border border-slate-700 text-white font-extrabold text-sm flex flex-col items-center justify-center gap-1.5 shadow-xs cursor-pointer">
-              <Camera className="w-6 h-6 text-emerald-400" />
+            <label className="min-h-[88px] py-5 px-3 rounded-2xl bg-slate-800 active:bg-slate-700 border border-slate-700 text-white font-extrabold text-sm flex flex-col items-center justify-center gap-1.5 shadow-xs whitespace-nowrap transition cursor-pointer">
+              <Camera className="w-6 h-6 text-emerald-400 shrink-0" />
               <span>카메라 촬영</span>
               <input
                 type="file"
@@ -185,8 +185,8 @@ export function MobileApp({
                 }}
               />
             </label>
-            <label className="py-5 rounded-2xl bg-slate-900 active:bg-slate-800 border border-slate-700 text-slate-200 font-extrabold text-sm flex flex-col items-center justify-center gap-1.5 cursor-pointer">
-              <ImagePlus className="w-6 h-6 text-slate-300" />
+            <label className="min-h-[88px] py-5 px-3 rounded-2xl bg-slate-900 active:bg-slate-800 border border-slate-700 text-slate-200 font-extrabold text-sm flex flex-col items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer">
+              <ImagePlus className="w-6 h-6 text-slate-300 shrink-0" />
               <span>앨범 다중 선택</span>
               <input
                 type="file"
@@ -206,16 +206,16 @@ export function MobileApp({
           {draftPhotos.length > 0 && (
             <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-slate-300">
+                <span className="text-xs font-bold text-slate-300 tabular-nums">
                   첨부된 사진 {draftPhotos.length}장
                 </span>
                 <button
                   type="button"
                   disabled={isRemovingBg}
                   onClick={() => void handleMobileNukki()}
-                  className="px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-emerald-300 text-xs font-bold flex items-center gap-1"
+                  className="min-h-10 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-emerald-300 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
                 >
-                  <Wand2 className="w-3.5 h-3.5" />
+                  <Wand2 className="w-3.5 h-3.5 shrink-0" />
                   <span>{isRemovingBg ? '분리 중...' : '1번 흰배경 누끼'}</span>
                 </button>
               </div>
@@ -235,7 +235,7 @@ export function MobileApp({
                     className="aspect-[3/4] rounded-xl overflow-hidden border border-slate-700 relative cursor-pointer"
                   >
                     <img src={p.dataUrl} alt="" className="w-full h-full object-cover" />
-                    <span className="absolute bottom-1 right-1 p-1 rounded bg-slate-950/75 text-white">
+                    <span className="absolute bottom-1 right-1 p-1 rounded bg-slate-950/80 text-white">
                       <X className="w-3 h-3" />
                     </span>
                   </div>
@@ -250,21 +250,21 @@ export function MobileApp({
               value={widthCm}
               onChange={(e) => setWidthCm(e.target.value)}
               placeholder="단면(cm)"
-              className="px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white"
+              className="min-w-0 min-h-11 px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white placeholder:text-slate-500 tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:border-emerald-500 transition"
             />
             <input
               type="number"
               value={lengthCm}
               onChange={(e) => setLengthCm(e.target.value)}
               placeholder="총장(cm)"
-              className="px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white"
+              className="min-w-0 min-h-11 px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white placeholder:text-slate-500 tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:border-emerald-500 transition"
             />
             <input
               type="number"
               value={salePrice}
               onChange={(e) => setSalePrice(e.target.value)}
               placeholder="판매가(원)"
-              className="px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white"
+              className="min-w-0 min-h-11 px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white placeholder:text-slate-500 tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:border-emerald-500 transition"
             />
           </div>
 
@@ -273,15 +273,15 @@ export function MobileApp({
             value={defect}
             onChange={(e) => setDefect(e.target.value)}
             placeholder="하자 메모 (없으면 비워두세요)"
-            className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white"
+            className="w-full min-h-11 px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:border-emerald-500 transition"
           />
 
           <button
             type="submit"
             disabled={draftPhotos.length === 0 || uploading}
-            className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-xs"
+            className="w-full min-h-12 py-3.5 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-xs whitespace-nowrap tabular-nums transition cursor-pointer"
           >
-            <Upload className="w-4 h-4" />
+            <Upload className="w-4 h-4 shrink-0" />
             <span>{uploading ? '전송 중...' : `AI 분석 대기열 등록 (${draftPhotos.length}장)`}</span>
           </button>
         </form>
@@ -290,133 +290,156 @@ export function MobileApp({
       {/* 탭 2: 내 상품 확인 & 오픈마켓 수동 업로드 */}
       {tab === 'list' && (
         <div className="p-4 space-y-3 max-w-lg mx-auto">
-          <div className="text-xs text-slate-400 font-semibold">
+          <div className="text-xs text-slate-400 font-semibold tabular-nums">
             판매중 상품 {onsaleItems.length}개 · [복사·업로드]를 눌러 마켓 앱에 등록하세요.
           </div>
-          {onsaleItems.map((p) => (
-            <div
-              key={p.id}
-              className="p-3.5 rounded-2xl bg-slate-900 border border-slate-800 flex gap-3"
-            >
-              <div className="w-20 h-26 rounded-xl overflow-hidden bg-slate-800 shrink-0">
-                {p.thumbnailUrl && (
-                  <img src={p.thumbnailUrl} alt="" className="w-full h-full object-cover" />
-                )}
-              </div>
-              <div className="flex-1 min-w-0 flex flex-col justify-between">
-                <div>
-                  <div className="text-[11px] text-emerald-400 font-bold truncate">
-                    코드 #{p.seqNum}
-                    {p.productCode?.trim() ? ` · ${p.productCode.trim()}` : ''} ·{' '}
-                    {p.brand || 'VINTAGE'} · {p.size || 'FREE'}
-                  </div>
-                  <div className="text-sm font-bold text-white line-clamp-1 mt-0.5">
-                    {p.productName}
-                  </div>
-                  <div className="text-xs font-extrabold text-slate-200 mt-0.5">
-                    {p.salePrice > 0 ? `${p.salePrice.toLocaleString()}원` : '가격 미입력'}
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1.5 mt-2">
-                  <button
-                    type="button"
-                    onClick={() => setQuickUploadItem(p)}
-                    className="flex-1 min-h-[38px] py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-1"
-                  >
-                    <Share2 className="w-3.5 h-3.5" />
-                    <span>복사·업로드</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFittingItem(p)}
-                    className="min-h-[38px] py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold inline-flex items-center gap-1"
-                  >
-                    <UserCheck className="w-3.5 h-3.5" />
-                    <span>착샷</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleMarkSoldMobile(p)}
-                    className="min-h-[38px] py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-bold inline-flex items-center justify-center"
-                    title="판매완료"
-                  >
-                    <CheckCircle2 className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
+          {onsaleItems.length === 0 ? (
+            <div className="p-10 rounded-2xl bg-slate-900 border border-slate-800 text-center">
+              <Package className="w-8 h-8 text-slate-600 mx-auto mb-2" />
+              <div className="text-sm font-bold text-slate-200">등록된 판매중 상품이 없습니다</div>
+              <p className="text-xs text-slate-500 mt-1">
+                [촬영·등록] 탭에서 사진을 올려 상품을 추가하세요.
+              </p>
             </div>
-          ))}
+          ) : (
+            onsaleItems.map((p) => (
+              <div
+                key={p.id}
+                className="p-3.5 rounded-2xl bg-slate-900 border border-slate-800 flex gap-3"
+              >
+                <div className="w-20 h-26 rounded-xl overflow-hidden bg-slate-800 border border-slate-800 shrink-0">
+                  {p.thumbnailUrl && (
+                    <img src={p.thumbnailUrl} alt="" className="w-full h-full object-cover" />
+                  )}
+                </div>
+                <div className="flex-1 min-w-0 flex flex-col justify-between">
+                  <div>
+                    <div className="text-[11px] text-emerald-400 font-bold truncate tabular-nums">
+                      코드 #{p.seqNum}
+                      {p.productCode?.trim() ? ` · ${p.productCode.trim()}` : ''} ·{' '}
+                      {p.brand || 'VINTAGE'} · {p.size || 'FREE'}
+                    </div>
+                    <div className="text-sm font-bold text-white line-clamp-1 mt-0.5">
+                      {p.productName}
+                    </div>
+                    <div className="text-xs font-extrabold text-slate-200 mt-0.5 tabular-nums">
+                      {p.salePrice > 0 ? `${p.salePrice.toLocaleString()}원` : '가격 미입력'}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 mt-2">
+                    <button
+                      type="button"
+                      onClick={() => setQuickUploadItem(p)}
+                      className="flex-1 min-h-10 py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-1 whitespace-nowrap transition cursor-pointer"
+                    >
+                      <Share2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>복사·업로드</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFittingItem(p)}
+                      className="min-h-10 py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
+                    >
+                      <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                      <span>착샷</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleMarkSoldMobile(p)}
+                      aria-label="판매완료 처리"
+                      className="min-h-10 min-w-10 py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-bold inline-flex items-center justify-center shrink-0 transition cursor-pointer"
+                      title="판매완료"
+                    >
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))
+          )}
         </div>
       )}
 
       {/* 탭 3: 모바일 배송 확인 */}
       {tab === 'shipping' && (
         <div className="p-4 space-y-3 max-w-lg mx-auto">
-          <div className="text-xs text-slate-400 font-semibold">
+          <div className="text-xs text-slate-400 font-semibold tabular-nums">
             판매완료 발송 내역 ({orders.length}건)
           </div>
-          {orders.map((o) => (
-            <div
-              key={o.id}
-              className="p-3.5 rounded-2xl bg-slate-900 border border-slate-800 space-y-1.5 text-xs"
-            >
-              <div className="flex justify-between gap-2 font-bold text-white">
-                <span className="line-clamp-1">
-                  {o.productCode?.trim() ? `#${o.productCode.trim()} ` : ''}
-                  {o.productName}
-                </span>
-                <span
-                  className={`shrink-0 ${
-                    o.shippingStatus === 'shipped' ? 'text-emerald-400' : 'text-amber-400'
-                  }`}
-                >
-                  {o.shippingStatus === 'shipped' ? '발송완료' : '발송대기'}
-                </span>
-              </div>
-              <div className="text-slate-400">
-                수취인: {o.buyerName || '미입력'} {o.buyerPhone}
-              </div>
-              {o.trackingNumber && (
-                <div className="text-emerald-300 font-mono">
-                  운송장: {o.courierProvider} {o.trackingNumber}
-                </div>
-              )}
+          {orders.length === 0 ? (
+            <div className="p-10 rounded-2xl bg-slate-900 border border-slate-800 text-center">
+              <Truck className="w-8 h-8 text-slate-600 mx-auto mb-2" />
+              <div className="text-sm font-bold text-slate-200">발송 내역이 없습니다</div>
+              <p className="text-xs text-slate-500 mt-1">
+                판매완료 처리된 주문이 여기에 표시됩니다.
+              </p>
             </div>
-          ))}
+          ) : (
+            orders.map((o) => (
+              <div
+                key={o.id}
+                className="p-3.5 rounded-2xl bg-slate-900 border border-slate-800 space-y-1.5 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2 font-bold text-white">
+                  <span className="line-clamp-1 min-w-0">
+                    {o.productCode?.trim() ? `#${o.productCode.trim()} ` : ''}
+                    {o.productName}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-bold whitespace-nowrap shrink-0 ${
+                      o.shippingStatus === 'shipped'
+                        ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                        : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                    }`}
+                  >
+                    {o.shippingStatus === 'shipped' ? '발송완료' : '발송대기'}
+                  </span>
+                </div>
+                <div className="text-slate-400 tabular-nums">
+                  수취인: {o.buyerName || '미입력'} {o.buyerPhone}
+                </div>
+                {o.trackingNumber && (
+                  <div className="text-emerald-300 font-mono tabular-nums break-all">
+                    운송장: {o.courierProvider} {o.trackingNumber}
+                  </div>
+                )}
+              </div>
+            ))
+          )}
         </div>
       )}
 
       {/* 하단 모바일 내비게이션 */}
-      <nav className="fixed bottom-0 inset-x-0 z-40 bg-slate-900/95 backdrop-blur border-t border-slate-800 grid grid-cols-3 py-2 px-4">
+      <nav className="fixed bottom-0 inset-x-0 z-40 bg-slate-900/95 backdrop-blur border-t border-slate-800 grid grid-cols-3 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] px-3">
         <button
           type="button"
           onClick={() => setTab('shoot')}
-          className={`flex flex-col items-center gap-1 py-1 text-[11px] font-bold ${
+          className={`min-h-11 flex flex-col items-center justify-center gap-1 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap transition cursor-pointer ${
             tab === 'shoot' ? 'text-emerald-400' : 'text-slate-400'
           }`}
         >
-          <Camera className="w-5 h-5" />
+          <Camera className="w-5 h-5 shrink-0" />
           <span>촬영·등록</span>
         </button>
         <button
           type="button"
           onClick={() => setTab('list')}
-          className={`flex flex-col items-center gap-1 py-1 text-[11px] font-bold ${
+          className={`min-h-11 flex flex-col items-center justify-center gap-1 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap transition cursor-pointer ${
             tab === 'list' ? 'text-emerald-400' : 'text-slate-400'
           }`}
         >
-          <Package className="w-5 h-5" />
+          <Package className="w-5 h-5 shrink-0" />
           <span>상품·복사</span>
         </button>
         <button
           type="button"
           onClick={() => setTab('shipping')}
-          className={`flex flex-col items-center gap-1 py-1 text-[11px] font-bold ${
+          className={`min-h-11 flex flex-col items-center justify-center gap-1 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap transition cursor-pointer ${
             tab === 'shipping' ? 'text-emerald-400' : 'text-slate-400'
           }`}
         >
-          <Truck className="w-5 h-5" />
+          <Truck className="w-5 h-5 shrink-0" />
           <span>판매·배송</span>
         </button>
       </nav>

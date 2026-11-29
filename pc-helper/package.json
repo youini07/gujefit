@@ -1,6 +1,6 @@
 {
   "name": "gujefit-pc-helper",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "구제핏(GUJEFIT) 4대 오픈마켓(번개장터·중고나라·후르츠패밀리·차란) 자동 등록 PC 헬퍼",
   "author": "GUJEFIT",
@@ -45,6 +45,14 @@
       "package.json"
     ],
     "extraResources": [
+      {
+        "from": "build/icon.ico",
+        "to": "icon.ico"
+      },
+      {
+        "from": "build/icon.png",
+        "to": "icon.png"
+      },
       {
         "from": "resources/fruits_categories.json",
         "to": "fruits_categories.json"
