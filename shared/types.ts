@@ -50,6 +50,36 @@ export interface UserProfile {
   createdAt: string;
 }
 
+/**
+ * 관리자 페이지용 아이디별 AI 사용량 및 예상 원가 집계 지표
+ * - 오늘 기준은 한국 표준시(KST, UTC+9) 자정이며, 착샷 트랙별 단가 차이를 분리해 원가 모니터링에 활용합니다.
+ */
+export interface AdminUserUsageStats {
+  analysisTodayCount: number;
+  fittingTodayCount: number;
+  fittingPremiumCount: number;
+  fittingVtonCount: number;
+  estimatedCostKrw: number;
+}
+
+export interface AdminUserRow extends UserProfile {
+  usageStats: AdminUserUsageStats;
+}
+
+export interface AdminUsersSummary {
+  totalUsers: number;
+  activeUsers: number;
+  suspendedUsers: number;
+  adminUsers: number;
+  totalAnalyzedCount: number;
+  todayAnalyzedCount: number;
+  totalFittingCount: number;
+  todayFittingCount: number;
+  totalFittingPremiumCount: number;
+  totalFittingVtonCount: number;
+  totalEstimatedCostKrw: number;
+}
+
 export interface ProductItem {
   id: number;
   userId: number;

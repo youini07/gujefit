@@ -297,6 +297,7 @@ fittingRouter.post('/generate', requireAuth, async (req: AuthenticatedRequest, r
           creditType: 'fitting',
           delta: creditCost,
           reason: `상품 #${product.productCode} AI 착샷 실패 자동 환불 (${trackLabel}, +${creditCost})`,
+          decrementUsage: true,
         })
         .catch(() => {});
       throw genErr;

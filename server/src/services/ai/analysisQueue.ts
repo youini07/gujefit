@@ -197,13 +197,14 @@ async function runSingleAnalysisTask(params: {
     }
   } catch (err: any) {
     const errMsg = err?.message || 'AI 분석 실패';
-    // 크레딧 100% 자동 환불 보장
+    // 크레딧 100% 자동 환불 및 선증가된 분석 사용량 원복 보장
     await dbStore
       .adjustCredits({
         userId: user.id,
         creditType: 'analysis',
         delta: 1,
         reason: `상품 #${product.productCode} AI 분석 실패 자동 환불`,
+        decrementUsage: true,
       })
       .catch(() => {});
 

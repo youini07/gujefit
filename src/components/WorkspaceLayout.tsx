@@ -72,7 +72,7 @@ export function WorkspaceLayout({
   if (user.role === 'admin') {
     navItems.push({
       key: 'admin',
-      label: '관리자 회원·크레딧',
+      label: '계정관리',
       icon: <Shield className="w-4 h-4" />,
     });
   }
@@ -81,15 +81,26 @@ export function WorkspaceLayout({
     <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row">
       {/* 좌측 사이드바 */}
       <aside className="w-full lg:w-64 bg-white border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col shrink-0">
-        <div className="px-5 py-4 flex items-center justify-between border-b border-slate-100">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-black text-sm shadow-xs">
+        <div className="px-5 py-4 flex items-center justify-between gap-2 border-b border-slate-100">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-black text-sm shadow-xs shrink-0">
               G
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="font-extrabold text-sm text-slate-900">{BRAND_NAME}</div>
-              <div className="text-[11px] text-slate-500 truncate max-w-[140px]">
-                {user.shopName || user.username}
+              <div className="flex items-center gap-1.5 mt-0.5">
+                <span
+                  className={`text-[11px] text-slate-500 truncate ${
+                    user.role === 'admin' ? 'max-w-[105px]' : 'max-w-[140px]'
+                  }`}
+                >
+                  {user.shopName || user.username}
+                </span>
+                {user.role === 'admin' && (
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold shrink-0">
+                    슈퍼관리자
+                  </span>
+                )}
               </div>
             </div>
           </div>

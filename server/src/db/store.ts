@@ -2,10 +2,17 @@ import fs from 'fs';
 import path from 'path';
 import bcrypt from 'bcryptjs';
 import { hasPostgresConfig, queryPg } from './pool.js';
-import { initPostgresSchema } from './schema.js';
+import {
+  getProtectedSuperAdminUsernames,
+  initPostgresSchema,
+  isProtectedSuperAdminUsername,
+} from './schema.js';
 import {
   INITIAL_FREE_ANALYSIS_CREDITS,
   INITIAL_FREE_FITTING_CREDITS,
+  type AdminUserRow,
+  type AdminUsersSummary,
+  type AdminUserUsageStats,
   type ArchivedFittingModel,
   type ExternalPlatformKey,
   type GarmentVolumeTier,
@@ -15,6 +22,8 @@ import {
   type ShippingOrderItem,
   type UserProfile,
 } from '../../../shared/types.js';
+
+export { getProtectedSuperAdminUsernames, isProtectedSuperAdminUsername };
 
 /**
  * [server/src/db/store.ts]
@@ -81,7 +90,122 @@ export function getUserCatalogUpdatedAt(userId: number): number {
 const LOCAL_DB_DIR = path.resolve(process.cwd(), 'data');
 const LOCAL_DB_PATH = path.join(LOCAL_DB_DIR, 'gujefit_local_db.json');
 
+const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
+const UNIT_COST_ANALYSIS_KRW = 3;
+const UNIT_COST_FITTING_PREMIUM_KRW = 95;
+const UNIT_COST_FITTING_VTON_KRW = 12;
+const UNIT_COST_FITTING_LEGACY_KRW = 80;
+
+/**
+ * 한국 표준시(KST, UTC+9) 기준 오늘 자정(00:00:00)의 UTC epoch 밀리초를 계산합니다.
+ * - 로컬 PC(KST)와 Railway 프로덕션 컨테이너(UTC)의 OS 타임존 차이로 오늘 집계가 어긋나는 문제를 방지합니다.
+ */
+function getKstTodayStartMs(): number {
+  const kstNow = new Date(Date.now() + KST_OFFSET_MS);
+  return Date.UTC(kstNow.getUTCFullYear(), kstNow.getUTCMonth(), kstNow.getUTCDate()) - KST_OFFSET_MS;
+}
+
+interface RawTokenUsageAgg {
+  analysisTodayCount: number;
+  fittingTodayCount: number;
+  fittingPremiumCount: number;
+  fittingVtonCount: number;
+}
+
+function buildAdminUserUsageStats(
+  user: UserProfile,
+  agg?: RawTokenUsageAgg
+): AdminUserUsageStats {
+  const analysisTodayCount = Math.max(0, Number(agg?.analysisTodayCount || 0));
+  const fittingTodayCount = Math.max(0, Number(agg?.fittingTodayCount || 0));
+  const fittingPremiumCount = Math.max(0, Number(agg?.fittingPremiumCount || 0));
+  const fittingVtonCount = Math.max(0, Number(agg?.fittingVtonCount || 0));
+
+  const totalAnalyzed = Math.max(0, Number(user.totalAnalyzedCount || 0));
+  const totalFitting = Math.max(0, Number(user.totalFittingCount || 0));
+  // 트랙별 토큰 로그가 도입되기 전 누적된 착샷 차분 건수는 평균 원가(80원)로 보정해 원가 누락을 막습니다.
+  const legacyFittingDiff = Math.max(0, totalFitting - (fittingPremiumCount + fittingVtonCount));
+
+  const estimatedCostKrw =
+    totalAnalyzed * UNIT_COST_ANALYSIS_KRW +
+    fittingPremiumCount * UNIT_COST_FITTING_PREMIUM_KRW +
+    fittingVtonCount * UNIT_COST_FITTING_VTON_KRW +
+    legacyFittingDiff * UNIT_COST_FITTING_LEGACY_KRW;
+
+  return {
+    analysisTodayCount,
+    fittingTodayCount,
+    fittingPremiumCount,
+    fittingVtonCount,
+    estimatedCostKrw,
+  };
+}
+
+function summarizeAdminUserRows(rows: AdminUserRow[]): AdminUsersSummary {
+  const summary: AdminUsersSummary = {
+    totalUsers: rows.length,
+    activeUsers: 0,
+    suspendedUsers: 0,
+    adminUsers: 0,
+    totalAnalyzedCount: 0,
+    todayAnalyzedCount: 0,
+    totalFittingCount: 0,
+    todayFittingCount: 0,
+    totalFittingPremiumCount: 0,
+    totalFittingVtonCount: 0,
+    totalEstimatedCostKrw: 0,
+  };
+
+  for (const row of rows) {
+    if (row.isSuspended) summary.suspendedUsers += 1;
+    else summary.activeUsers += 1;
+    if (row.role === 'admin') summary.adminUsers += 1;
+
+    summary.totalAnalyzedCount += Math.max(0, Number(row.totalAnalyzedCount || 0));
+    summary.todayAnalyzedCount += row.usageStats.analysisTodayCount;
+    summary.totalFittingCount += Math.max(0, Number(row.totalFittingCount || 0));
+    summary.todayFittingCount += row.usageStats.fittingTodayCount;
+    summary.totalFittingPremiumCount += row.usageStats.fittingPremiumCount;
+    summary.totalFittingVtonCount += row.usageStats.fittingVtonCount;
+    summary.totalEstimatedCostKrw += row.usageStats.estimatedCostKrw;
+  }
+
+  return summary;
+}
+
 let localDbMemory: LocalDbFileShape | null = null;
+
+/**
+ * 로컬 JSON DB에 존재하는 보호 대상 슈퍼관리자 아이디(`youini07` 등)를
+ * PostgreSQL initPostgresSchema()와 100% 동일한 기준으로 자동 승격합니다.
+ */
+function promoteProtectedSuperAdminsInLocalDb(db: LocalDbFileShape): boolean {
+  let changed = false;
+  for (const u of db.users) {
+    if (isProtectedSuperAdminUsername(u.username)) {
+      const nextAnalysis = Math.max(Number(u.analysisCredits || 0), 99999);
+      const nextFitting = Math.max(Number(u.fittingCredits || 0), 99999);
+      if (
+        u.role !== 'admin' ||
+        u.planTier !== 'pro' ||
+        u.isSuspended !== false ||
+        u.analysisCredits !== nextAnalysis ||
+        u.fittingCredits !== nextFitting
+      ) {
+        u.role = 'admin';
+        u.planTier = 'pro';
+        u.isSuspended = false;
+        u.analysisCredits = nextAnalysis;
+        u.fittingCredits = nextFitting;
+        changed = true;
+      }
+    }
+  }
+  if (changed) {
+    persistLocalDb();
+  }
+  return changed;
+}
 
 function ensureLocalDbLoaded(): LocalDbFileShape {
   if (localDbMemory) return localDbMemory;
@@ -91,7 +215,10 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
   if (fs.existsSync(LOCAL_DB_PATH)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(LOCAL_DB_PATH, 'utf8')) as LocalDbFileShape;
+      if (!Array.isArray(parsed.creditLogs)) parsed.creditLogs = [];
+      if (!Array.isArray(parsed.tokenLogs)) parsed.tokenLogs = [];
       localDbMemory = parsed;
+      promoteProtectedSuperAdminsInLocalDb(localDbMemory);
       return localDbMemory;
     } catch (err) {
       console.warn('[LocalDB] 기존 파일 파싱 경고, 초기 구조를 복구합니다:', err);
@@ -315,7 +442,8 @@ export const dbStore = {
       await initPostgresSchema();
       console.log('✅ [DB] PostgreSQL 프로덕션 모드로 초기화되었습니다.');
     } else {
-      ensureLocalDbLoaded();
+      const db = ensureLocalDbLoaded();
+      promoteProtectedSuperAdminsInLocalDb(db);
       console.log(`✅ [DB] 로컬 영구 파일 모드(${LOCAL_DB_PATH})로 초기화되었습니다.`);
     }
   },
@@ -358,26 +486,47 @@ export const dbStore = {
     const email = params.email.trim().toLowerCase();
     const shopName = params.shopName.trim() || `${username} 빈티지샵`;
 
+    // 보호된 슈퍼관리자 아이디(youini07 등)로 신규 가입 시 즉시 최고관리자·Pro·무제한급 크레딧으로 생성
+    const isSuperAdmin = isProtectedSuperAdminUsername(username);
+    const initialRole: 'user' | 'admin' = isSuperAdmin ? 'admin' : 'user';
+    const initialPlanTier: 'free' | 'starter' | 'pro' = isSuperAdmin ? 'pro' : 'free';
+    const initialAnalysisCredits = isSuperAdmin ? 99999 : INITIAL_FREE_ANALYSIS_CREDITS;
+    const initialFittingCredits = isSuperAdmin ? 99999 : INITIAL_FREE_FITTING_CREDITS;
+    const analysisGrantReason = isSuperAdmin
+      ? '슈퍼관리자 기본 분석 크레딧 지급'
+      : '신규 가입 무료 체험 지급';
+    const fittingGrantReason = isSuperAdmin
+      ? '슈퍼관리자 기본 착샷 크레딧 지급'
+      : '신규 가입 무료 착샷 지급';
+
     if (hasPostgresConfig) {
       const res = await queryPg(
         `INSERT INTO users (username, email, password_hash, shop_name, role, plan_tier, analysis_credits, fitting_credits, gujero_vendor_id)
-         VALUES ($1, $2, $3, $4, 'user', 'free', $5, $6, $1)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $1)
          RETURNING *`,
         [
           username,
           email,
           params.passwordHash,
           shopName,
-          INITIAL_FREE_ANALYSIS_CREDITS,
-          INITIAL_FREE_FITTING_CREDITS,
+          initialRole,
+          initialPlanTier,
+          initialAnalysisCredits,
+          initialFittingCredits,
         ]
       );
       const created = mapPgRowToUser(res.rows[0]);
       await queryPg(
         `INSERT INTO credit_logs (user_id, credit_type, delta, balance_after, reason)
-         VALUES ($1, 'analysis', $2, $2, '신규 가입 무료 체험 지급'),
-                ($1, 'fitting', $3, $3, '신규 가입 무료 착샷 지급')`,
-        [created.id, INITIAL_FREE_ANALYSIS_CREDITS, INITIAL_FREE_FITTING_CREDITS]
+         VALUES ($1, 'analysis', $2, $2, $4),
+                ($1, 'fitting', $3, $3, $5)`,
+        [
+          created.id,
+          initialAnalysisCredits,
+          initialFittingCredits,
+          analysisGrantReason,
+          fittingGrantReason,
+        ]
       );
       return stripUserSecret(created);
     }
@@ -397,10 +546,10 @@ export const dbStore = {
       email,
       passwordHash: params.passwordHash,
       shopName,
-      role: 'user',
-      planTier: 'free',
-      analysisCredits: INITIAL_FREE_ANALYSIS_CREDITS,
-      fittingCredits: INITIAL_FREE_FITTING_CREDITS,
+      role: initialRole,
+      planTier: initialPlanTier,
+      analysisCredits: initialAnalysisCredits,
+      fittingCredits: initialFittingCredits,
       totalAnalyzedCount: 0,
       totalFittingCount: 0,
       gujeroVendorId: username,
@@ -417,18 +566,18 @@ export const dbStore = {
         id: ++db.seq.creditLog,
         userId: newId,
         creditType: 'analysis',
-        delta: INITIAL_FREE_ANALYSIS_CREDITS,
-        balanceAfter: INITIAL_FREE_ANALYSIS_CREDITS,
-        reason: '신규 가입 무료 체험 지급',
+        delta: initialAnalysisCredits,
+        balanceAfter: initialAnalysisCredits,
+        reason: analysisGrantReason,
         createdAt: nowIso,
       },
       {
         id: ++db.seq.creditLog,
         userId: newId,
         creditType: 'fitting',
-        delta: INITIAL_FREE_FITTING_CREDITS,
-        balanceAfter: INITIAL_FREE_FITTING_CREDITS,
-        reason: '신규 가입 무료 착샷 지급',
+        delta: initialFittingCredits,
+        balanceAfter: initialFittingCredits,
+        reason: fittingGrantReason,
         createdAt: nowIso,
       }
     );
@@ -447,12 +596,34 @@ export const dbStore = {
       marketFooterText: string;
       planTier: 'free' | 'starter' | 'pro';
       isSuspended: boolean;
+      role: 'user' | 'admin';
     }>
   ): Promise<UserProfile | null> {
     if (hasPostgresConfig) {
       const current = await this.findUserById(userId);
       if (!current) return null;
-      const merged = { ...current, ...patch };
+      // undefined가 전달된 미수정 필드가 기존 DB 값을 덮어쓰지 않도록 명시적으로 병합합니다.
+      const merged = {
+        shopName: patch.shopName !== undefined ? patch.shopName : current.shopName,
+        gujeroVendorId:
+          patch.gujeroVendorId !== undefined ? patch.gujeroVendorId : current.gujeroVendorId,
+        gujeroDiscountPercent:
+          patch.gujeroDiscountPercent !== undefined
+            ? patch.gujeroDiscountPercent
+            : current.gujeroDiscountPercent,
+        customAnalysisPrompt:
+          patch.customAnalysisPrompt !== undefined
+            ? patch.customAnalysisPrompt
+            : current.customAnalysisPrompt,
+        customCodeRule:
+          patch.customCodeRule !== undefined ? patch.customCodeRule : current.customCodeRule,
+        marketFooterText:
+          patch.marketFooterText !== undefined ? patch.marketFooterText : current.marketFooterText,
+        planTier: patch.planTier !== undefined ? patch.planTier : current.planTier,
+        isSuspended:
+          patch.isSuspended !== undefined ? Boolean(patch.isSuspended) : current.isSuspended,
+        role: patch.role === 'admin' || patch.role === 'user' ? patch.role : current.role,
+      };
       const res = await queryPg(
         `UPDATE users SET
            shop_name = $1,
@@ -462,8 +633,9 @@ export const dbStore = {
            custom_code_rule = $5,
            market_footer_text = $6,
            plan_tier = $7,
-           is_suspended = $8
-         WHERE id = $9 RETURNING *`,
+           is_suspended = $8,
+           role = $9
+         WHERE id = $10 RETURNING *`,
         [
           merged.shopName,
           merged.gujeroVendorId,
@@ -472,7 +644,8 @@ export const dbStore = {
           merged.customCodeRule,
           merged.marketFooterText,
           merged.planTier,
-          Boolean(merged.isSuspended),
+          merged.isSuspended,
+          merged.role,
           userId,
         ]
       );
@@ -496,7 +669,8 @@ export const dbStore = {
     if (patch.customCodeRule !== undefined) target.customCodeRule = patch.customCodeRule;
     if (patch.marketFooterText !== undefined) target.marketFooterText = patch.marketFooterText;
     if (patch.planTier !== undefined) target.planTier = patch.planTier;
-    if (patch.isSuspended !== undefined) target.isSuspended = patch.isSuspended;
+    if (patch.isSuspended !== undefined) target.isSuspended = Boolean(patch.isSuspended);
+    if (patch.role === 'admin' || patch.role === 'user') target.role = patch.role;
     persistLocalDb();
     return stripUserSecret(target);
   },
@@ -504,6 +678,7 @@ export const dbStore = {
   /**
    * 크레딧 차감·환불·충전 원자적 처리
    * - delta가 음수일 때 잔액이 부족하면 에러를 던져 초과 차감을 원천 방지합니다.
+   * - 선차감 시 incrementUsage=true로 올린 누적 사용량은 실패 자동 환불 시 decrementUsage=true로 정확히 원복합니다.
    */
   async adjustCredits(params: {
     userId: number;
@@ -511,8 +686,10 @@ export const dbStore = {
     delta: number;
     reason: string;
     incrementUsage?: boolean;
+    decrementUsage?: boolean;
   }): Promise<{ analysisCredits: number; fittingCredits: number }> {
-    const { userId, creditType, delta, reason, incrementUsage } = params;
+    const { userId, creditType, delta, reason, incrementUsage, decrementUsage } = params;
+    const usageInc = incrementUsage ? 1 : decrementUsage ? -1 : 0;
 
     if (hasPostgresConfig) {
       const col = creditType === 'analysis' ? 'analysis_credits' : 'fitting_credits';
@@ -532,11 +709,10 @@ export const dbStore = {
       }
 
       const effectiveDelta = user.role === 'admin' && delta < 0 ? 0 : delta;
-      const usageInc = incrementUsage ? 1 : 0;
       const res = await queryPg(
         `UPDATE users
          SET ${col} = GREATEST(0, ${col} + $1),
-             ${usageCol} = ${usageCol} + $2
+             ${usageCol} = GREATEST(0, ${usageCol} + $2)
          WHERE id = $3
          RETURNING analysis_credits, fitting_credits`,
         [effectiveDelta, usageInc, userId]
@@ -575,10 +751,14 @@ export const dbStore = {
     const effectiveDelta = user.role === 'admin' && delta < 0 ? 0 : delta;
     if (creditType === 'analysis') {
       user.analysisCredits = Math.max(0, user.analysisCredits + effectiveDelta);
-      if (incrementUsage) user.totalAnalyzedCount += 1;
+      if (usageInc !== 0) {
+        user.totalAnalyzedCount = Math.max(0, Number(user.totalAnalyzedCount || 0) + usageInc);
+      }
     } else {
       user.fittingCredits = Math.max(0, user.fittingCredits + effectiveDelta);
-      if (incrementUsage) user.totalFittingCount += 1;
+      if (usageInc !== 0) {
+        user.totalFittingCount = Math.max(0, Number(user.totalFittingCount || 0) + usageInc);
+      }
     }
     const balanceAfter =
       creditType === 'analysis' ? user.analysisCredits : user.fittingCredits;
@@ -605,6 +785,141 @@ export const dbStore = {
     }
     const db = ensureLocalDbLoaded();
     return [...db.users].sort((a, b) => b.id - a.id).map(stripUserSecret);
+  },
+
+  /**
+   * 관리자 대시보드용 전체 회원 목록 + 아이디별 AI 사용량(오늘·프리미엄·스탠다드·예상 원가) 및 요약 합계 조회
+   * - PostgreSQL과 로컬 JSON 모두 한국 표준시(KST, UTC+9) 자정 기준으로 오늘 사용량을 산출합니다.
+   */
+  async listAllUsersWithUsageStats(): Promise<{
+    users: AdminUserRow[];
+    summary: AdminUsersSummary;
+  }> {
+    if (hasPostgresConfig) {
+      const [usersRes, usageRes] = await Promise.all([
+        queryPg('SELECT * FROM users ORDER BY id DESC'),
+        queryPg(
+          `SELECT
+             user_id,
+             COUNT(*) FILTER (
+               WHERE feature IN ('product_analysis', 'analysis')
+                 AND created_at::timestamptz >= (date_trunc('day', NOW() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul')
+             )::int AS analysis_today_count,
+             COUNT(*) FILTER (
+               WHERE feature = 'ai_fitting'
+             )::int AS fitting_premium_count,
+             COUNT(*) FILTER (
+               WHERE feature = 'ai_fitting_vton'
+             )::int AS fitting_vton_count,
+             COUNT(*) FILTER (
+               WHERE feature IN ('ai_fitting', 'ai_fitting_vton')
+                 AND created_at::timestamptz >= (date_trunc('day', NOW() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul')
+             )::int AS fitting_today_count
+           FROM ai_token_usage
+           WHERE user_id > 0
+           GROUP BY user_id`
+        ),
+      ]);
+
+      const aggByUserId = new Map<number, RawTokenUsageAgg>();
+      for (const r of usageRes.rows) {
+        aggByUserId.set(Number(r.user_id), {
+          analysisTodayCount: Number(r.analysis_today_count || 0),
+          fittingTodayCount: Number(r.fitting_today_count || 0),
+          fittingPremiumCount: Number(r.fitting_premium_count || 0),
+          fittingVtonCount: Number(r.fitting_vton_count || 0),
+        });
+      }
+
+      const rows: AdminUserRow[] = usersRes.rows.map((r) => {
+        const profile = stripUserSecret(mapPgRowToUser(r));
+        return {
+          ...profile,
+          usageStats: buildAdminUserUsageStats(profile, aggByUserId.get(profile.id)),
+        };
+      });
+
+      return { users: rows, summary: summarizeAdminUserRows(rows) };
+    }
+
+    const db = ensureLocalDbLoaded();
+    const kstTodayStartMs = getKstTodayStartMs();
+    const aggByUserId = new Map<number, RawTokenUsageAgg>();
+
+    for (const log of db.tokenLogs || []) {
+      const uid = Number(log.userId || 0);
+      if (uid <= 0) continue;
+      let agg = aggByUserId.get(uid);
+      if (!agg) {
+        agg = {
+          analysisTodayCount: 0,
+          fittingTodayCount: 0,
+          fittingPremiumCount: 0,
+          fittingVtonCount: 0,
+        };
+        aggByUserId.set(uid, agg);
+      }
+
+      const createdMs = Date.parse(String(log.createdAt || ''));
+      const isToday = Number.isFinite(createdMs) && createdMs >= kstTodayStartMs;
+      const feature = String(log.feature || '').trim();
+
+      if (feature === 'product_analysis' || feature === 'analysis') {
+        if (isToday) agg.analysisTodayCount += 1;
+      } else if (feature === 'ai_fitting') {
+        agg.fittingPremiumCount += 1;
+        if (isToday) agg.fittingTodayCount += 1;
+      } else if (feature === 'ai_fitting_vton') {
+        agg.fittingVtonCount += 1;
+        if (isToday) agg.fittingTodayCount += 1;
+      }
+    }
+
+    const rows: AdminUserRow[] = [...db.users]
+      .sort((a, b) => b.id - a.id)
+      .map((u) => {
+        const profile = stripUserSecret(u);
+        return {
+          ...profile,
+          usageStats: buildAdminUserUsageStats(profile, aggByUserId.get(profile.id)),
+        };
+      });
+
+    return { users: rows, summary: summarizeAdminUserRows(rows) };
+  },
+
+  /**
+   * 특정 회원의 누적 AI 분석·착샷 카운트를 0으로 초기화합니다.
+   * - 감사 추적 무결성을 위해 credit_logs 및 ai_token_usage 원장은 삭제하지 않고 보존합니다.
+   */
+  async resetUserUsageCounts(
+    userId: number,
+    target: 'analysis' | 'fitting' | 'all'
+  ): Promise<UserProfile | null> {
+    if (hasPostgresConfig) {
+      const setClause =
+        target === 'analysis'
+          ? 'total_analyzed_count = 0'
+          : target === 'fitting'
+            ? 'total_fitting_count = 0'
+            : 'total_analyzed_count = 0, total_fitting_count = 0';
+      const res = await queryPg(`UPDATE users SET ${setClause} WHERE id = $1 RETURNING *`, [
+        userId,
+      ]);
+      return res.rows[0] ? stripUserSecret(mapPgRowToUser(res.rows[0])) : null;
+    }
+
+    const db = ensureLocalDbLoaded();
+    const user = db.users.find((u) => u.id === userId);
+    if (!user) return null;
+    if (target === 'analysis' || target === 'all') {
+      user.totalAnalyzedCount = 0;
+    }
+    if (target === 'fitting' || target === 'all') {
+      user.totalFittingCount = 0;
+    }
+    persistLocalDb();
+    return stripUserSecret(user);
   },
 
   // ==================== PRODUCTS ====================

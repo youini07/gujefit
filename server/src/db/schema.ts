@@ -6,6 +6,36 @@ import {
 } from '../../../shared/types.js';
 
 /**
+ * 보호된 슈퍼관리자 아이디 집합을 반환합니다.
+ * - 기본 마스터 계정(`admin`, `youini07`)과 환경변수(`ADMIN_USERNAME`, `SUPER_ADMIN_USERNAMES`)를
+ *   모두 소문자 정규화해 프로덕션 PG·로컬 JSON·관리자 API가 동일한 보호 기준을 공유하도록 합니다.
+ */
+export function getProtectedSuperAdminUsernames(): Set<string> {
+  const names = new Set<string>(['admin', 'youini07']);
+  const envAdmin = (process.env.ADMIN_USERNAME || '').trim().toLowerCase();
+  if (envAdmin) {
+    names.add(envAdmin);
+  }
+  const envSuperAdmins = (process.env.SUPER_ADMIN_USERNAMES || '')
+    .split(',')
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean);
+  for (const name of envSuperAdmins) {
+    names.add(name);
+  }
+  return names;
+}
+
+/**
+ * 주어진 아이디가 강등·정지 불가 보호 대상 슈퍼관리자인지 판별합니다.
+ */
+export function isProtectedSuperAdminUsername(username: string): boolean {
+  const normalized = String(username || '').trim().toLowerCase();
+  if (!normalized) return false;
+  return getProtectedSuperAdminUsernames().has(normalized);
+}
+
+/**
  * [server/src/db/schema.ts]
  * 프로덕션 PostgreSQL 자동 스키마 초기화 및 슈퍼관리자 계정 시딩
  *
@@ -154,6 +184,8 @@ export async function initPostgresSchema(): Promise<void> {
       output_tokens INTEGER DEFAULT 0,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
+
+    CREATE INDEX IF NOT EXISTS idx_ai_token_usage_user_created ON ai_token_usage(user_id, created_at DESC);
   `);
 
   // 기존 운영 PostgreSQL 테이블에 신규 컬럼을 무중단으로 보강 (이미 존재하는 컬럼은 안전하게 건너뜀)
@@ -183,6 +215,21 @@ export async function initPostgresSchema(): Promise<void> {
       `INSERT INTO users (username, email, password_hash, shop_name, role, plan_tier, analysis_credits, fitting_credits)
        VALUES ($1, $2, $3, $4, 'admin', 'pro', 99999, 99999)`,
       [adminUser, adminEmail, pwHash, '구제핏 마스터 스토어']
+    );
+  }
+
+  // 보호된 슈퍼관리자 아이디(youini07 등)가 기존 일반 회원으로 가입되어 있으면 자동 승격 및 정지 해제
+  const superAdminUsernames = Array.from(getProtectedSuperAdminUsernames());
+  if (superAdminUsernames.length > 0) {
+    await queryPg(
+      `UPDATE users
+          SET role = 'admin',
+              plan_tier = 'pro',
+              is_suspended = false,
+              analysis_credits = GREATEST(analysis_credits, 99999),
+              fitting_credits = GREATEST(fitting_credits, 99999)
+        WHERE LOWER(username) = ANY($1::text[])`,
+      [superAdminUsernames]
     );
   }
 }
