@@ -35,9 +35,10 @@ RUN pip install --no-cache-dir \
     torchvision \
     --index-url https://download.pytorch.org/whl/cu124
 
-# FastAPI 웹 서버 및 ONNX GPU / 이미지 처리 라이브러리 설치
+# FastAPI 웹 서버 및 ONNX GPU (CUDA 12.x + cuDNN 9.x 매칭 1.22.0 고정) / 이미지 처리 라이브러리 설치
+# - 1.32+ 최신 버전은 CUDA 13(libcublasLt.so.13)을 요구해 PyTorch cu124와 충돌하므로 1.22.0으로 버전 고정합니다.
 RUN pip install --no-cache-dir \
-    onnxruntime-gpu \
+    "onnxruntime-gpu==1.22.0" \
     fastapi \
     "uvicorn[standard]" \
     requests \
@@ -52,18 +53,19 @@ RUN mkdir -p /opt/fashn_weights \
     && python /opt/fashn-vton-1.5/scripts/download_weights.py --weights-dir /opt/fashn_weights
 
 # 배경 제거(누끼) 최상급 모델(rembg + birefnet-general) 설치
-# - rembg 설치 과정에서 CPU용 onnxruntime이 덮어쓰이지 않도록 제거 후 onnxruntime-gpu(CUDAExecutionProvider)를 100% 보존합니다.
+# - rembg 설치 과정에서 CPU용 onnxruntime이 덮어쓰이지 않도록 제거 후 CUDA 12.4 매칭 onnxruntime-gpu==1.22.0을 100% 보존합니다.
 ENV U2NET_HOME=/opt/u2net
 RUN pip install --no-cache-dir "rembg" \
     && (pip uninstall -y onnxruntime || true) \
-    && pip install --no-cache-dir --force-reinstall --no-deps onnxruntime-gpu
+    && pip install --no-cache-dir --force-reinstall --no-deps "onnxruntime-gpu==1.22.0"
 
 # 약 973MB birefnet-general 가중치를 /opt/u2net에 사전 다운로드 내장 (콜드스타트 외부 다운로드 0초)
 # - 빌드 머신에는 GPU가 없으므로 CPUExecutionProvider로 가중치 파일만 캐싱하고, 런타임 L4 GPU에서는 CUDAExecutionProvider로 기동합니다.
 # - python:3.11-slim 환경에서 onnxruntime-gpu가 PyTorch 내장 CUDA/cuDNN(.so)을 찾지 못해 CPU로 조용히 폴백하는 현상을 원천 차단하기 위해
-#   site-packages/nvidia/*/lib 경로를 /etc/ld.so.conf.d/nvidia-pip.conf에 등록하고 ldconfig를 실행합니다.
+#   site-packages/nvidia/*/lib 경로를 /etc/ld.so.conf.d/nvidia-pip.conf에 등록하고 ldconfig 및 ldd 의존성 검증을 실행합니다.
 RUN python -c "import glob, site; dirs = sorted(set(d for sp in site.getsitepackages() for d in glob.glob(sp + '/nvidia/*/lib'))); open('/etc/ld.so.conf.d/nvidia-pip.conf', 'w').write('\n'.join(dirs) + '\n'); print('[DockerBuild] registered nvidia lib dirs:', len(dirs), dirs)" \
     && ldconfig \
+    && (ldd /usr/local/lib/python3.11/site-packages/onnxruntime/capi/libonnxruntime_providers_cuda.so || true) \
     && python -c "import onnxruntime as ort; print('[DockerBuild] onnxruntime:', ort.__version__, ort.get_available_providers())" \
     && mkdir -p /opt/u2net \
     && python -c "from rembg import new_session; new_session('birefnet-general', providers=['CPUExecutionProvider']); print('birefnet-general cached')"
