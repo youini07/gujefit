@@ -1,8 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BrowserRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom';
 import { apiFetch, getAuthToken, setAuthToken } from './lib/api';
-import type { ProductItem, ShippingOrderItem, UserProfile } from '../shared/types';
-import { ToastProvider } from './components/ToastContext';
+import {
+  INITIAL_FREE_ANALYSIS_CREDITS,
+  INITIAL_FREE_FITTING_CREDITS,
+  type ProductItem,
+  type ShippingOrderItem,
+  type UserProfile,
+} from '../shared/types';
+import { ToastProvider, useToast } from './components/ToastContext';
 import { AuthPage } from './pages/AuthPage';
 import { WorkspaceLayout, type StudioMenuKey } from './components/WorkspaceLayout';
 import { ProductListPage } from './pages/ProductListPage';
@@ -19,6 +25,7 @@ import { MobileApp } from './mobile/MobileApp';
 function RootController() {
   const location = useLocation();
   const navigate = useNavigate();
+  const toast = useToast();
 
   const [user, setUser] = useState<UserProfile | null>(null);
   const [booting, setBooting] = useState(true);
@@ -55,13 +62,39 @@ function RootController() {
     }
   }, []);
 
-  // 초기 부팅 및 QR pairToken 자동 로그인 처리
+  // 초기 부팅 및 QR pairToken · 카카오 OAuth 해시 콜백 자동 로그인 처리
   useEffect(() => {
     const params = new URLSearchParams(location.search);
     const pairToken = params.get('pairToken');
     if (pairToken) {
       setAuthToken(pairToken);
       navigate('/m', { replace: true });
+    }
+
+    // 카카오 OAuth 콜백이 URL 해시(#kakaoToken=... / #kakaoError=...)로 전달된 경우
+    // 토큰이 브라우저 히스토리나 Referer에 남지 않도록 즉시 추출 후 주소창에서 제거합니다.
+    const rawHash = window.location.hash.replace(/^#/, '');
+    if (rawHash) {
+      const hashParams = new URLSearchParams(rawHash);
+      const kakaoToken = hashParams.get('kakaoToken');
+      const kakaoNew = hashParams.get('kakaoNew') === '1';
+      const kakaoError = hashParams.get('kakaoError');
+
+      if (kakaoToken) {
+        setAuthToken(kakaoToken);
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        if (kakaoNew) {
+          toast.success(
+            '카카오 계정으로 간편 가입 완료',
+            `AI 상품분석 ${INITIAL_FREE_ANALYSIS_CREDITS}회 · 모델착샷 ${INITIAL_FREE_FITTING_CREDITS}회 무료 크레딧 지급, 구제로 계정 자동 연동`
+          );
+        } else {
+          toast.success('카카오 계정으로 로그인되었습니다.');
+        }
+      } else if (kakaoError) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        toast.error('카카오 로그인 실패', kakaoError);
+      }
     }
 
     if (!getAuthToken()) {

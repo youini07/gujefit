@@ -103,6 +103,8 @@ export async function createServerApp() {
       geminiConfigured: Boolean((process.env.GEMINI_API_KEY || '').trim()),
       // 서버리스 VTON 워커 URL 설정 여부만 불리언으로 노출해 시크릿/내부 주소 유출을 방지합니다.
       vtonWorkerConfigured: Boolean((process.env.VTON_WORKER_URL || '').trim()),
+      // 카카오 OAuth 설정 여부만 불리언으로 노출해 REST API 키·시크릿 유출을 방지합니다.
+      kakaoConfigured: Boolean((process.env.KAKAO_CLIENT_ID || '').trim()),
       timestamp: new Date().toISOString(),
     });
   });

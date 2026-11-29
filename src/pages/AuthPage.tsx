@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ScanSearch, Smartphone, FileSpreadsheet, Truck, ShieldCheck, ArrowRight } from 'lucide-react';
 import { apiFetch, setAuthToken } from '../lib/api';
 import {
@@ -22,6 +22,35 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
   const [shopName, setShopName] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  const [kakaoEnabled, setKakaoEnabled] = useState(true);
+
+  // 조회 전/실패 시에도 버튼 레이아웃 점프가 없도록 기본값 true를 유지하고,
+  // 서버가 명시적으로 kakaoEnabled === false를 반환한 경우에만 준비 중 안내로 전환합니다.
+  useEffect(() => {
+    let active = true;
+    apiFetch<{ kakaoEnabled?: boolean }>('/api/auth/providers')
+      .then((res) => {
+        if (active && res?.kakaoEnabled === false) {
+          setKakaoEnabled(false);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleKakaoLogin = () => {
+    if (loading) return;
+    if (!kakaoEnabled) {
+      toast.error(
+        '카카오 로그인 준비 중',
+        '관리자 카카오 앱 설정 후 바로 이용할 수 있습니다.'
+      );
+      return;
+    }
+    window.location.href = '/api/auth/kakao';
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -224,6 +253,40 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
               <ArrowRight className="w-4 h-4" />
             </button>
           </form>
+
+          {/* 카카오 간편 로그인 (구제로 계정 연동) */}
+          <div className="mt-5">
+            <div className="flex items-center gap-3 mb-4">
+              <div className="h-px flex-1 bg-slate-200" />
+              <span className="text-xs font-medium text-slate-400 shrink-0">또는 간편 시작</span>
+              <div className="h-px flex-1 bg-slate-200" />
+            </div>
+
+            <button
+              type="button"
+              disabled={loading}
+              onClick={handleKakaoLogin}
+              className="w-full py-3 px-4 rounded-xl bg-[#FEE500] hover:bg-[#F5DC00] disabled:opacity-60 text-[#191919] font-bold text-sm flex items-center justify-center gap-2 transition cursor-pointer"
+            >
+              <svg
+                className="w-4 h-4 shrink-0"
+                viewBox="0 0 24 24"
+                fill="currentColor"
+                aria-hidden="true"
+              >
+                <path d="M12 3C6.477 3 2 6.463 2 10.735c0 2.754 1.855 5.17 4.636 6.535-.15.553-.967 3.553-.998 3.78 0 0-.02.166.088.23.108.063.235.014.235.014.31-.043 3.595-2.353 4.16-2.752.607.087 1.236.133 1.879.133 5.523 0 10-3.463 10-7.735C22 6.463 17.523 3 12 3z" />
+              </svg>
+              <span>
+                {mode === 'login'
+                  ? '카카오로 로그인 (구제로 계정 연동)'
+                  : '카카오로 1초 시작하기 (구제로 연동)'}
+              </span>
+            </button>
+
+            <p className="mt-2.5 text-[11px] text-slate-500 text-center">
+              구제로(gujero.com)와 동일한 카카오 계정으로 자동 연동됩니다.
+            </p>
+          </div>
         </div>
       </div>
     </div>

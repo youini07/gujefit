@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import bcrypt from 'bcryptjs';
@@ -37,6 +38,7 @@ export { getProtectedSuperAdminUsernames, isProtectedSuperAdminUsername };
 
 export interface StoredUserRecord extends UserProfile {
   passwordHash: string;
+  kakaoId?: string;
 }
 
 export interface CreditLogRecord {
@@ -217,6 +219,11 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
       const parsed = JSON.parse(fs.readFileSync(LOCAL_DB_PATH, 'utf8')) as LocalDbFileShape;
       if (!Array.isArray(parsed.creditLogs)) parsed.creditLogs = [];
       if (!Array.isArray(parsed.tokenLogs)) parsed.tokenLogs = [];
+      if (Array.isArray(parsed.users)) {
+        for (const u of parsed.users) {
+          if (typeof u.kakaoId !== 'string') u.kakaoId = '';
+        }
+      }
       localDbMemory = parsed;
       promoteProtectedSuperAdminsInLocalDb(localDbMemory);
       return localDbMemory;
@@ -247,6 +254,7 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
         customAnalysisPrompt: '',
         customCodeRule: '',
         marketFooterText: '',
+        kakaoId: '',
         isSuspended: false,
         createdAt: nowIso,
       },
@@ -290,6 +298,7 @@ function mapPgRowToUser(row: any): StoredUserRecord {
     customAnalysisPrompt: String(row.custom_analysis_prompt || ''),
     customCodeRule: String(row.custom_code_rule || ''),
     marketFooterText: String(row.market_footer_text || ''),
+    kakaoId: String(row.kakao_id || ''),
     isSuspended: Boolean(row.is_suspended),
     createdAt: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString(),
   };
@@ -557,6 +566,7 @@ export const dbStore = {
       customAnalysisPrompt: '',
       customCodeRule: '',
       marketFooterText: '',
+      kakaoId: '',
       isSuspended: false,
       createdAt: nowIso,
     };
@@ -583,6 +593,248 @@ export const dbStore = {
     );
     persistLocalDb();
     return stripUserSecret(rec);
+  },
+
+  /**
+   * 카카오 고유 ID 또는 구제로 호환 규칙(`kakao_${kakaoId}`) 아이디로 회원을 조회합니다.
+   * - PostgreSQL과 로컬 JSON DB 양쪽에서 100% 동일한 매칭 기준을 적용합니다.
+   */
+  async findUserByKakaoId(kakaoId: string): Promise<StoredUserRecord | null> {
+    const cleanId = String(kakaoId || '').replace(/[^0-9a-zA-Z_-]/g, '').trim();
+    if (!cleanId) return null;
+    const loginUsername = `kakao_${cleanId}`;
+
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        'SELECT * FROM users WHERE kakao_id = $1 OR LOWER(username) = LOWER($2) LIMIT 1',
+        [cleanId, loginUsername]
+      );
+      return res.rows[0] ? mapPgRowToUser(res.rows[0]) : null;
+    }
+
+    const db = ensureLocalDbLoaded();
+    const targetLower = loginUsername.toLowerCase();
+    return (
+      db.users.find(
+        (u) =>
+          String(u.kakaoId || '').trim() === cleanId ||
+          u.username.toLowerCase() === targetLower
+      ) || null
+    );
+  },
+
+  /**
+   * 카카오 OAuth 인증 성공 시 기존 회원을 안전 보정하거나 신규 회원을 생성합니다.
+   * - 아이디와 `gujeroVendorId`를 `kakao_${kakaoId}`로 자동 일치시켜 구제로(GUJERO) 입점 계정과 1:1 통합합니다.
+   * - 보호된 슈퍼관리자(`kakao_5126425441` 등)는 로그인·신규가입 모든 경로에서 최고관리자·Pro 권한을 보장합니다.
+   */
+  async upsertKakaoUser(params: {
+    kakaoId: string;
+    nickname?: string;
+    email?: string;
+  }): Promise<{ user: UserProfile; isNew: boolean }> {
+    const cleanKakaoId = String(params.kakaoId || '').replace(/[^0-9a-zA-Z_-]/g, '').trim();
+    if (!cleanKakaoId) {
+      throw new Error('유효한 카카오 사용자 식별자(ID)를 확인할 수 없습니다.');
+    }
+
+    const loginUsername = `kakao_${cleanKakaoId}`;
+    const nickname = String(params.nickname || '').trim();
+    const rawEmail = String(params.email || '').trim().toLowerCase();
+
+    // 1) 기존 카카오 계정(또는 kakao_${id} 동일 아이디) 탐색 및 누락 필드 자동 보정
+    const existing = await this.findUserByKakaoId(cleanKakaoId);
+    if (existing) {
+      const isSuperAdmin = isProtectedSuperAdminUsername(existing.username);
+      const nextKakaoId = String(existing.kakaoId || '').trim() || cleanKakaoId;
+      const nextGujeroVendorId = String(existing.gujeroVendorId || '').trim() || loginUsername;
+      const nextRole: 'user' | 'admin' = isSuperAdmin ? 'admin' : existing.role;
+      const nextPlanTier: 'free' | 'starter' | 'pro' = isSuperAdmin ? 'pro' : existing.planTier;
+      const nextIsSuspended = isSuperAdmin ? false : existing.isSuspended;
+      const nextAnalysisCredits = isSuperAdmin
+        ? Math.max(Number(existing.analysisCredits || 0), 99999)
+        : existing.analysisCredits;
+      const nextFittingCredits = isSuperAdmin
+        ? Math.max(Number(existing.fittingCredits || 0), 99999)
+        : existing.fittingCredits;
+
+      const needsPatch =
+        String(existing.kakaoId || '').trim() !== nextKakaoId ||
+        String(existing.gujeroVendorId || '').trim() !== nextGujeroVendorId ||
+        existing.role !== nextRole ||
+        existing.planTier !== nextPlanTier ||
+        existing.isSuspended !== nextIsSuspended ||
+        existing.analysisCredits !== nextAnalysisCredits ||
+        existing.fittingCredits !== nextFittingCredits;
+
+      if (!needsPatch) {
+        return { user: stripUserSecret(existing), isNew: false };
+      }
+
+      if (hasPostgresConfig) {
+        const updatedRes = await queryPg(
+          `UPDATE users
+              SET kakao_id = $1,
+                  gujero_vendor_id = $2,
+                  role = $3,
+                  plan_tier = $4,
+                  is_suspended = $5,
+                  analysis_credits = $6,
+                  fitting_credits = $7
+            WHERE id = $8
+            RETURNING *`,
+          [
+            nextKakaoId,
+            nextGujeroVendorId,
+            nextRole,
+            nextPlanTier,
+            nextIsSuspended,
+            nextAnalysisCredits,
+            nextFittingCredits,
+            existing.id,
+          ]
+        );
+        const updatedUser = updatedRes.rows[0] ? mapPgRowToUser(updatedRes.rows[0]) : existing;
+        return { user: stripUserSecret(updatedUser), isNew: false };
+      }
+
+      const db = ensureLocalDbLoaded();
+      const target = db.users.find((u) => u.id === existing.id);
+      if (target) {
+        target.kakaoId = nextKakaoId;
+        target.gujeroVendorId = nextGujeroVendorId;
+        target.role = nextRole;
+        target.planTier = nextPlanTier;
+        target.isSuspended = nextIsSuspended;
+        target.analysisCredits = nextAnalysisCredits;
+        target.fittingCredits = nextFittingCredits;
+        persistLocalDb();
+        return { user: stripUserSecret(target), isNew: false };
+      }
+      return { user: stripUserSecret(existing), isNew: false };
+    }
+
+    // 2) 신규 카카오 회원 생성 (이메일 중복/미제공 시 안전 내부 이메일 자동 부여)
+    const fallbackEmail = `${loginUsername}@kakao.gujefit.local`;
+    const looksLikeValidEmail = Boolean(rawEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail));
+    let resolvedEmail = fallbackEmail;
+    if (looksLikeValidEmail) {
+      const dupEmail = await this.findUserByLogin(rawEmail);
+      if (!dupEmail) {
+        resolvedEmail = rawEmail;
+      }
+    }
+
+    // 소셜 전용 계정은 직접 비밀번호 로그인을 사용하지 않으므로 24바이트 난수로 안전 해시를 생성합니다.
+    const passwordHash = await bcrypt.hash(crypto.randomBytes(24).toString('hex'), 10);
+    const shopName = (nickname ? `${nickname} 스토어` : `${loginUsername} 스토어`).slice(0, 100);
+    const isSuperAdmin = isProtectedSuperAdminUsername(loginUsername);
+    const initialRole: 'user' | 'admin' = isSuperAdmin ? 'admin' : 'user';
+    const initialPlanTier: 'free' | 'starter' | 'pro' = isSuperAdmin ? 'pro' : 'free';
+    const initialAnalysisCredits = isSuperAdmin ? 99999 : INITIAL_FREE_ANALYSIS_CREDITS;
+    const initialFittingCredits = isSuperAdmin ? 99999 : INITIAL_FREE_FITTING_CREDITS;
+    const analysisGrantReason = isSuperAdmin
+      ? '슈퍼관리자 기본 분석 크레딧 지급'
+      : '신규 가입 무료 체험 지급';
+    const fittingGrantReason = isSuperAdmin
+      ? '슈퍼관리자 기본 착샷 크레딧 지급'
+      : '신규 가입 무료 착샷 지급';
+
+    if (hasPostgresConfig) {
+      try {
+        const res = await queryPg(
+          `INSERT INTO users (
+             username, email, password_hash, shop_name, role, plan_tier,
+             analysis_credits, fitting_credits, gujero_vendor_id, kakao_id
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+           RETURNING *`,
+          [
+            loginUsername,
+            resolvedEmail,
+            passwordHash,
+            shopName,
+            initialRole,
+            initialPlanTier,
+            initialAnalysisCredits,
+            initialFittingCredits,
+            loginUsername,
+            cleanKakaoId,
+          ]
+        );
+        const created = mapPgRowToUser(res.rows[0]);
+        await queryPg(
+          `INSERT INTO credit_logs (user_id, credit_type, delta, balance_after, reason)
+           VALUES ($1, 'analysis', $2, $2, $4),
+                  ($1, 'fitting', $3, $3, $5)`,
+          [
+            created.id,
+            initialAnalysisCredits,
+            initialFittingCredits,
+            analysisGrantReason,
+            fittingGrantReason,
+          ]
+        );
+        return { user: stripUserSecret(created), isNew: true };
+      } catch (err: any) {
+        // 중복 클릭 등으로 동시에 가입 요청이 들어온 경우 기존 계정을 안전하게 재조회해 반환합니다.
+        if (err?.code === '23505') {
+          const retry = await this.findUserByKakaoId(cleanKakaoId);
+          if (retry) {
+            return { user: stripUserSecret(retry), isNew: false };
+          }
+        }
+        throw err;
+      }
+    }
+
+    const db = ensureLocalDbLoaded();
+    const newId = ++db.seq.user;
+    const nowIso = new Date().toISOString();
+    const rec: StoredUserRecord = {
+      id: newId,
+      username: loginUsername,
+      email: resolvedEmail,
+      passwordHash,
+      shopName,
+      role: initialRole,
+      planTier: initialPlanTier,
+      analysisCredits: initialAnalysisCredits,
+      fittingCredits: initialFittingCredits,
+      totalAnalyzedCount: 0,
+      totalFittingCount: 0,
+      gujeroVendorId: loginUsername,
+      gujeroDiscountPercent: 0,
+      customAnalysisPrompt: '',
+      customCodeRule: '',
+      marketFooterText: '',
+      kakaoId: cleanKakaoId,
+      isSuspended: false,
+      createdAt: nowIso,
+    };
+    db.users.push(rec);
+    db.creditLogs.push(
+      {
+        id: ++db.seq.creditLog,
+        userId: newId,
+        creditType: 'analysis',
+        delta: initialAnalysisCredits,
+        balanceAfter: initialAnalysisCredits,
+        reason: analysisGrantReason,
+        createdAt: nowIso,
+      },
+      {
+        id: ++db.seq.creditLog,
+        userId: newId,
+        creditType: 'fitting',
+        delta: initialFittingCredits,
+        balanceAfter: initialFittingCredits,
+        reason: fittingGrantReason,
+        createdAt: nowIso,
+      }
+    );
+    persistLocalDb();
+    return { user: stripUserSecret(rec), isNew: true };
   },
 
   async updateUserSettings(

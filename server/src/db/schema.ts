@@ -7,11 +7,12 @@ import {
 
 /**
  * 보호된 슈퍼관리자 아이디 집합을 반환합니다.
- * - 기본 마스터 계정(`admin`, `youini07`)과 환경변수(`ADMIN_USERNAME`, `SUPER_ADMIN_USERNAMES`)를
- *   모두 소문자 정규화해 프로덕션 PG·로컬 JSON·관리자 API가 동일한 보호 기준을 공유하도록 합니다.
+ * - 기본 마스터 계정(`admin`, `youini07`, 대표님 카카오 통합 계정 `kakao_5126425441`)과
+ *   환경변수(`ADMIN_USERNAME`, `SUPER_ADMIN_USERNAMES`)를 모두 소문자 정규화해
+ *   프로덕션 PG·로컬 JSON·관리자 API가 동일한 보호 기준을 공유하도록 합니다.
  */
 export function getProtectedSuperAdminUsernames(): Set<string> {
-  const names = new Set<string>(['admin', 'youini07']);
+  const names = new Set<string>(['admin', 'youini07', 'kakao_5126425441']);
   const envAdmin = (process.env.ADMIN_USERNAME || '').trim().toLowerCase();
   if (envAdmin) {
     names.add(envAdmin);
@@ -64,6 +65,7 @@ export async function initPostgresSchema(): Promise<void> {
       custom_analysis_prompt TEXT DEFAULT '',
       custom_code_rule TEXT DEFAULT '',
       market_footer_text TEXT DEFAULT '',
+      kakao_id VARCHAR(64) DEFAULT '',
       is_suspended BOOLEAN DEFAULT false,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
@@ -202,6 +204,12 @@ export async function initPostgresSchema(): Promise<void> {
        ADD COLUMN IF NOT EXISTS bg_label VARCHAR(100) DEFAULT '',
        ADD COLUMN IF NOT EXISTS zipper_state VARCHAR(20) DEFAULT 'closed',
        ADD COLUMN IF NOT EXISTS is_public BOOLEAN DEFAULT false;`
+  ).catch(() => {});
+
+  // 카카오 OAuth 연동용 kakao_id 컬럼 및 조회 인덱스 무중단 마이그레이션
+  await queryPg(
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS kakao_id VARCHAR(64) DEFAULT '';
+     CREATE INDEX IF NOT EXISTS idx_users_kakao_id ON users(kakao_id);`
   ).catch(() => {});
 
   // 기본 최고관리자 계정 자동 준비

@@ -1,4 +1,5 @@
-import { Router } from 'express';
+import { Router, type Request } from 'express';
+import crypto from 'crypto';
 import os from 'os';
 import bcrypt from 'bcryptjs';
 import { dbStore, stripUserSecret } from '../db/store.js';
@@ -10,6 +11,148 @@ import {
 } from '../middleware/authMiddleware.js';
 
 export const authRouter = Router();
+
+const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+const KAKAO_HTTP_TIMEOUT_MS = 15_000;
+
+/**
+ * OAuth CSRF 방지 state 서명용 비밀키를 반환합니다.
+ * - JWT 발급 미들웨어(authMiddleware.ts)와 동일한 환경변수 기준을 사용합니다.
+ */
+function getOAuthStateSecret(): string {
+  return process.env.JWT_SECRET || 'gujefit_dev_secret_key_change_in_prod';
+}
+
+/**
+ * 카카오 OAuth 2.0 REST API 키 설정 여부를 확인합니다.
+ * - 보안 원칙상 키 값은 반드시 환경변수(KAKAO_CLIENT_ID)에서만 읽습니다.
+ */
+export function isKakaoAuthConfigured(): boolean {
+  return Boolean((process.env.KAKAO_CLIENT_ID || '').trim());
+}
+
+/**
+ * 리버스 프록시(Railway HTTPS)와 로컬 개발 환경을 모두 고려해 현재 서버의 기준 Origin을 계산합니다.
+ */
+function resolveRequestOrigin(req: Request): string {
+  const hostHeader = String(req.get('host') || '').trim();
+  const hostOnly = hostHeader.toLowerCase().split(':')[0];
+  const isLocalHost =
+    hostOnly === 'localhost' || hostOnly === '127.0.0.1' || hostOnly === '::1';
+
+  const envPublicBase = (process.env.PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
+  const isProdEnvBase = Boolean(
+    envPublicBase && !envPublicBase.includes('localhost') && !envPublicBase.includes('127.0.0.1')
+  );
+
+  if (!isLocalHost) {
+    if (isProdEnvBase) {
+      return envPublicBase;
+    }
+    if (hostOnly === 'gujefit.com' || hostOnly === 'www.gujefit.com') {
+      return 'https://www.gujefit.com';
+    }
+    return `${req.protocol}://${hostHeader}`.replace(/\/+$/, '');
+  }
+
+  return `${req.protocol}://${hostHeader || 'localhost:4000'}`.replace(/\/+$/, '');
+}
+
+/**
+ * OAuth 완료/오류 후 프론트엔드 해시(#kakaoToken / #kakaoError)로 돌아갈 기준 주소를 계산합니다.
+ * - 프로덕션에서는 공식 도메인(https://www.gujefit.com), 로컬에서는 상대 경로('')로 현재 브라우저 호스트를 유지합니다.
+ */
+function resolveFrontendBase(req: Request): string {
+  const hostHeader = String(req.get('host') || '').trim();
+  const hostOnly = hostHeader.toLowerCase().split(':')[0];
+  const isLocalHost =
+    hostOnly === 'localhost' || hostOnly === '127.0.0.1' || hostOnly === '::1';
+
+  if (!isLocalHost) {
+    return resolveRequestOrigin(req);
+  }
+  return (process.env.FRONTEND_BASE_URL || '').trim().replace(/\/+$/, '');
+}
+
+/**
+ * 요청 컨텍스트에 맞는 카카오 OAuth 설정을 환경변수에서만 읽어 반환합니다.
+ */
+function getKakaoConfig(req: Request): {
+  clientId: string;
+  clientSecret: string;
+  redirectUri: string;
+} {
+  const clientId = (process.env.KAKAO_CLIENT_ID || '').trim();
+  const clientSecret = (process.env.KAKAO_CLIENT_SECRET || '').trim();
+  const origin = resolveRequestOrigin(req);
+  const redirectUri =
+    (process.env.KAKAO_REDIRECT_URI || '').trim() || `${origin}/api/auth/kakao/callback`;
+  return { clientId, clientSecret, redirectUri };
+}
+
+/**
+ * OAuth CSRF 공격 방지를 위한 HMAC-SHA256 서명 state 토큰을 생성합니다.
+ * - 형식: `${timestampMs}.${randomNonceHex}.${hmacSha256Hex}` (유효기간 10분)
+ */
+export function createSignedOAuthState(nowMs: number = Date.now()): string {
+  const ts = String(nowMs);
+  const nonce = crypto.randomBytes(12).toString('hex');
+  const payload = `${ts}.${nonce}`;
+  const sig = crypto.createHmac('sha256', getOAuthStateSecret()).update(payload).digest('hex');
+  return `${payload}.${sig}`;
+}
+
+/**
+ * 콜백으로 전달된 OAuth state 토큰의 형식·만료시간(10분)·HMAC 서명을 상수 시간 비교로 검증합니다.
+ */
+export function verifySignedOAuthState(state: string, nowMs: number = Date.now()): boolean {
+  if (!state || typeof state !== 'string') return false;
+  const parts = state.split('.');
+  if (parts.length !== 3) return false;
+  const [tsStr, nonce, providedSig] = parts;
+  if (
+    !/^\d{10,16}$/.test(tsStr) ||
+    !/^[a-f0-9]{16,64}$/i.test(nonce) ||
+    !/^[a-f0-9]{64}$/i.test(providedSig)
+  ) {
+    return false;
+  }
+
+  const ts = Number(tsStr);
+  if (!Number.isFinite(ts)) return false;
+  const ageMs = nowMs - ts;
+  // 시계 미세 오차(최대 60초) 외 미래 타임스탬프와 10분 초과 만료 토큰을 차단합니다.
+  if (ageMs < -60_000 || ageMs > OAUTH_STATE_TTL_MS) {
+    return false;
+  }
+
+  const expectedSig = crypto
+    .createHmac('sha256', getOAuthStateSecret())
+    .update(`${tsStr}.${nonce}`)
+    .digest('hex');
+
+  const providedBuf = Buffer.from(providedSig, 'hex');
+  const expectedBuf = Buffer.from(expectedSig, 'hex');
+  if (providedBuf.length !== expectedBuf.length) return false;
+  return crypto.timingSafeEqual(providedBuf, expectedBuf);
+}
+
+/**
+ * 카카오 인증 서버 지연으로 요청이 무한 대기하지 않도록 AbortController 타임아웃을 적용합니다.
+ */
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number = KAKAO_HTTP_TIMEOUT_MS
+): Promise<globalThis.Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
  * 로컬 개발자모드(localhost) 실행 중 스마트폰으로 QR을 스캔했을 때
@@ -215,5 +358,167 @@ authRouter.post('/qr-token', requireAuth, async (req: AuthenticatedRequest, res)
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || 'QR 토큰 생성 실패' });
+  }
+});
+
+// ==================== 카카오 OAuth 2.0 로그인 (구제로 동일 계정 통합) ====================
+
+// 클라이언트 로그인 화면에서 소셜 로그인 버튼 노출 여부를 판별하기 위한 프로바이더 상태 조회
+authRouter.get('/providers', (_req, res) => {
+  res.json({
+    success: true,
+    kakaoEnabled: isKakaoAuthConfigured(),
+  });
+});
+
+// 카카오 인가 화면으로 이동 (CSRF 방지용 서명 state 포함)
+authRouter.get('/kakao', (req, res) => {
+  const frontendBase = resolveFrontendBase(req);
+  const { clientId, redirectUri } = getKakaoConfig(req);
+
+  if (!clientId) {
+    res.redirect(
+      302,
+      `${frontendBase}/#kakaoError=${encodeURIComponent('카카오 로그인이 아직 설정되지 않았습니다.')}`
+    );
+    return;
+  }
+
+  const state = createSignedOAuthState();
+  const authorizeUrl = new URL('https://kauth.kakao.com/oauth/authorize');
+  authorizeUrl.searchParams.set('client_id', clientId);
+  authorizeUrl.searchParams.set('redirect_uri', redirectUri);
+  authorizeUrl.searchParams.set('response_type', 'code');
+  authorizeUrl.searchParams.set('state', state);
+
+  res.redirect(302, authorizeUrl.toString());
+});
+
+// 카카오 인가 코드 콜백 처리 -> 액세스 토큰 교환 -> 프로필 조회 -> 계정 통합 업서트 -> JWT 해시 리다이렉트
+authRouter.get('/kakao/callback', async (req, res) => {
+  const frontendBase = resolveFrontendBase(req);
+  const redirectWithError = (message: string) => {
+    res.redirect(302, `${frontendBase}/#kakaoError=${encodeURIComponent(message)}`);
+  };
+
+  try {
+    const oauthError = String(req.query.error || '').trim();
+    if (oauthError) {
+      const userMessage =
+        oauthError === 'access_denied'
+          ? '카카오 로그인 동의가 취소되었습니다.'
+          : '카카오 로그인 인증에 실패했습니다. 다시 시도해 주세요.';
+      redirectWithError(userMessage);
+      return;
+    }
+
+    const code = String(req.query.code || '').trim();
+    const state = String(req.query.state || '').trim();
+    if (!code) {
+      redirectWithError('카카오 인가 코드가 누락되었습니다. 다시 로그인해 주세요.');
+      return;
+    }
+    if (!verifySignedOAuthState(state)) {
+      redirectWithError('보안 검증(state)이 만료되었거나 유효하지 않습니다. 다시 로그인해 주세요.');
+      return;
+    }
+
+    const { clientId, clientSecret, redirectUri } = getKakaoConfig(req);
+    if (!clientId) {
+      redirectWithError('카카오 로그인이 아직 설정되지 않았습니다.');
+      return;
+    }
+
+    // 1) 인가 코드 -> 카카오 액세스 토큰 교환
+    const tokenBody = new URLSearchParams({
+      grant_type: 'authorization_code',
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      code,
+    });
+    if (clientSecret) {
+      tokenBody.set('client_secret', clientSecret);
+    }
+
+    const tokenRes = await fetchWithTimeout('https://kauth.kakao.com/oauth/token', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded;charset=utf-8',
+      },
+      body: tokenBody.toString(),
+    });
+
+    const tokenJson = (await tokenRes.json().catch(() => ({}))) as {
+      access_token?: string;
+      error?: string;
+      error_description?: string;
+    };
+
+    if (!tokenRes.ok || !tokenJson?.access_token) {
+      console.error(
+        '[Kakao OAuth Token Error]',
+        tokenRes.status,
+        tokenJson?.error || 'unknown_error'
+      );
+      redirectWithError('카카오 인증 토큰 발급에 실패했습니다. 잠시 후 다시 시도해 주세요.');
+      return;
+    }
+
+    // 2) 카카오 사용자 프로필 조회
+    const profileRes = await fetchWithTimeout('https://kapi.kakao.com/v2/user/me', {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${tokenJson.access_token}`,
+      },
+    });
+
+    const profile = (await profileRes.json().catch(() => ({}))) as {
+      id?: string | number;
+      properties?: { nickname?: string };
+      kakao_account?: {
+        email?: string;
+        profile?: { nickname?: string };
+      };
+    };
+
+    const kakaoId = String(profile?.id || '').trim();
+    if (!profileRes.ok || !kakaoId) {
+      console.error('[Kakao OAuth Profile Error]', profileRes.status);
+      redirectWithError('카카오 계정 정보를 불러오지 못했습니다. 다시 시도해 주세요.');
+      return;
+    }
+
+    const nickname = String(
+      profile?.kakao_account?.profile?.nickname || profile?.properties?.nickname || ''
+    ).trim();
+    const email = String(profile?.kakao_account?.email || '').trim().toLowerCase();
+
+    // 3) 구제로 호환 아이디(kakao_${kakaoId}) 및 슈퍼관리자 권한 자동 통합 업서트
+    const { user, isNew } = await dbStore.upsertKakaoUser({
+      kakaoId,
+      nickname,
+      email,
+    });
+
+    if (user.isSuspended) {
+      redirectWithError('이용이 정지된 계정입니다. 관리자에게 문의해 주세요.');
+      return;
+    }
+
+    // 4) 구제핏 웹 세션 JWT 발급 후 URL 해시로 안전 전달 (서버 로그·Referer 노출 최소화)
+    const token = issueAuthToken({
+      userId: user.id,
+      username: user.username,
+      role: user.role,
+      purpose: 'web',
+    });
+
+    res.redirect(
+      302,
+      `${frontendBase}/#kakaoToken=${encodeURIComponent(token)}&kakaoNew=${isNew ? '1' : '0'}`
+    );
+  } catch (err: any) {
+    console.error('[Kakao OAuth Callback Error]', err?.message || 'unknown_error');
+    redirectWithError('카카오 로그인 처리 중 일시적인 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.');
   }
 });
