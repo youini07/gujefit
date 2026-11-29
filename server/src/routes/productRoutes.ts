@@ -539,12 +539,17 @@ productRouter.put('/:id', requireAuth, async (req: AuthenticatedRequest, res) =>
         patch[key] = String(req.body[key]);
       }
     }
-    // 관리품번(productCode)과 케어라벨 품번(styleCode)은 빈 문자열('')로 지우는 수정도 명시적으로 허용합니다.
+    // 관리품번(productCode)·케어라벨 품번(styleCode)·4대 오픈마켓 PID는 빈 문자열('')로 지우는 수정도 명시적으로 허용합니다.
     if (req.body?.productCode !== undefined) {
       patch.productCode = String(req.body.productCode ?? '').trim().slice(0, 60);
     }
     if (req.body?.styleCode !== undefined) {
       patch.styleCode = String(req.body.styleCode ?? '').trim().slice(0, 100);
+    }
+    for (const pidKey of ['bunjangPid', 'joongnaPid', 'fruitsPid', 'charanPid'] as const) {
+      if (req.body?.[pidKey] !== undefined) {
+        patch[pidKey] = String(req.body[pidKey] ?? '').trim().slice(0, 100);
+      }
     }
     if (req.body?.includeCodeInTitle !== undefined) {
       const rawToggle = req.body.includeCodeInTitle;

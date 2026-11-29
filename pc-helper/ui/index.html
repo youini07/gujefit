@@ -1,0 +1,828 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline';" />
+  <title>구제핏 PC 헬퍼 v1.0.0</title>
+  <style>
+    :root {
+      --slate-50: #f8fafc;
+      --slate-100: #f1f5f9;
+      --slate-200: #e2e8f0;
+      --slate-300: #cbd5e1;
+      --slate-400: #94a3b8;
+      --slate-500: #64748b;
+      --slate-600: #475569;
+      --slate-700: #334155;
+      --slate-800: #1e293b;
+      --slate-900: #0f172a;
+      --emerald-50: #ecfdf5;
+      --emerald-200: #a7f3d0;
+      --emerald-600: #059669;
+      --emerald-700: #047857;
+      --amber-50: #fffbeb;
+      --amber-200: #fde68a;
+      --amber-700: #b45309;
+      --rose-50: #fff1f2;
+      --rose-200: #fecdd3;
+      --rose-600: #e11d48;
+      --rose-700: #be123c;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Malgun Gothic", "맑은 고딕", sans-serif;
+      background-color: var(--slate-50);
+      color: var(--slate-900);
+      line-height: 1.45;
+      padding: 20px 24px;
+      user-select: none;
+    }
+
+    .container {
+      max-width: 840px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    /* Header */
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 18px;
+      background: #ffffff;
+      border: 1px solid var(--slate-200);
+      border-radius: 12px;
+    }
+
+    .brand-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand-mark {
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      background: var(--slate-900);
+      color: #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: -0.02em;
+    }
+
+    .brand-title {
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--slate-900);
+      letter-spacing: -0.02em;
+    }
+
+    .version-tag {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--slate-500);
+      background: var(--slate-100);
+      border: 1px solid var(--slate-200);
+      padding: 2px 7px;
+      border-radius: 6px;
+    }
+
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--slate-200);
+      background: var(--slate-100);
+      color: var(--slate-600);
+    }
+
+    .status-pill.connected {
+      background: var(--emerald-50);
+      border-color: var(--emerald-200);
+      color: var(--emerald-700);
+    }
+
+    .status-pill.error {
+      background: var(--rose-50);
+      border-color: var(--rose-200);
+      color: var(--rose-700);
+    }
+
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--slate-400);
+    }
+
+    .status-pill.connected .status-dot {
+      background: var(--emerald-600);
+    }
+
+    .status-pill.error .status-dot {
+      background: var(--rose-600);
+    }
+
+    /* Card */
+    .card {
+      background: #ffffff;
+      border: 1px solid var(--slate-200);
+      border-radius: 12px;
+      padding: 16px 18px;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+    }
+
+    .card-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--slate-900);
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .card-desc {
+      font-size: 12px;
+      color: var(--slate-500);
+    }
+
+    /* Form Controls */
+    .token-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .input-wrap {
+      flex: 1;
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+
+    input[type="text"],
+    input[type="password"],
+    select {
+      width: 100%;
+      height: 38px;
+      padding: 0 12px;
+      font-size: 13px;
+      color: var(--slate-900);
+      background: #ffffff;
+      border: 1px solid var(--slate-300);
+      border-radius: 8px;
+      outline: none;
+      transition: border-color 0.15s ease;
+    }
+
+    input[type="text"]:focus,
+    input[type="password"]:focus,
+    select:focus {
+      border-color: var(--emerald-600);
+    }
+
+    .btn {
+      height: 38px;
+      padding: 0 14px;
+      font-size: 13px;
+      font-weight: 600;
+      border-radius: 8px;
+      border: 1px solid var(--slate-300);
+      background: #ffffff;
+      color: var(--slate-700);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      white-space: nowrap;
+      transition: background-color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .btn:hover:not(:disabled) {
+      background: var(--slate-50);
+      border-color: var(--slate-400);
+    }
+
+    .btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--emerald-600);
+      border-color: var(--emerald-600);
+      color: #ffffff;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--emerald-700);
+      border-color: var(--emerald-700);
+    }
+
+    .btn-sm {
+      height: 32px;
+      padding: 0 11px;
+      font-size: 12px;
+    }
+
+    .btn-danger {
+      background: var(--rose-50);
+      border-color: var(--rose-200);
+      color: var(--rose-700);
+    }
+
+    .btn-danger:hover:not(:disabled) {
+      background: #ffe4e6;
+      border-color: var(--rose-600);
+    }
+
+    .btn-ghost {
+      border-color: transparent;
+      background: transparent;
+      color: var(--slate-500);
+    }
+
+    .btn-ghost:hover:not(:disabled) {
+      background: var(--slate-100);
+      border-color: transparent;
+      color: var(--slate-700);
+    }
+
+    /* Collapsible Advanced */
+    details.advanced-box {
+      margin-top: 10px;
+      border-top: 1px solid var(--slate-100);
+      padding-top: 8px;
+    }
+
+    details.advanced-box summary {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--slate-500);
+      cursor: pointer;
+      list-style: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    details.advanced-box summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .advanced-grid {
+      margin-top: 10px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .field-label {
+      display: block;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--slate-600);
+      margin-bottom: 4px;
+    }
+
+    .conn-hint {
+      margin-top: 8px;
+      font-size: 12px;
+      color: var(--slate-500);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .conn-hint.error {
+      color: var(--rose-700);
+    }
+
+    .link-btn {
+      background: none;
+      border: none;
+      color: var(--emerald-700);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: underline;
+    }
+
+    /* Market Grid */
+    .market-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .market-item {
+      border: 1px solid var(--slate-200);
+      border-radius: 10px;
+      padding: 12px 14px;
+      background: var(--slate-50);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .market-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .market-name {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--slate-900);
+    }
+
+    .market-port {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--slate-500);
+      margin-left: 4px;
+    }
+
+    .badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--slate-200);
+      background: #ffffff;
+      color: var(--slate-600);
+    }
+
+    .badge.ok {
+      background: var(--emerald-50);
+      border-color: var(--emerald-200);
+      color: var(--emerald-700);
+    }
+
+    .badge.warn {
+      background: var(--amber-50);
+      border-color: var(--amber-200);
+      color: var(--amber-700);
+    }
+
+    .market-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .market-actions select {
+      height: 32px;
+      font-size: 12px;
+      padding: 0 8px;
+      width: 132px;
+      flex-shrink: 0;
+    }
+
+    .market-actions .btn {
+      flex: 1;
+    }
+
+    /* Terminal Log */
+    .log-box {
+      background: var(--slate-900);
+      color: #e2e8f0;
+      border-radius: 10px;
+      padding: 12px 14px;
+      height: 220px;
+      overflow-y: auto;
+      font-family: "Consolas", "D2Coding", "Courier New", monospace;
+      font-size: 12px;
+      line-height: 1.6;
+      user-select: text;
+    }
+
+    .log-line {
+      word-break: break-all;
+      margin-bottom: 2px;
+    }
+
+    .log-line.err {
+      color: #fda4af;
+    }
+
+    .log-line.ok {
+      color: #6ee7b7;
+    }
+
+    .log-line.warn {
+      color: #fcd34d;
+    }
+
+    .job-banner {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--emerald-700);
+      background: var(--emerald-50);
+      border: 1px solid var(--emerald-200);
+      padding: 3px 9px;
+      border-radius: 6px;
+      display: none;
+    }
+
+    .job-banner.active {
+      display: inline-block;
+    }
+
+    svg.icon {
+      width: 15px;
+      height: 15px;
+      stroke: currentColor;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      fill: none;
+      flex-shrink: 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <!-- Header -->
+    <header class="header">
+      <div class="brand-group">
+        <div class="brand-mark">GF</div>
+        <div>
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span class="brand-title">구제핏 PC 헬퍼</span>
+            <span class="version-tag">v1.0.0</span>
+          </div>
+          <div class="card-desc">번개장터 · 중고나라 · 후르츠패밀리 · 차란 독립 세션 자동 업로더</div>
+        </div>
+      </div>
+      <div class="header-right">
+        <button type="button" id="btnOpenStudio" class="btn btn-sm btn-ghost">웹 스튜디오 열기</button>
+        <div id="connPill" class="status-pill">
+          <span class="status-dot"></span>
+          <span id="connPillText">연동 대기</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Card 1: Web Account Pairing -->
+    <section class="card">
+      <div class="card-header">
+        <div class="card-title">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+          <span>웹 계정 연동</span>
+        </div>
+        <span class="card-desc">구제핏 웹 스튜디오 [오픈마켓 연동] 탭에서 발급된 연동 코드를 입력하세요</span>
+      </div>
+
+      <div class="token-row">
+        <div class="input-wrap">
+          <input type="password" id="pairTokenInput" placeholder="연동 코드 (Pair Token) 붙여넣기" autocomplete="off" />
+        </div>
+        <button type="button" id="btnToggleToken" class="btn" style="padding: 0 11px;">표시</button>
+        <button type="button" id="btnSaveConfig" class="btn btn-primary">연결 저장</button>
+      </div>
+
+      <div id="connFeedback" class="conn-hint">
+        <span id="connFeedbackText">연동 코드를 저장하면 4초 주기로 웹 작업 대기열과 자동 동기화됩니다.</span>
+      </div>
+
+      <details class="advanced-box">
+        <summary>
+          <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>고급 연결 설정 (서버 주소 · LDPlayer 팝업 보조 키)</span>
+        </summary>
+        <div class="advanced-grid">
+          <div>
+            <label class="field-label" for="serverUrlInput">서버 주소 (기본값: https://www.gujefit.com)</label>
+            <input type="text" id="serverUrlInput" value="https://www.gujefit.com" />
+          </div>
+          <div>
+            <label class="field-label" for="geminiKeyInput">로컬 Gemini API 키 (선택 · 앱 이벤트 팝업 자동 닫기)</label>
+            <input type="password" id="geminiKeyInput" placeholder="AIza... (미입력 시 기본 규칙 동작)" autocomplete="off" />
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <!-- Card 2: 4 Market Login Sessions -->
+    <section class="card">
+      <div class="card-header">
+        <div class="card-title">
+          <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          <span>4대 마켓 로그인 세션 설정</span>
+        </div>
+        <span class="card-desc">독립 크롬 프로필(9322~9324)로 타 프로그램과 충돌 없이 로그인 상태를 365일 유지합니다</span>
+      </div>
+
+      <div class="market-grid">
+        <!-- Bunjang -->
+        <div class="market-item">
+          <div class="market-top">
+            <div>
+              <span class="market-name">번개장터</span>
+              <span class="market-port">(크롬 9322)</span>
+            </div>
+            <span id="badgeBunjang" class="badge">미확인</span>
+          </div>
+          <div class="market-actions">
+            <button type="button" class="btn btn-sm" data-open-market="bunjang">로그인 창 열기 · 세션 확인</button>
+          </div>
+        </div>
+
+        <!-- Joongna -->
+        <div class="market-item">
+          <div class="market-top">
+            <div>
+              <span class="market-name">중고나라</span>
+              <span class="market-port">(크롬 9323)</span>
+            </div>
+            <span id="badgeJoongna" class="badge">미확인</span>
+          </div>
+          <div class="market-actions">
+            <button type="button" class="btn btn-sm" data-open-market="joongna">로그인 창 열기 · 세션 확인</button>
+          </div>
+        </div>
+
+        <!-- Fruits Family -->
+        <div class="market-item">
+          <div class="market-top">
+            <div>
+              <span class="market-name">후르츠패밀리</span>
+              <span class="market-port">(웹 9324 / 앱)</span>
+            </div>
+            <span id="badgeFruits" class="badge">미확인</span>
+          </div>
+          <div class="market-actions">
+            <select id="fruitsModeSelect" aria-label="후르츠패밀리 업로드 모드">
+              <option value="web">사업자 웹</option>
+              <option value="ldplayer">LDPlayer 앱</option>
+            </select>
+            <button type="button" class="btn btn-sm" data-open-market="fruits">웹 로그인 창 열기</button>
+          </div>
+        </div>
+
+        <!-- Charan -->
+        <div class="market-item">
+          <div class="market-top">
+            <div>
+              <span class="market-name">차란</span>
+              <span class="market-port">(LDPlayer 앱)</span>
+            </div>
+            <span id="badgeCharan" class="badge">LDPlayer 대기</span>
+          </div>
+          <div class="market-actions">
+            <button type="button" class="btn btn-sm" data-open-market="charan">LDPlayer 실행 확인</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Card 3: Live Terminal Log -->
+    <section class="card">
+      <div class="card-header">
+        <div style="display: flex; align-items: center; gap: 10px;">
+          <div class="card-title">
+            <svg class="icon" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+            <span>실시간 작업 로그</span>
+          </div>
+          <span id="activeJobBanner" class="job-banner">작업 실행 중</span>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <button type="button" id="btnClearLogs" class="btn btn-sm btn-ghost">로그 비우기</button>
+          <button type="button" id="btnCancelAll" class="btn btn-sm btn-danger">작업 강제 중단</button>
+        </div>
+      </div>
+
+      <div id="logBox" class="log-box"></div>
+    </section>
+  </div>
+
+  <script>
+    (function () {
+      const api = window.gujefitHelper;
+      const connPill = document.getElementById('connPill');
+      const connPillText = document.getElementById('connPillText');
+      const connFeedback = document.getElementById('connFeedback');
+      const connFeedbackText = document.getElementById('connFeedbackText');
+      const pairTokenInput = document.getElementById('pairTokenInput');
+      const serverUrlInput = document.getElementById('serverUrlInput');
+      const geminiKeyInput = document.getElementById('geminiKeyInput');
+      const fruitsModeSelect = document.getElementById('fruitsModeSelect');
+      const btnToggleToken = document.getElementById('btnToggleToken');
+      const btnSaveConfig = document.getElementById('btnSaveConfig');
+      const btnOpenStudio = document.getElementById('btnOpenStudio');
+      const btnClearLogs = document.getElementById('btnClearLogs');
+      const btnCancelAll = document.getElementById('btnCancelAll');
+      const activeJobBanner = document.getElementById('activeJobBanner');
+      const logBox = document.getElementById('logBox');
+
+      const badgeBunjang = document.getElementById('badgeBunjang');
+      const badgeJoongna = document.getElementById('badgeJoongna');
+      const badgeFruits = document.getElementById('badgeFruits');
+      const badgeCharan = document.getElementById('badgeCharan');
+
+      function appendLog(line) {
+        if (!line) return;
+        const div = document.createElement('div');
+        div.className = 'log-line';
+        if (/\[오류\]|\[실패\]|실패|오류/.test(line)) {
+          div.className += ' err';
+        } else if (/\[완료\]|\[서버 연결됨\]|성공|완료/.test(line)) {
+          div.className += ' ok';
+        } else if (/\[건너뜀\]|\[중단|중단/.test(line)) {
+          div.className += ' warn';
+        }
+        div.textContent = line;
+        logBox.appendChild(div);
+        while (logBox.childNodes.length > 400) {
+          logBox.removeChild(logBox.firstChild);
+        }
+        logBox.scrollTop = logBox.scrollHeight;
+      }
+
+      function applyWebBadge(el, status) {
+        if (status === 'logged_in') {
+          el.className = 'badge ok';
+          el.textContent = '세션 보유';
+        } else if (status === 'logged_out') {
+          el.className = 'badge warn';
+          el.textContent = '로그인 필요';
+        } else {
+          el.className = 'badge';
+          el.textContent = '미확인';
+        }
+      }
+
+      function renderState(state) {
+        if (!state) return;
+        if (state.connected) {
+          connPill.className = 'status-pill connected';
+          connPillText.textContent = state.shopName ? ('연결됨 · ' + state.shopName) : '연결됨';
+          connFeedback.className = 'conn-hint';
+          const timeStr = state.lastHeartbeatAt
+            ? new Date(state.lastHeartbeatAt).toLocaleTimeString('ko-KR', { hour12: false })
+            : '';
+          connFeedbackText.textContent =
+            '실시간 연동 정상 (' + (state.shopName || state.username || '인증됨') + (timeStr ? ' · 최근 수신 ' + timeStr : '') + ')';
+        } else if (state.lastError) {
+          connPill.className = 'status-pill error';
+          connPillText.textContent = '연결 확인 필요';
+          connFeedback.className = 'conn-hint error';
+          connFeedbackText.textContent = '연결 오류: ' + state.lastError;
+        } else {
+          connPill.className = 'status-pill';
+          connPillText.textContent = '연동 대기';
+          connFeedback.className = 'conn-hint';
+          connFeedbackText.textContent = '연동 코드를 입력하고 [연결 저장]을 누르면 즉시 웹 스튜디오와 연결됩니다.';
+        }
+
+        if (state.busy && state.activeJobSummary) {
+          activeJobBanner.className = 'job-banner active';
+          activeJobBanner.textContent = '실행 중 · ' + state.activeJobSummary;
+        } else {
+          activeJobBanner.className = 'job-banner';
+          activeJobBanner.textContent = '';
+        }
+
+        const s = state.sessions || {};
+        applyWebBadge(badgeBunjang, s.bunjang);
+        applyWebBadge(badgeJoongna, s.joongna);
+        applyWebBadge(badgeFruits, s.fruits);
+
+        if (state.ldplayerRunning || s.charan === 'ready') {
+          badgeCharan.className = 'badge ok';
+          badgeCharan.textContent = 'LDPlayer 실행 중';
+        } else if (state.ldplayerInstalled) {
+          badgeCharan.className = 'badge';
+          badgeCharan.textContent = '설치됨 (대기)';
+        } else {
+          badgeCharan.className = 'badge warn';
+          badgeCharan.textContent = 'LDPlayer 미감지';
+        }
+      }
+
+      btnToggleToken.addEventListener('click', function () {
+        if (pairTokenInput.type === 'password') {
+          pairTokenInput.type = 'text';
+          btnToggleToken.textContent = '숨김';
+        } else {
+          pairTokenInput.type = 'password';
+          btnToggleToken.textContent = '표시';
+        }
+      });
+
+      btnSaveConfig.addEventListener('click', async function () {
+        btnSaveConfig.disabled = true;
+        btnSaveConfig.textContent = '확인 중...';
+        try {
+          const res = await api.saveConfig({
+            serverUrl: serverUrlInput.value.trim() || 'https://www.gujefit.com',
+            pairToken: pairTokenInput.value.trim(),
+            fruitsMode: fruitsModeSelect.value,
+            geminiApiKey: geminiKeyInput.value.trim(),
+          });
+          if (res && res.state) {
+            renderState(res.state);
+          }
+        } finally {
+          btnSaveConfig.disabled = false;
+          btnSaveConfig.textContent = '연결 저장';
+        }
+      });
+
+      fruitsModeSelect.addEventListener('change', async function () {
+        const res = await api.saveConfig({ fruitsMode: fruitsModeSelect.value });
+        if (res && res.state) renderState(res.state);
+      });
+
+      document.querySelectorAll('[data-open-market]').forEach(function (btn) {
+        btn.addEventListener('click', async function () {
+          const market = btn.getAttribute('data-open-market');
+          const origLabel = btn.textContent;
+          btn.disabled = true;
+          btn.textContent = '실행 중...';
+          try {
+            const res = await api.openSession(market);
+            if (res && res.state) renderState(res.state);
+          } finally {
+            btn.disabled = false;
+            btn.textContent = origLabel;
+          }
+        });
+      });
+
+      btnCancelAll.addEventListener('click', async function () {
+        btnCancelAll.disabled = true;
+        try {
+          const res = await api.cancelAll();
+          if (res && res.state) renderState(res.state);
+        } finally {
+          btnCancelAll.disabled = false;
+        }
+      });
+
+      btnClearLogs.addEventListener('click', function () {
+        logBox.innerHTML = '';
+      });
+
+      btnOpenStudio.addEventListener('click', function () {
+        const url = (serverUrlInput.value || 'https://www.gujefit.com').trim();
+        api.openExternal(url);
+      });
+
+      api.onLog(function (line) {
+        appendLog(line);
+      });
+
+      api.onState(function (st) {
+        renderState(st);
+      });
+
+      (async function init() {
+        const cfg = await api.getConfig();
+        if (cfg) {
+          serverUrlInput.value = cfg.serverUrl || 'https://www.gujefit.com';
+          pairTokenInput.value = cfg.pairToken || '';
+          fruitsModeSelect.value = cfg.fruitsMode === 'ldplayer' ? 'ldplayer' : 'web';
+          geminiKeyInput.value = cfg.geminiApiKey || '';
+        }
+        const st = await api.getState();
+        renderState(st);
+      })();
+    })();
+  </script>
+</body>
+</html>

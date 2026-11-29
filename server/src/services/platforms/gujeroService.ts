@@ -69,28 +69,81 @@ function resolveEffectiveProductCode(product: ProductItem): string {
 }
 
 /**
- * 구제로 시트 이미지 열(U: 대표, V: 공백, W: 누끼 우선 썸네일, AC: 슬라이드 전체) 매핑
- * - `main_nukki`는 제품목록 썸네일(W열)에 우선 배치하고, 상세 슬라이드(AC) 및 대표(U)는 일반 갤러리(원본 1번 우선)로 분리해
+ * 구제로 시트 이미지 열(U: 대표, V: 공백, W: 카드 썸네일, AC: 슬라이드 전체) 매핑
+ * - 1순위(AI 모델 착샷 보유): `ai_fitting` 이미지를 대표(U)와 제품목록 썸네일(W), 상세 슬라이드(AC) 첫 장에 최우선 배치합니다.
+ *   (원본 이미지가 함께 존재하면 흰 배경 `main_nukki` 중복 노출을 제외하고, 원본이 전혀 없을 때만 전체 이미지를 폴백 포함합니다.)
+ * - 2순위(착샷 없음 + 사용자가 원본을 0번 대표로 지정): `images[0]` 원본을 대표(U)와 썸네일(W)에 그대로 반영합니다.
+ * - 3순위(기본 누끼 우선): `main_nukki`는 제품목록 썸네일(W)에 배치하고, 상세 슬라이드(AC) 및 대표(U)는 일반 갤러리(원본 1번 우선)로 분리해
  *   상세페이지 첫 화면 누끼 중복 노출을 방지합니다.
  */
-function mapGujeroImageColumns(
+export function mapGujeroImageColumns(
   images: Array<{ url: string; role: ProductImageItem['role'] }>
 ): {
   mainImageUrl: string;
   thumbUrl: string;
   detailUrls: string[];
 } {
-  const nukkiImage = images.find((im) => im.role === 'main_nukki');
-  const galleryImages = images.filter((im) => im.role !== 'main_nukki');
-  const firstOriginal = galleryImages.find((im) => im.role === 'original');
+  const validImages = (images || [])
+    .map((im) => ({ url: String(im?.url || '').trim(), role: im.role }))
+    .filter((im) => Boolean(im.url));
 
+  if (validImages.length === 0) {
+    return { mainImageUrl: '', thumbUrl: '', detailUrls: [] };
+  }
+
+  // Case 1: AI 모델 착샷(ai_fitting)이 존재하는 경우 -> 구제로 ALL PRODUCTS 카드 썸네일(W)·대표(U)·슬라이드(AC) 1번 최우선 배치
+  const fittingImage = validImages.find((im) => im.role === 'ai_fitting');
+  if (fittingImage) {
+    const primaryModelUrl =
+      validImages[0]?.role === 'ai_fitting' ? validImages[0].url : fittingImage.url;
+    const hasOriginal = validImages.some((im) => im.role === 'original');
+    const restUrls = hasOriginal
+      ? validImages
+          .filter((im) => im.url !== primaryModelUrl && im.role !== 'main_nukki')
+          .map((im) => im.url)
+      : validImages.filter((im) => im.url !== primaryModelUrl).map((im) => im.url);
+    const detailUrls = Array.from(new Set([primaryModelUrl, ...restUrls].filter(Boolean)));
+
+    return {
+      mainImageUrl: primaryModelUrl,
+      thumbUrl: primaryModelUrl,
+      detailUrls,
+    };
+  }
+
+  const nukkiImage = validImages.find((im) => im.role === 'main_nukki');
+  const galleryImages = validImages.filter((im) => im.role !== 'main_nukki');
+
+  // Case 2-A: 착샷이 없고 사용자가 원본(original)을 0번 대표 위치로 명시 이동한 경우
+  if (validImages[0]?.role === 'original') {
+    const primaryOriginalUrl = validImages[0].url;
+    const rawDetailUrls =
+      galleryImages.length > 0
+        ? [
+            primaryOriginalUrl,
+            ...galleryImages
+              .filter((im) => im.url !== primaryOriginalUrl)
+              .map((im) => im.url),
+          ]
+        : validImages.map((im) => im.url);
+    const detailUrls = Array.from(new Set(rawDetailUrls.filter(Boolean)));
+
+    return {
+      mainImageUrl: primaryOriginalUrl,
+      thumbUrl: primaryOriginalUrl,
+      detailUrls,
+    };
+  }
+
+  // Case 2-B: 기본 규격 (main_nukki가 0번이거나 기본 배치인 경우 — 밴드어드민 누끼 중복 방지 규격 보존)
+  const firstOriginal = galleryImages.find((im) => im.role === 'original');
   const mainImageUrl =
-    firstOriginal?.url || galleryImages[0]?.url || images[0]?.url || '';
+    firstOriginal?.url || galleryImages[0]?.url || validImages[0]?.url || '';
   const thumbUrl = nukkiImage?.url || mainImageUrl;
   const rawDetailUrls =
     galleryImages.length > 0
       ? galleryImages.map((im) => im.url)
-      : images.map((im) => im.url);
+      : validImages.map((im) => im.url);
   const detailUrls = Array.from(new Set(rawDetailUrls.filter(Boolean)));
 
   return { mainImageUrl, thumbUrl, detailUrls };
@@ -148,9 +201,9 @@ function buildGujeroWebsiteRow(params: {
     product.defect || '', // 17 (R): defect (결함사항)
     product.marketDescription || product.shortDescription || '', // 18 (S): description (구제로 메인 상세설명)
     product.marketDescription || '', // 19 (T): 상세설명 원문
-    mainImageUrl, // 20 (U): image_url (대표 이미지 — 원본 1번 우선)
+    mainImageUrl, // 20 (U): image_url (대표 이미지 — AI 모델 착샷 1순위 > 사용자 대표 원본 > 원본 1번)
     '', // 21 (V): 상세페이지 첫 화면 누끼 중복 방지를 위해 공백 고정 (밴드어드민 규격)
-    thumbUrl || mainImageUrl, // 22 (W): thumbnail_url (제품목록 썸네일 — main_nukki 우선)
+    thumbUrl || mainImageUrl, // 22 (W): thumbnail_url (제품목록 썸네일 — AI 모델 착샷 1순위 > 사용자 대표 원본 > main_nukki)
     product.hashtags || '', // 23 (X): hashtags
     product.style || '', // 24 (Y): style
     '', // 25 (Z)
@@ -450,5 +503,185 @@ export async function syncProductChangeToGujero(params: {
     }).catch(() => {});
   } catch (err) {
     console.warn('[Gujero Live Sync 경고]:', err);
+  }
+}
+
+/**
+ * 업로드 이후 셀러가 관리품번(productCode)을 수정했더라도 구제로 시트(`홈페이지!A:A`) 행을 놓치지 않고
+ * 찾아 삭제할 수 있도록 후보 마스터코드 집합을 구성합니다.
+ */
+function buildGujeroCandidateMasterCodes(product: ProductItem, vendorId: string): Set<string> {
+  const candidates = new Set<string>();
+  const effectiveCode = resolveEffectiveProductCode(product);
+  if (effectiveCode) {
+    candidates.add(
+      effectiveCode.startsWith(`${vendorId}-`) ? effectiveCode : `${vendorId}-${effectiveCode}`
+    );
+  }
+
+  const trimmedProductCode = String(product.productCode || '').trim();
+  if (trimmedProductCode) {
+    candidates.add(
+      trimmedProductCode.startsWith(`${vendorId}-`)
+        ? trimmedProductCode
+        : `${vendorId}-${trimmedProductCode}`
+    );
+  }
+
+  if (product.seqNum) {
+    candidates.add(`${vendorId}-${product.seqNum}`);
+  }
+
+  return candidates;
+}
+
+/**
+ * 구제로(GUJERO) 등록 상품 선택/일괄 삭제 연동
+ * - 밴드어드민(`homepageHandlers.ts` `deleteProductsFromGujero`) 프로토콜과 동일하게
+ *   `홈페이지!A:A`에서 후보 마스터코드를 모두 탐색해 일치 행의 `AM`열을 `'삭제됨'`으로 일괄 마킹하고,
+ *   `https://www.gujero.com/api/sync`를 호출해 실서버 스토어프론트에서 즉시 제거합니다.
+ */
+export async function deleteProductsFromGujero(params: {
+  user: UserProfile;
+  products: ProductItem[];
+}): Promise<{
+  success: boolean;
+  liveMode: boolean;
+  deletedIds: number[];
+  notFoundIds: number[];
+  message: string;
+  error?: string;
+}> {
+  const vendorId = (params.user.gujeroVendorId || params.user.username || 'vendor').trim();
+  const auth = getGujeroServiceAuth();
+
+  if (!Array.isArray(params.products) || params.products.length === 0) {
+    const errorMessage = '구제로에서 삭제할 등록 상품이 선택되지 않았습니다.';
+    return {
+      success: false,
+      liveMode: Boolean(auth),
+      deletedIds: [],
+      notFoundIds: [],
+      message: errorMessage,
+      error: errorMessage,
+    };
+  }
+
+  // 로컬 시뮬레이션 검증 모드 (GUJERO_SERVICE_ACCOUNT_JSON 미설정 시)
+  if (!auth) {
+    const deletedIds = params.products.map((p) => p.id);
+    return {
+      success: true,
+      liveMode: false,
+      deletedIds,
+      notFoundIds: [],
+      message: `로컬 검증 모드: ${deletedIds.length}개 상품이 구제로 삭제('삭제됨') 상태로 처리되었습니다. (서버에 GUJERO_SERVICE_ACCOUNT_JSON 설정 시 실서버 시트 즉시 반영)`,
+    };
+  }
+
+  try {
+    const authClient = await auth.getClient();
+    const sheets = google.sheets({ version: 'v4', auth: authClient as any });
+    const webSheetRes = await sheets.spreadsheets.values.get({
+      spreadsheetId: WEBSITE_SHEET_ID,
+      range: '홈페이지!A:A',
+    });
+    const existingCodes = (webSheetRes.data.values || []).map((r) => String(r?.[0] || '').trim());
+
+    const deletedIds: number[] = [];
+    const notFoundIds: number[] = [];
+    const matchedRowIndices = new Set<number>();
+    const matchedMasterCodes = new Set<string>();
+
+    for (const p of params.products) {
+      const candidateCodes = buildGujeroCandidateMasterCodes(p, vendorId);
+      let foundInSheet = false;
+
+      for (let idx = 1; idx < existingCodes.length; idx++) {
+        const sheetCode = existingCodes[idx];
+        if (sheetCode && candidateCodes.has(sheetCode)) {
+          matchedRowIndices.add(idx);
+          matchedMasterCodes.add(sheetCode);
+          foundInSheet = true;
+        }
+      }
+
+      if (!foundInSheet) {
+        notFoundIds.push(p.id);
+      }
+      // 시트에 이미 없던 상품도 구제핏 DB의 잔존 '등록완료' 상태를 '삭제됨'으로 정리하기 위해 포함
+      deletedIds.push(p.id);
+    }
+
+    const batchUpdates: Array<{ range: string; values: string[][] }> = Array.from(
+      matchedRowIndices
+    )
+      .sort((a, b) => a - b)
+      .map((idx) => ({
+        range: `홈페이지!AM${idx + 1}`,
+        values: [['삭제됨']],
+      }));
+
+    // 캐시 반영 직전에도 주문 유입을 방지하도록 벤더 상품 상태(Sold Out)를 보조 동기화 (실패 시 무시)
+    if (matchedMasterCodes.size > 0 && matchedMasterCodes.size <= 30) {
+      await Promise.allSettled(
+        Array.from(matchedMasterCodes).map((code) => {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 5_000);
+          return fetch(`https://www.gujero.com/api/vendor/products/${encodeURIComponent(code)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              loginId: vendorId,
+              stock: 'Sold Out',
+            }),
+            signal: controller.signal,
+          })
+            .catch(() => {})
+            .finally(() => clearTimeout(timer));
+        })
+      );
+    }
+
+    if (batchUpdates.length > 0) {
+      await sheets.spreadsheets.values.batchUpdate({
+        spreadsheetId: WEBSITE_SHEET_ID,
+        requestBody: {
+          valueInputOption: 'USER_ENTERED',
+          data: batchUpdates,
+        },
+      });
+    }
+
+    const syncOk = await triggerGujeroRemoteSync();
+    const syncSuffix = syncOk ? '' : ' (구제로 캐시 동기화는 잠시 후 자동 반영됩니다)';
+    const sheetDeletedCount = deletedIds.length - notFoundIds.length;
+
+    let message = '';
+    if (sheetDeletedCount > 0 && notFoundIds.length === 0) {
+      message = `구제로에서 ${sheetDeletedCount}개 상품이 실시간 삭제되었습니다.${syncSuffix}`;
+    } else if (sheetDeletedCount > 0 && notFoundIds.length > 0) {
+      message = `구제로 시트에서 ${sheetDeletedCount}개 상품 삭제 완료 (이미 시트에 없던 ${notFoundIds.length}건 포함 총 ${deletedIds.length}건 정리).${syncSuffix}`;
+    } else {
+      message = `선택한 ${notFoundIds.length}개 상품은 이미 구제로 시트에 존재하지 않아 삭제됨 상태로 정리되었습니다.${syncSuffix}`;
+    }
+
+    return {
+      success: true,
+      liveMode: true,
+      deletedIds,
+      notFoundIds,
+      message,
+    };
+  } catch (err: any) {
+    const errorMessage = err?.message || '구제로 시트 삭제 연동 중 오류가 발생했습니다.';
+    return {
+      success: false,
+      liveMode: true,
+      deletedIds: [],
+      notFoundIds: [],
+      message: errorMessage,
+      error: errorMessage,
+    };
   }
 }

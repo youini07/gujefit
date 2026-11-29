@@ -13,6 +13,7 @@ import { fittingRouter } from './routes/fittingRoutes.js';
 import { platformRouter } from './routes/platformRoutes.js';
 import { shippingRouter } from './routes/shippingRoutes.js';
 import { adminRouter } from './routes/adminRoutes.js';
+import { pcHelperRouter } from './routes/pcHelperRoutes.js';
 
 dotenv.config();
 
@@ -52,8 +53,27 @@ export async function createServerApp() {
   });
 
   app.use(cors());
-  app.use(express.json({ limit: '80mb' }));
-  app.use(express.urlencoded({ limit: '80mb', extended: true }));
+  const jsonParser = express.json({ limit: '80mb' });
+  const urlencodedParser = express.urlencoded({ limit: '80mb', extended: true });
+  // PC 헬퍼 설치파일(.exe, 최대 300MB) 단일/멀티파트 바이너리 업로드는 JSON/URL-encoded 파서를 우회해 원본 스트림으로 전달합니다.
+  const isRawBinaryReleasePath = (reqPath: string) =>
+    reqPath.startsWith('/api/pc-helper/admin/upload-release') ||
+    reqPath.startsWith('/api/pc-helper/admin/release-multipart/part');
+
+  app.use((req, res, next) => {
+    if (isRawBinaryReleasePath(req.path)) {
+      next();
+      return;
+    }
+    jsonParser(req, res, next);
+  });
+  app.use((req, res, next) => {
+    if (isRawBinaryReleasePath(req.path)) {
+      next();
+      return;
+    }
+    urlencodedParser(req, res, next);
+  });
 
   // 1KB 이상 JSON 응답 자동 Gzip 압축 미들웨어
   app.use((req, res, next) => {
@@ -116,6 +136,7 @@ export async function createServerApp() {
   app.use('/api/platforms', platformRouter);
   app.use('/api/shipping', shippingRouter);
   app.use('/api/admin', adminRouter);
+  app.use('/api/pc-helper', pcHelperRouter);
 
   // 프로덕션 프론트엔드 정적 번들 서빙 (PC `/` 및 모바일 `/m` 라우트 모두 지원)
   const distPath = path.resolve(process.cwd(), 'dist');

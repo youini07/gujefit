@@ -8,6 +8,7 @@ import {
   type ExcelExportTarget,
 } from '../services/platforms/excelExportService.js';
 import {
+  deleteProductsFromGujero,
   isGujeroLiveConfigured,
   uploadProductsToGujero,
 } from '../services/platforms/gujeroService.js';
@@ -104,6 +105,57 @@ platformRouter.post('/gujero/upload', requireAuth, async (req: AuthenticatedRequ
     res.json(result);
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || '구제로 업로드 처리 실패' });
+  }
+});
+
+// 구제로(GUJERO) 등록 상품 선택 삭제 또는 등록완료 전체 일괄 삭제
+platformRouter.post('/gujero/delete', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const userId = req.authUser!.userId;
+    const user = await dbStore.findUserById(userId);
+    if (!user) {
+      res.status(404).json({ success: false, error: '사용자를 찾을 수 없습니다.' });
+      return;
+    }
+
+    const hasExplicitIds = Array.isArray(req.body?.productIds);
+    const ids: number[] = hasExplicitIds
+      ? req.body.productIds.map((n: any) => Number(n)).filter((n: number) => Number.isFinite(n))
+      : [];
+    const allProducts = await dbStore.listProducts(userId);
+    const selected = hasExplicitIds
+      ? allProducts.filter((p) => ids.includes(p.id))
+      : allProducts.filter((p) => p.gujeroStatus === '등록완료');
+
+    if (selected.length === 0) {
+      res.status(400).json({
+        success: false,
+        error: '구제로에서 삭제할 등록 상품이 선택되지 않았습니다.',
+      });
+      return;
+    }
+
+    const result = await deleteProductsFromGujero({
+      user: stripUserSecret(user),
+      products: selected,
+    });
+
+    if (!result.success) {
+      res.status(400).json({
+        ...result,
+        success: false,
+        error: result.error || result.message || '구제로 상품 삭제 처리에 실패했습니다.',
+      });
+      return;
+    }
+
+    for (const pid of result.deletedIds) {
+      await dbStore.updateProduct(userId, pid, { gujeroStatus: '삭제됨' });
+    }
+
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || '구제로 상품 삭제 처리 실패' });
   }
 });
 

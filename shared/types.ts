@@ -165,6 +165,11 @@ export interface ProductItem {
   naverProductNo: string;
   cafe24ProductNo: string;
   bunjangExportedAt: string;
+  /** 4대 오픈마켓 오토 업로더(PC 헬퍼) 원장 PID (미등록 시 '', 삭제 완료 시 'd_...' 또는 '') */
+  bunjangPid?: string;
+  joongnaPid?: string;
+  fruitsPid?: string;
+  charanPid?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -370,4 +375,104 @@ export interface FittingStatusResponse {
   };
   userRole: UserRole;
   fittingCredits: number;
+}
+
+// ============================================================================
+// 4대 오픈마켓 오토 업로더 & PC 헬퍼 연동 공유 스키마
+// ============================================================================
+
+export type AutoUploadMarket = 'bunjang' | 'joongna' | 'fruits' | 'charan';
+export type AutoUploadAction = 'upload' | 'bump' | 'delete' | 'update_price';
+export type FruitsUploadMode = 'web' | 'ldplayer';
+
+export interface NormalizedMarketPayload {
+  productId: number;
+  seqNum: number;
+  /** 중복방지 원장 슬롯 키 (예: "prod_12") */
+  slotKey: string;
+  /** 사용자가 직접 지정한 관리품번 (미입력 시 '') */
+  warehouseCode: string;
+  /** 번장·중고나라·후르츠 웹 제목 접미어용 코드 (includeCodeInTitle !== false && warehouseCode ? warehouseCode : '') */
+  titleCode: string;
+  /** 차란·후르츠 앱(LDPlayer main.exe) 전용 필수 검증 코드 (warehouseCode || String(seqNum)) */
+  appRequiredCode: string;
+  /** 순수 원본 상품명 ((No-...) 제거본) */
+  baseTitle: string;
+  /** 마켓별 최종 기입 제목 (번장 40자, 중고나라 40자, 후르츠 50자, 차란 50자 규격 반영) */
+  titlesByMarket: Record<AutoUploadMarket, string>;
+  price: number;
+  brand: string;
+  category: string;
+  categoriesSplit: string[];
+  /** 마켓 매퍼 호환 성별 ('여성' | '남성') 및 원본 타겟군 */
+  gender: '여성' | '남성';
+  targetGroup: TargetGroup;
+  size: string;
+  realSize: string;
+  color: string;
+  material: string;
+  styleCode: string;
+  /** 구제핏 원본 상태값 ('새상품' | '사용감 없음' | '사용감 적음' | '사용감 많음') */
+  condition: string;
+  /** 마켓별 정규화 상태 라벨 */
+  conditionsByMarket: {
+    bunjang: '새상품(미사용)' | '사용감 없음' | '사용감 적음' | '사용감 많음';
+    joongna: '새상품' | '중고';
+    fruits: '새상품' | '아주 좋은 상태' | '약간의 사용감' | '사용감 있음';
+    charan: string;
+  };
+  description: string;
+  hashtags: string;
+  /** R2 공개 이미지 URL 배열 (product.images 순서 100% 보존: 1번 모델착샷/누끼 -> 원본 -> 디테일컷) */
+  imageUrls: string[];
+  existingPids: {
+    bunjangPid: string;
+    joongnaPid: string;
+    fruitsPid: string;
+    charanPid: string;
+  };
+}
+
+export interface PcHelperMarketSessionState {
+  bunjang: 'logged_in' | 'logged_out' | 'unknown';
+  joongna: 'logged_in' | 'logged_out' | 'unknown';
+  fruits: 'logged_in' | 'logged_out' | 'unknown';
+  charan: 'ready' | 'ldplayer_off' | 'unknown';
+}
+
+export interface PcHelperJobItemResult {
+  productId: number;
+  seqNum: number;
+  warehouseCode: string;
+  productName: string;
+  status: 'pending' | 'running' | 'success' | 'failed' | 'skipped';
+  pid?: string;
+  error?: string;
+  updatedAt: string;
+}
+
+export interface PcHelperJob {
+  id: number;
+  userId: number;
+  market: AutoUploadMarket;
+  action: AutoUploadAction;
+  fruitsMode?: FruitsUploadMode;
+  status: 'queued' | 'running' | 'completed' | 'cancelled' | 'failed';
+  items: PcHelperJobItemResult[];
+  payloads: NormalizedMarketPayload[];
+  logs: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PcHelperStatusResponse {
+  success: boolean;
+  connected: boolean;
+  lastHeartbeatAt: string;
+  helperVersion: string;
+  pcName: string;
+  sessions: PcHelperMarketSessionState;
+  downloadUrl: string;
+  installerVersion: string;
+  activeJobs: PcHelperJob[];
 }

@@ -13,6 +13,7 @@ import { AuthPage } from './pages/AuthPage';
 import { WorkspaceLayout, type StudioMenuKey } from './components/WorkspaceLayout';
 import { ProductListPage } from './pages/ProductListPage';
 import { ChannelExportPage } from './pages/ChannelExportPage';
+import { PcHelperPage } from './pages/PcHelperPage';
 import { ShippingPage } from './pages/ShippingPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { AdminPage } from './pages/AdminPage';
@@ -159,12 +160,29 @@ function RootController() {
 
   if (!user) {
     return (
-      <AuthPage
-        onAuthenticated={(u) => {
-          setUser(u);
-          void loadFullData();
-        }}
-      />
+      <Routes>
+        <Route
+          path="/download"
+          element={
+            <div className="min-h-screen bg-slate-50 p-4 sm:p-8">
+              <div className="max-w-4xl mx-auto">
+                <PcHelperPage products={[]} onRefresh={() => {}} publicDownloadOnly />
+              </div>
+            </div>
+          }
+        />
+        <Route
+          path="*"
+          element={
+            <AuthPage
+              onAuthenticated={(u) => {
+                setUser(u);
+                void loadFullData();
+              }}
+            />
+          }
+        />
+      </Routes>
     );
   }
 
@@ -172,6 +190,16 @@ function RootController() {
 
   return (
     <Routes>
+      <Route
+        path="/download"
+        element={
+          <div className="min-h-screen bg-slate-50 p-4 sm:p-8">
+            <div className="max-w-4xl mx-auto">
+              <PcHelperPage products={[]} onRefresh={() => {}} publicDownloadOnly />
+            </div>
+          </div>
+        }
+      />
       <Route
         path="/m"
         element={
@@ -225,6 +253,13 @@ function RootController() {
                   products={products}
                   onRefreshUser={() => void loadFullData()}
                   onRefreshProducts={() => void loadFullData()}
+                  onNavigatePcHelper={() => setActiveMenu('pc_helper')}
+                />
+              )}
+              {activeMenu === 'pc_helper' && (
+                <PcHelperPage
+                  products={products}
+                  onRefresh={() => void loadFullData()}
                 />
               )}
               {activeMenu === 'shipping' && (

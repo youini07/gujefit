@@ -1,0 +1,68 @@
+{
+  "name": "gujefit-pc-helper",
+  "version": "1.0.0",
+  "private": true,
+  "description": "구제핏(GUJEFIT) 4대 오픈마켓(번개장터·중고나라·후르츠패밀리·차란) 자동 등록 PC 헬퍼",
+  "author": "GUJEFIT",
+  "main": "dist/main.js",
+  "type": "commonjs",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "npm run build && electron .",
+    "dist": "npm run build && electron-builder --win nsis --publish never"
+  },
+  "dependencies": {
+    "@google/generative-ai": "^0.24.1",
+    "playwright-core": "^1.51.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.5",
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.0",
+    "typescript": "^5.7.3"
+  },
+  "build": {
+    "appId": "com.gujefit.pchelper",
+    "productName": "Gujefit PC Helper",
+    "directories": {
+      "output": "release"
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "Gujefit-PC-Helper-Setup-${version}.${ext}"
+    },
+    "files": [
+      "dist/**/*",
+      "ui/**/*",
+      "build/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/fruits_categories.json",
+        "to": "fruits_categories.json"
+      },
+      {
+        "from": "resources/python/dist/main.exe",
+        "to": "python/dist/main.exe"
+      },
+      {
+        "from": "resources/python/charan_direct_sale_template.png",
+        "to": "python/charan_direct_sale_template.png"
+      }
+    ],
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://img.gujefit.com/releases"
+      }
+    ]
+  }
+}

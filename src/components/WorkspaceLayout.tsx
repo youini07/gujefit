@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Package,
   Share2,
+  Monitor,
   Truck,
   Settings,
   Shield,
@@ -14,7 +15,7 @@ import {
 } from 'lucide-react';
 import { BRAND_NAME, type UserProfile } from '../../shared/types';
 
-export type StudioMenuKey = 'products' | 'channels' | 'shipping' | 'settings' | 'admin';
+export type StudioMenuKey = 'products' | 'channels' | 'pc_helper' | 'shipping' | 'settings' | 'admin';
 
 interface WorkspaceLayoutProps {
   user: UserProfile;
@@ -55,6 +56,11 @@ export function WorkspaceLayout({
       key: 'channels',
       label: '채널 연동 · 엑셀 출력',
       icon: <Share2 className="w-4 h-4" />,
+    },
+    {
+      key: 'pc_helper',
+      label: '오토 업로더 · PC 헬퍼',
+      icon: <Monitor className="w-4 h-4" />,
     },
     {
       key: 'shipping',

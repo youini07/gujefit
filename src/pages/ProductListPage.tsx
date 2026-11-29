@@ -1,19 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
-  Search,
-  FileSpreadsheet,
-  Upload,
-  Trash2,
-  Edit3,
-  CheckCircle2,
-  RefreshCw,
-  RotateCcw,
-  Plus,
-  LayoutGrid,
-  List,
-  Package,
-  Image as ImageIcon,
-  UserCheck,
+  Search, FileSpreadsheet, Upload, Trash2, Edit3, CheckCircle2, RefreshCw,
+  RotateCcw, Plus, LayoutGrid, List, Package, Image as ImageIcon, UserCheck,
 } from 'lucide-react';
 import { apiDownloadFile, apiFetch } from '../lib/api';
 import type { ProductItem, ProductStatus } from '../../shared/types';
@@ -32,15 +20,25 @@ interface ProductListPageProps {
   onFittingProduct: (product: ProductItem) => void;
 }
 
+const isActivePid = (raw?: string) => {
+  const pid = (raw || '').trim();
+  return Boolean(pid && pid !== '삭제됨' && pid !== '미등록' && !/^d/i.test(pid));
+};
+
+// 구제로 및 4대 오픈마켓에 실제 등록된 채널 배지 목록을 반환합니다.
+function getRegisteredChannels(p: ProductItem): string[] {
+  const list: string[] = [];
+  if (p.gujeroStatus === '등록완료') list.push('구제로');
+  if (isActivePid(p.bunjangPid)) list.push('번장');
+  if (isActivePid(p.joongnaPid)) list.push('중고나라');
+  if (isActivePid(p.fruitsPid)) list.push('후르츠');
+  if (isActivePid(p.charanPid)) list.push('차란');
+  return list;
+}
+
 export function ProductListPage({
-  products,
-  analyzingCount,
-  viewMode,
-  onChangeViewMode,
-  onRefresh,
-  onOpenUploadModal,
-  onEditProduct,
-  onFittingProduct,
+  products, analyzingCount, viewMode, onChangeViewMode, onRefresh,
+  onOpenUploadModal, onEditProduct, onFittingProduct,
 }: ProductListPageProps) {
   const toast = useToast();
   const [statusFilter, setStatusFilter] = useState<'onsale' | 'sold' | 'all'>('onsale');
@@ -49,6 +47,7 @@ export function ProductListPage({
   const [codeDrafts, setCodeDrafts] = useState<Record<number, string>>({});
   const [priceDrafts, setPriceDrafts] = useState<Record<number, string>>({});
   const [uploadingGujero, setUploadingGujero] = useState(false);
+  const [deletingGujero, setDeletingGujero] = useState(false);
   const [galleryProduct, setGalleryProduct] = useState<ProductItem | null>(null);
 
   const formatProductLabel = (p: ProductItem) =>
@@ -179,15 +178,31 @@ export function ProductListPage({
     }
   };
 
+  // 선택한 상품을 구제로 입점몰에서 일괄 삭제하고 상태를 동기화합니다.
+  const handleBulkGujeroDelete = async () => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0 || deletingGujero) return;
+    if (!window.confirm(`선택한 ${ids.length}개 상품을 구제로에서 삭제하시겠습니까?`)) return;
+    setDeletingGujero(true);
+    try {
+      const res = await apiFetch<{ message: string }>('/api/platforms/gujero/delete', {
+        method: 'POST', body: JSON.stringify({ productIds: ids }),
+      });
+      toast.success('구제로 삭제 완료', res.message);
+      onRefresh();
+    } catch (err: any) {
+      toast.error('구제로 삭제 실패', err?.message);
+    } finally {
+      setDeletingGujero(false);
+    }
+  };
+
   const handleBulkDelete = async () => {
     const ids = Array.from(selectedIds);
     if (ids.length === 0) return;
     if (!window.confirm(`선택한 ${ids.length}개 상품을 삭제하시겠습니까?`)) return;
     try {
-      await apiFetch('/api/products/bulk-delete', {
-        method: 'POST',
-        body: JSON.stringify({ productIds: ids }),
-      });
+      await apiFetch('/api/products/bulk-delete', { method: 'POST', body: JSON.stringify({ productIds: ids }) });
       setSelectedIds(new Set());
       toast.success(`${ids.length}개 상품이 삭제되었습니다.`);
       onRefresh();
@@ -211,54 +226,22 @@ export function ProductListPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* 뷰 전환 토글: 스튜디오 상세뷰 vs 컴팩트 테이블뷰 */}
           <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1">
-            <button
-              type="button"
-              onClick={() => onChangeViewMode('studio')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-extrabold flex items-center gap-1.5 transition cursor-pointer ${
-                viewMode === 'studio'
-                  ? 'bg-white text-slate-900 shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <LayoutGrid className="w-3.5 h-3.5" />
-              <span>스튜디오 뷰</span>
+            <button type="button" onClick={() => onChangeViewMode('studio')} className={`px-3 py-1.5 rounded-lg text-xs font-extrabold flex items-center gap-1.5 transition cursor-pointer ${viewMode === 'studio' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}>
+              <LayoutGrid className="w-3.5 h-3.5" /><span>스튜디오 뷰</span>
             </button>
-            <button
-              type="button"
-              onClick={() => onChangeViewMode('table')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-extrabold flex items-center gap-1.5 transition cursor-pointer ${
-                viewMode === 'table'
-                  ? 'bg-white text-slate-900 shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <List className="w-3.5 h-3.5" />
-              <span>테이블 뷰</span>
+            <button type="button" onClick={() => onChangeViewMode('table')} className={`px-3 py-1.5 rounded-lg text-xs font-extrabold flex items-center gap-1.5 transition cursor-pointer ${viewMode === 'table' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}>
+              <List className="w-3.5 h-3.5" /><span>테이블 뷰</span>
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void handleQuickExcelExport('bunjang')}
-            className="px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-xs font-bold text-slate-800 flex items-center gap-1.5 shadow-2xs cursor-pointer"
-          >
+          <button type="button" onClick={() => void handleQuickExcelExport('bunjang')} className="px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-xs font-bold text-slate-800 flex items-center gap-1.5 shadow-2xs cursor-pointer">
             <FileSpreadsheet className="w-4 h-4 text-rose-600" />
             <span>번개장터 엑셀 {selectedIds.size > 0 ? `(${selectedIds.size})` : '(전체)'}</span>
           </button>
-          <button
-            type="button"
-            disabled={uploadingGujero}
-            onClick={() => void handleQuickGujeroUpload()}
-            className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-          >
+          <button type="button" disabled={uploadingGujero} onClick={() => void handleQuickGujeroUpload()} className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer">
             <Upload className="w-4 h-4 text-emerald-400" />
-            <span>
-              {uploadingGujero
-                ? '구제로 전송 중...'
-                : `구제로 업로드 ${selectedIds.size > 0 ? `(${selectedIds.size})` : ''}`}
-            </span>
+            <span>{uploadingGujero ? '구제로 전송 중...' : `구제로 업로드 ${selectedIds.size > 0 ? `(${selectedIds.size})` : ''}`}</span>
           </button>
         </div>
       </div>
@@ -271,29 +254,31 @@ export function ProductListPage({
             { key: 'sold', label: `판매완료 (${soldCount})` },
             { key: 'all', label: `전체 (${products.length})` },
           ].map((tab) => (
-            <button
-              key={tab.key}
-              type="button"
-              onClick={() => setStatusFilter(tab.key as any)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
-                statusFilter === tab.key
-                  ? 'bg-slate-900 text-white'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
-            >
+            <button key={tab.key} type="button" onClick={() => setStatusFilter(tab.key as any)} className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${statusFilter === tab.key ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>
               {tab.label}
             </button>
           ))}
 
           {selectedIds.size > 0 && (
-            <button
-              type="button"
-              onClick={() => void handleBulkDelete()}
-              className="ml-2 px-3 py-1.5 rounded-xl bg-rose-50 text-rose-600 hover:bg-rose-100 text-xs font-bold flex items-center gap-1 cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>선택 삭제 ({selectedIds.size})</span>
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={deletingGujero}
+                onClick={() => void handleBulkGujeroDelete()}
+                className="ml-2 px-3 py-1.5 rounded-xl bg-white border border-rose-200 text-rose-600 hover:bg-rose-50 disabled:opacity-60 text-xs font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>구제로 삭제 ({selectedIds.size})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleBulkDelete()}
+                className="px-3 py-1.5 rounded-xl bg-rose-50 text-rose-600 hover:bg-rose-100 text-xs font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>선택 삭제 ({selectedIds.size})</span>
+              </button>
+            </>
           )}
         </div>
 
@@ -446,6 +431,11 @@ export function ProductListPage({
                             </span>
                           )}
                           <span className="text-[11px] text-slate-500">{p.category}</span>
+                          {getRegisteredChannels(p).map((ch) => (
+                            <span key={ch} className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold">
+                              {ch}
+                            </span>
+                          ))}
                         </div>
                         <div
                           onClick={() => onEditProduct(p)}

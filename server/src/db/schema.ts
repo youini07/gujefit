@@ -67,6 +67,7 @@ export async function initPostgresSchema(): Promise<void> {
       custom_code_rule TEXT DEFAULT '',
       market_footer_text TEXT DEFAULT '',
       kakao_id VARCHAR(64) DEFAULT '',
+      pc_helper_pair_token VARCHAR(120) DEFAULT '',
       is_suspended BOOLEAN DEFAULT false,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
@@ -120,6 +121,10 @@ export async function initPostgresSchema(): Promise<void> {
       naver_product_no VARCHAR(100) DEFAULT '',
       cafe24_product_no VARCHAR(100) DEFAULT '',
       bunjang_exported_at VARCHAR(60) DEFAULT '',
+      bunjang_pid VARCHAR(100) DEFAULT '',
+      joongna_pid VARCHAR(100) DEFAULT '',
+      fruits_pid VARCHAR(100) DEFAULT '',
+      charan_pid VARCHAR(100) DEFAULT '',
       style_code VARCHAR(120) DEFAULT '',
       price_research_json TEXT DEFAULT '',
       include_code_in_title BOOLEAN DEFAULT true,
@@ -209,6 +214,22 @@ export async function initPostgresSchema(): Promise<void> {
     );
 
     CREATE INDEX IF NOT EXISTS idx_ai_token_usage_user_created ON ai_token_usage(user_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS pc_helper_jobs (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+      market VARCHAR(30) DEFAULT 'bunjang',
+      action VARCHAR(30) DEFAULT 'upload',
+      fruits_mode VARCHAR(20) DEFAULT 'web',
+      status VARCHAR(30) DEFAULT 'queued',
+      items_json TEXT DEFAULT '[]',
+      payloads_json TEXT DEFAULT '[]',
+      logs_json TEXT DEFAULT '[]',
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_pc_helper_jobs_user_created ON pc_helper_jobs(user_id, created_at DESC);
   `);
 
   // 기존 운영 PostgreSQL 테이블에 신규 컬럼을 무중단으로 보강 (이미 존재하는 컬럼은 안전하게 건너뜀)
@@ -242,6 +263,18 @@ export async function initPostgresSchema(): Promise<void> {
   await queryPg(
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS kakao_id VARCHAR(64) DEFAULT '';
      CREATE INDEX IF NOT EXISTS idx_users_kakao_id ON users(kakao_id);`
+  ).catch(() => {});
+
+  // 4대 오픈마켓 PID(번장·중고나라·후르츠·차란) 및 PC 헬퍼 페어링 토큰 무중단 마이그레이션
+  await queryPg(
+    `ALTER TABLE products
+       ADD COLUMN IF NOT EXISTS bunjang_pid VARCHAR(100) DEFAULT '',
+       ADD COLUMN IF NOT EXISTS joongna_pid VARCHAR(100) DEFAULT '',
+       ADD COLUMN IF NOT EXISTS fruits_pid VARCHAR(100) DEFAULT '',
+       ADD COLUMN IF NOT EXISTS charan_pid VARCHAR(100) DEFAULT '';
+     ALTER TABLE users
+       ADD COLUMN IF NOT EXISTS pc_helper_pair_token VARCHAR(120) DEFAULT '';
+     CREATE INDEX IF NOT EXISTS idx_users_pc_helper_pair_token ON users(pc_helper_pair_token);`
   ).catch(() => {});
 
   // 보호된 슈퍼관리자 아이디(youini07 등) 및 대표님 카카오 통합 계정(kakao_id = '5126425441')이
@@ -319,6 +352,10 @@ export async function initPostgresSchema(): Promise<void> {
       await queryPg('UPDATE ai_token_usage SET user_id = $1, username = $2 WHERE user_id = $3', [
         masterId,
         masterUsername,
+        dupId,
+      ]);
+      await queryPg('UPDATE pc_helper_jobs SET user_id = $1 WHERE user_id = $2', [
+        masterId,
         dupId,
       ]);
 

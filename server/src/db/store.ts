@@ -15,9 +15,15 @@ import {
   type AdminUsersSummary,
   type AdminUserUsageStats,
   type ArchivedFittingModel,
+  type AutoUploadAction,
+  type AutoUploadMarket,
   type CustomerRecord,
   type ExternalPlatformKey,
+  type FruitsUploadMode,
   type GarmentVolumeTier,
+  type NormalizedMarketPayload,
+  type PcHelperJob,
+  type PcHelperJobItemResult,
   type PlatformConnectionConfig,
   type PriceResearchResult,
   type ProductImageItem,
@@ -41,6 +47,7 @@ export { getProtectedSuperAdminUsernames, isProtectedSuperAdminUsername };
 export interface StoredUserRecord extends UserProfile {
   passwordHash: string;
   kakaoId?: string;
+  pcHelperPairToken?: string;
 }
 
 export interface CreditLogRecord {
@@ -73,6 +80,7 @@ interface LocalDbFileShape {
     archive: number;
     creditLog: number;
     tokenLog: number;
+    pcHelperJob: number;
   };
   users: StoredUserRecord[];
   creditLogs: CreditLogRecord[];
@@ -82,6 +90,7 @@ interface LocalDbFileShape {
   platformConnections: Array<{ userId: number } & PlatformConnectionConfig>;
   modelArchives: ArchivedFittingModel[];
   tokenLogs: TokenUsageRecord[];
+  pcHelperJobs: PcHelperJob[];
 }
 
 // 고객별 카탈로그 변경 타임스탬프 (Railway Egress 80% 절감용 조건부 폴링 기준값)
@@ -233,29 +242,42 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
           archive: 0,
           creditLog: 0,
           tokenLog: 0,
+          pcHelperJob: 0,
         };
       }
       if (!Array.isArray(parsed.creditLogs)) parsed.creditLogs = [];
       if (!Array.isArray(parsed.tokenLogs)) parsed.tokenLogs = [];
       if (!Array.isArray(parsed.customers)) parsed.customers = [];
-      // 구버전 로컬 JSON 파일에 customers / seq.customer가 누락되어 있어도 무중단 자동 보정합니다.
+      if (!Array.isArray(parsed.pcHelperJobs)) parsed.pcHelperJobs = [];
+      // 구버전 로컬 JSON 파일에 customers / pcHelperJobs 시퀀스가 누락되어 있어도 무중단 자동 보정합니다.
       if (typeof parsed.seq.customer !== 'number' || !Number.isFinite(parsed.seq.customer)) {
         parsed.seq.customer = parsed.customers.reduce(
           (acc, c) => Math.max(acc, Number(c?.id || 0)),
           0
         );
       }
+      if (typeof parsed.seq.pcHelperJob !== 'number' || !Number.isFinite(parsed.seq.pcHelperJob)) {
+        parsed.seq.pcHelperJob = parsed.pcHelperJobs.reduce(
+          (acc, j) => Math.max(acc, Number(j?.id || 0)),
+          0
+        );
+      }
       if (Array.isArray(parsed.users)) {
         for (const u of parsed.users) {
           if (typeof u.kakaoId !== 'string') u.kakaoId = '';
+          if (typeof u.pcHelperPairToken !== 'string') u.pcHelperPairToken = '';
         }
       }
-      // 구버전 로컬 JSON 상품 레코드에 신규 필드(styleCode·priceResearch·includeCodeInTitle)가 없어도 안전하게 보정합니다.
+      // 구버전 로컬 JSON 상품 레코드에 신규 필드(styleCode·priceResearch·includeCodeInTitle·4대 마켓 PID)가 없어도 안전하게 보정합니다.
       if (Array.isArray(parsed.products)) {
         for (const p of parsed.products) {
           if (typeof p.styleCode !== 'string') p.styleCode = '';
           if (p.priceResearch === undefined) p.priceResearch = null;
           if (typeof p.includeCodeInTitle !== 'boolean') p.includeCodeInTitle = true;
+          if (typeof p.bunjangPid !== 'string') p.bunjangPid = '';
+          if (typeof p.joongnaPid !== 'string') p.joongnaPid = '';
+          if (typeof p.fruitsPid !== 'string') p.fruitsPid = '';
+          if (typeof p.charanPid !== 'string') p.charanPid = '';
         }
       }
       localDbMemory = parsed;
@@ -269,7 +291,16 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
   const adminPwHash = bcrypt.hashSync(process.env.ADMIN_PASSWORD || 'admin1234!', 10);
   const nowIso = new Date().toISOString();
   localDbMemory = {
-    seq: { user: 1, product: 0, order: 0, customer: 0, archive: 0, creditLog: 0, tokenLog: 0 },
+    seq: {
+      user: 1,
+      product: 0,
+      order: 0,
+      customer: 0,
+      archive: 0,
+      creditLog: 0,
+      tokenLog: 0,
+      pcHelperJob: 0,
+    },
     users: [
       {
         id: 1,
@@ -289,6 +320,7 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
         customCodeRule: '',
         marketFooterText: '',
         kakaoId: '',
+        pcHelperPairToken: '',
         isSuspended: false,
         createdAt: nowIso,
       },
@@ -300,6 +332,7 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
     platformConnections: [],
     modelArchives: [],
     tokenLogs: [],
+    pcHelperJobs: [],
   };
   persistLocalDb();
   return localDbMemory;
@@ -334,6 +367,7 @@ function mapPgRowToUser(row: any): StoredUserRecord {
     customCodeRule: String(row.custom_code_rule || ''),
     marketFooterText: String(row.market_footer_text || ''),
     kakaoId: String(row.kakao_id || ''),
+    pcHelperPairToken: String(row.pc_helper_pair_token || ''),
     isSuspended: Boolean(row.is_suspended),
     createdAt: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString(),
   };
@@ -341,10 +375,11 @@ function mapPgRowToUser(row: any): StoredUserRecord {
 
 /**
  * 클라이언트에 내려줄 공개 사용자 프로필을 반환합니다.
- * - 비밀번호 해시와 카카오 고유 식별자 원문(`kakaoId`)은 제거하고, 연동 여부(`kakaoLinked`)만 제공합니다.
+ * - 비밀번호 해시, 카카오 고유 식별자 원문(`kakaoId`), PC 헬퍼 페어링 토큰 원문(`pcHelperPairToken`)은 제거하고
+ *   연동 여부(`kakaoLinked`)만 노출해 시크릿 유출을 차단합니다.
  */
 export function stripUserSecret(u: StoredUserRecord): UserProfile {
-  const { passwordHash: _pw, kakaoId, ...publicProfile } = u;
+  const { passwordHash: _pw, kakaoId, pcHelperPairToken: _pairToken, ...publicProfile } = u;
   return {
     ...publicProfile,
     kakaoLinked: Boolean(kakaoId && kakaoId.trim()),
@@ -386,7 +421,7 @@ function serializePriceResearch(value: PriceResearchResult | null | undefined): 
 }
 
 /**
- * 구버전 로컬 JSON 상품 레코드에 신규 필드(styleCode, priceResearch, includeCodeInTitle)가 누락된 경우
+ * 구버전 로컬 JSON 상품 레코드에 신규 필드(styleCode, priceResearch, includeCodeInTitle, 4대 마켓 PID)가 누락된 경우
  * PostgreSQL 응답과 100% 동일한 스키마로 읽히도록 안전 정규화합니다.
  */
 function normalizeLocalProduct(product: ProductItem): ProductItem {
@@ -395,6 +430,10 @@ function normalizeLocalProduct(product: ProductItem): ProductItem {
     includeCodeInTitle: product.includeCodeInTitle !== false,
     styleCode: typeof product.styleCode === 'string' ? product.styleCode : '',
     priceResearch: parsePriceResearchJson(product.priceResearch),
+    bunjangPid: typeof product.bunjangPid === 'string' ? product.bunjangPid : '',
+    joongnaPid: typeof product.joongnaPid === 'string' ? product.joongnaPid : '',
+    fruitsPid: typeof product.fruitsPid === 'string' ? product.fruitsPid : '',
+    charanPid: typeof product.charanPid === 'string' ? product.charanPid : '',
   };
 }
 
@@ -448,8 +487,96 @@ function mapPgRowToProduct(row: any): ProductItem {
     naverProductNo: String(row.naver_product_no || ''),
     cafe24ProductNo: String(row.cafe24_product_no || ''),
     bunjangExportedAt: String(row.bunjang_exported_at || ''),
+    bunjangPid: String(row.bunjang_pid || ''),
+    joongnaPid: String(row.joongna_pid || ''),
+    fruitsPid: String(row.fruits_pid || ''),
+    charanPid: String(row.charan_pid || ''),
     createdAt: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString(),
     updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : new Date().toISOString(),
+  };
+}
+
+/**
+ * PostgreSQL pc_helper_jobs 행을 공유 PcHelperJob 스키마로 안전 복원합니다.
+ */
+function mapPgRowToPcHelperJob(row: any): PcHelperJob {
+  let items: PcHelperJobItemResult[] = [];
+  let payloads: NormalizedMarketPayload[] = [];
+  let logs: string[] = [];
+  try {
+    const parsed = JSON.parse(String(row.items_json || '[]'));
+    if (Array.isArray(parsed)) items = parsed;
+  } catch {
+    items = [];
+  }
+  try {
+    const parsed = JSON.parse(String(row.payloads_json || '[]'));
+    if (Array.isArray(parsed)) payloads = parsed;
+  } catch {
+    payloads = [];
+  }
+  try {
+    const parsed = JSON.parse(String(row.logs_json || '[]'));
+    if (Array.isArray(parsed)) logs = parsed.map((line) => String(line));
+  } catch {
+    logs = [];
+  }
+
+  const nowIso = new Date().toISOString();
+  const rawMarket = String(row.market || 'bunjang');
+  const market: AutoUploadMarket =
+    rawMarket === 'joongna' || rawMarket === 'fruits' || rawMarket === 'charan'
+      ? rawMarket
+      : 'bunjang';
+  const rawAction = String(row.action || 'upload');
+  const action: AutoUploadAction =
+    rawAction === 'bump' || rawAction === 'delete' || rawAction === 'update_price'
+      ? rawAction
+      : 'upload';
+  const fruitsMode: FruitsUploadMode = row.fruits_mode === 'ldplayer' ? 'ldplayer' : 'web';
+  const rawStatus = String(row.status || 'queued');
+  const status: PcHelperJob['status'] =
+    rawStatus === 'running' ||
+    rawStatus === 'completed' ||
+    rawStatus === 'cancelled' ||
+    rawStatus === 'failed'
+      ? rawStatus
+      : 'queued';
+
+  return {
+    id: Number(row.id),
+    userId: Number(row.user_id),
+    market,
+    action,
+    fruitsMode,
+    status,
+    items,
+    payloads,
+    logs,
+    createdAt: row.created_at ? new Date(row.created_at).toISOString() : nowIso,
+    updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : nowIso,
+  };
+}
+
+/**
+ * 로컬 JSON 작업 레코드를 외부 참조 오염 없이 복사해 반환합니다.
+ */
+function cloneLocalPcHelperJob(job: PcHelperJob): PcHelperJob {
+  return {
+    ...job,
+    fruitsMode: job.fruitsMode === 'ldplayer' ? 'ldplayer' : 'web',
+    items: Array.isArray(job.items) ? job.items.map((it) => ({ ...it })) : [],
+    payloads: Array.isArray(job.payloads)
+      ? job.payloads.map((pl) => ({
+          ...pl,
+          titlesByMarket: { ...pl.titlesByMarket },
+          categoriesSplit: [...pl.categoriesSplit],
+          conditionsByMarket: { ...pl.conditionsByMarket },
+          imageUrls: [...pl.imageUrls],
+          existingPids: { ...pl.existingPids },
+        }))
+      : [],
+    logs: Array.isArray(job.logs) ? [...job.logs] : [],
   };
 }
 
@@ -703,6 +830,7 @@ export const dbStore = {
       customCodeRule: '',
       marketFooterText: '',
       kakaoId: '',
+      pcHelperPairToken: '',
       isSuspended: false,
       createdAt: nowIso,
     };
@@ -947,6 +1075,7 @@ export const dbStore = {
       customCodeRule: '',
       marketFooterText: '',
       kakaoId: cleanKakaoId,
+      pcHelperPairToken: '',
       isSuspended: false,
       createdAt: nowIso,
     };
@@ -1209,6 +1338,9 @@ export const dbStore = {
       );
       db.customers = (db.customers || []).filter(
         (c) => !removableOtherIdSet.has(c.userId)
+      );
+      db.pcHelperJobs = (db.pcHelperJobs || []).filter(
+        (j) => !removableOtherIdSet.has(j.userId)
       );
     }
 
@@ -1673,6 +1805,10 @@ export const dbStore = {
       naverProductNo: '',
       cafe24ProductNo: '',
       bunjangExportedAt: '',
+      bunjangPid: '',
+      joongnaPid: '',
+      fruitsPid: '',
+      charanPid: '',
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -1753,6 +1889,22 @@ export const dbStore = {
         patch.priceResearch !== undefined
           ? patch.priceResearch
           : existing.priceResearch ?? null,
+      bunjangPid:
+        patch.bunjangPid !== undefined
+          ? String(patch.bunjangPid ?? '').trim().slice(0, 100)
+          : String(existing.bunjangPid || ''),
+      joongnaPid:
+        patch.joongnaPid !== undefined
+          ? String(patch.joongnaPid ?? '').trim().slice(0, 100)
+          : String(existing.joongnaPid || ''),
+      fruitsPid:
+        patch.fruitsPid !== undefined
+          ? String(patch.fruitsPid ?? '').trim().slice(0, 100)
+          : String(existing.fruitsPid || ''),
+      charanPid:
+        patch.charanPid !== undefined
+          ? String(patch.charanPid ?? '').trim().slice(0, 100)
+          : String(existing.charanPid || ''),
       thumbnailUrl:
         patch.thumbnailUrl !== undefined
           ? patch.thumbnailUrl
@@ -1802,8 +1954,12 @@ export const dbStore = {
            style_code = $35,
            price_research_json = $36,
            include_code_in_title = $37,
+           bunjang_pid = $38,
+           joongna_pid = $39,
+           fruits_pid = $40,
+           charan_pid = $41,
            updated_at = CURRENT_TIMESTAMP
-         WHERE id = $38 AND user_id = $39
+         WHERE id = $42 AND user_id = $43
          RETURNING *`,
         [
           merged.productCode,
@@ -1843,6 +1999,10 @@ export const dbStore = {
           merged.styleCode || '',
           serializePriceResearch(merged.priceResearch),
           merged.includeCodeInTitle !== false,
+          merged.bunjangPid || '',
+          merged.joongnaPid || '',
+          merged.fruitsPid || '',
+          merged.charanPid || '',
           productId,
           userId,
         ]
@@ -2621,5 +2781,401 @@ export const dbStore = {
     } catch (err) {
       console.warn('[TokenTracker] 기록 생략:', err);
     }
+  },
+
+  // ==================== PC HELPER PAIRING & JOB QUEUE ====================
+  /**
+   * 사용자별 영구 PC 헬퍼 페어링 토큰 조회 또는 재발급
+   * - DB에 영구 저장되므로 Railway 서버 재배포·재시작 후에도 고객 PC 헬퍼의 연결이 끊기지 않습니다.
+   */
+  async getOrCreatePcHelperPairToken(
+    userId: number,
+    regenerate: boolean = false
+  ): Promise<string> {
+    const existing = await this.findUserById(userId);
+    if (!existing) {
+      throw new Error('사용자 계정을 찾을 수 없습니다.');
+    }
+
+    const currentToken = String(existing.pcHelperPairToken || '').trim();
+    if (!regenerate && currentToken.length >= 16) {
+      return currentToken;
+    }
+
+    const nextToken = `gf_pair_${userId}_${crypto.randomBytes(24).toString('hex')}`;
+    if (hasPostgresConfig) {
+      await queryPg('UPDATE users SET pc_helper_pair_token = $1 WHERE id = $2', [
+        nextToken,
+        userId,
+      ]);
+      return nextToken;
+    }
+
+    const db = ensureLocalDbLoaded();
+    const target = db.users.find((u) => u.id === userId);
+    if (!target) {
+      throw new Error('사용자 계정을 찾을 수 없습니다.');
+    }
+    target.pcHelperPairToken = nextToken;
+    persistLocalDb();
+    return nextToken;
+  },
+
+  /**
+   * PC 헬퍼 에이전트가 전송한 Bearer/헤더 페어링 토큰으로 소유자 계정을 조회합니다.
+   */
+  async findUserByPcHelperToken(token: string): Promise<StoredUserRecord | null> {
+    const cleanToken = String(token || '').trim();
+    if (cleanToken.length < 16) return null;
+
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        'SELECT * FROM users WHERE pc_helper_pair_token = $1 LIMIT 1',
+        [cleanToken]
+      );
+      return res.rows[0] ? mapPgRowToUser(res.rows[0]) : null;
+    }
+
+    const db = ensureLocalDbLoaded();
+    return (
+      db.users.find(
+        (u) => Boolean(u.pcHelperPairToken) && u.pcHelperPairToken === cleanToken
+      ) || null
+    );
+  },
+
+  /**
+   * 4대 마켓 원격 작업(업로드·끌어올리기·삭제·가격수정) 큐 레코드 생성
+   */
+  async createPcHelperJob(params: {
+    userId: number;
+    market: AutoUploadMarket;
+    action: AutoUploadAction;
+    fruitsMode?: FruitsUploadMode;
+    items: PcHelperJobItemResult[];
+    payloads: NormalizedMarketPayload[];
+    logs?: string[];
+  }): Promise<PcHelperJob> {
+    const fruitsMode: FruitsUploadMode = params.fruitsMode === 'ldplayer' ? 'ldplayer' : 'web';
+    const initialLogs = Array.isArray(params.logs) ? params.logs.slice(-80) : [];
+
+    if (hasPostgresConfig) {
+      const ins = await queryPg(
+        `INSERT INTO pc_helper_jobs (
+           user_id, market, action, fruits_mode, status,
+           items_json, payloads_json, logs_json
+         )
+         VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7)
+         RETURNING *`,
+        [
+          params.userId,
+          params.market,
+          params.action,
+          fruitsMode,
+          JSON.stringify(params.items || []),
+          JSON.stringify(params.payloads || []),
+          JSON.stringify(initialLogs),
+        ]
+      );
+      // 완료·취소·실패된 오래된 작업 이력은 계정당 최근 50건까지만 유지해 DB 비대화를 방지합니다.
+      await queryPg(
+        `DELETE FROM pc_helper_jobs
+          WHERE user_id = $1
+            AND status IN ('completed', 'cancelled', 'failed')
+            AND id NOT IN (
+              SELECT id FROM pc_helper_jobs
+               WHERE user_id = $1
+               ORDER BY id DESC
+               LIMIT 50
+            )`,
+        [params.userId]
+      ).catch(() => {});
+      return mapPgRowToPcHelperJob(ins.rows[0]);
+    }
+
+    const db = ensureLocalDbLoaded();
+    if (!Array.isArray(db.pcHelperJobs)) db.pcHelperJobs = [];
+    const nowIso = new Date().toISOString();
+    const created: PcHelperJob = {
+      id: ++db.seq.pcHelperJob,
+      userId: params.userId,
+      market: params.market,
+      action: params.action,
+      fruitsMode,
+      status: 'queued',
+      items: (params.items || []).map((it) => ({ ...it })),
+      payloads: (params.payloads || []).map((pl) => ({ ...pl })),
+      logs: [...initialLogs],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    db.pcHelperJobs.push(created);
+
+    const userJobsSorted = db.pcHelperJobs
+      .filter((j) => j.userId === params.userId)
+      .sort((a, b) => b.id - a.id);
+    if (userJobsSorted.length > 50) {
+      const dropIds = new Set(
+        userJobsSorted
+          .slice(50)
+          .filter((j) => j.status === 'completed' || j.status === 'cancelled' || j.status === 'failed')
+          .map((j) => j.id)
+      );
+      if (dropIds.size > 0) {
+        db.pcHelperJobs = db.pcHelperJobs.filter((j) => !dropIds.has(j.id));
+      }
+    }
+
+    persistLocalDb();
+    return cloneLocalPcHelperJob(created);
+  },
+
+  async getPcHelperJobById(userId: number, jobId: number): Promise<PcHelperJob | null> {
+    if (!Number.isInteger(jobId) || jobId <= 0) return null;
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        'SELECT * FROM pc_helper_jobs WHERE id = $1 AND user_id = $2 LIMIT 1',
+        [jobId, userId]
+      );
+      return res.rows[0] ? mapPgRowToPcHelperJob(res.rows[0]) : null;
+    }
+    const db = ensureLocalDbLoaded();
+    const found = (db.pcHelperJobs || []).find((j) => j.id === jobId && j.userId === userId);
+    return found ? cloneLocalPcHelperJob(found) : null;
+  },
+
+  async listPcHelperJobs(userId: number, limit: number = 15): Promise<PcHelperJob[]> {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(Number(limit) || 15)));
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        'SELECT * FROM pc_helper_jobs WHERE user_id = $1 ORDER BY id DESC LIMIT $2',
+        [userId, safeLimit]
+      );
+      return res.rows.map(mapPgRowToPcHelperJob);
+    }
+
+    const db = ensureLocalDbLoaded();
+    return (db.pcHelperJobs || [])
+      .filter((j) => j.userId === userId)
+      .sort((a, b) => b.id - a.id)
+      .slice(0, safeLimit)
+      .map(cloneLocalPcHelperJob);
+  },
+
+  /**
+   * 대기 중인 가장 오래된(FIFO) 작업을 원자적으로 선점하여 'running' 상태로 전환합니다.
+   */
+  async claimNextPcHelperJob(userId: number): Promise<PcHelperJob | null> {
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        `UPDATE pc_helper_jobs
+            SET status = 'running',
+                updated_at = CURRENT_TIMESTAMP
+          WHERE id = (
+            SELECT id FROM pc_helper_jobs
+             WHERE user_id = $1 AND status = 'queued'
+             ORDER BY id ASC
+             FOR UPDATE SKIP LOCKED
+             LIMIT 1
+          )
+          RETURNING *`,
+        [userId]
+      );
+      return res.rows[0] ? mapPgRowToPcHelperJob(res.rows[0]) : null;
+    }
+
+    const db = ensureLocalDbLoaded();
+    const nextQueued = (db.pcHelperJobs || [])
+      .filter((j) => j.userId === userId && j.status === 'queued')
+      .sort((a, b) => a.id - b.id)[0];
+    if (!nextQueued) return null;
+
+    nextQueued.status = 'running';
+    nextQueued.updatedAt = new Date().toISOString();
+    persistLocalDb();
+    return cloneLocalPcHelperJob(nextQueued);
+  },
+
+  /**
+   * PC 헬퍼 에이전트의 상품별 진행 상태·PID·실시간 로그(최근 80줄 유지)·완료 상태를 반영합니다.
+   */
+  async updatePcHelperJobProgress(params: {
+    userId: number;
+    jobId: number;
+    productId?: number;
+    itemStatus?: PcHelperJobItemResult['status'];
+    pid?: string;
+    error?: string;
+    logLine?: string;
+    jobCompleted?: boolean;
+    jobStatus?: PcHelperJob['status'];
+  }): Promise<PcHelperJob | null> {
+    const existing = await this.getPcHelperJobById(params.userId, params.jobId);
+    if (!existing) return null;
+
+    const nowIso = new Date().toISOString();
+    const nextItems = existing.items.map((it) => ({ ...it }));
+    if (
+      typeof params.productId === 'number' &&
+      Number.isInteger(params.productId) &&
+      params.productId > 0 &&
+      params.itemStatus
+    ) {
+      const targetItem = nextItems.find((it) => it.productId === params.productId);
+      if (targetItem) {
+        targetItem.status = params.itemStatus;
+        if (params.pid !== undefined) {
+          targetItem.pid = String(params.pid).trim();
+        }
+        if (params.error !== undefined) {
+          targetItem.error = String(params.error).trim();
+        } else if (params.itemStatus === 'success') {
+          targetItem.error = undefined;
+        }
+        targetItem.updatedAt = nowIso;
+      }
+    }
+
+    let nextLogs = [...existing.logs];
+    if (typeof params.logLine === 'string' && params.logLine.trim()) {
+      const lines = params.logLine
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      nextLogs.push(...lines);
+      if (nextLogs.length > 80) {
+        nextLogs = nextLogs.slice(-80);
+      }
+    }
+
+    let nextStatus: PcHelperJob['status'] = existing.status;
+    if (existing.status === 'cancelled') {
+      // 웹에서 이미 취소된 작업은 에이전트의 지연 보고로 다시 완료/진행 상태로 되살아나지 않도록 고정합니다.
+      nextStatus = 'cancelled';
+    } else if (params.jobStatus) {
+      nextStatus = params.jobStatus;
+    } else if (params.jobCompleted) {
+      const allFailed =
+        nextItems.length > 0 && nextItems.every((item) => item.status === 'failed');
+      nextStatus = allFailed ? 'failed' : 'completed';
+    } else if (existing.status === 'queued') {
+      nextStatus = 'running';
+    }
+
+    if (hasPostgresConfig) {
+      const upd = await queryPg(
+        `UPDATE pc_helper_jobs
+            SET status = $1,
+                items_json = $2,
+                logs_json = $3,
+                updated_at = CURRENT_TIMESTAMP
+          WHERE id = $4 AND user_id = $5
+          RETURNING *`,
+        [
+          nextStatus,
+          JSON.stringify(nextItems),
+          JSON.stringify(nextLogs),
+          params.jobId,
+          params.userId,
+        ]
+      );
+      return upd.rows[0] ? mapPgRowToPcHelperJob(upd.rows[0]) : null;
+    }
+
+    const db = ensureLocalDbLoaded();
+    const target = (db.pcHelperJobs || []).find(
+      (j) => j.id === params.jobId && j.userId === params.userId
+    );
+    if (!target) return null;
+    target.status = nextStatus;
+    target.items = nextItems;
+    target.logs = nextLogs;
+    target.updatedAt = nowIso;
+    persistLocalDb();
+    return cloneLocalPcHelperJob(target);
+  },
+
+  /**
+   * 사용자의 대기 중('queued') 또는 실행 중('running') PC 헬퍼 작업을 중단 처리합니다.
+   */
+  async cancelPcHelperJobs(
+    userId: number,
+    jobId?: number
+  ): Promise<{ cancelledCount: number; cancelledRunningCount: number }> {
+    const cancelLogLine = `[중단] 웹 스튜디오에서 작업 중단을 요청했습니다. (${new Date().toLocaleTimeString('ko-KR', { hour12: false })})`;
+    const validJobId =
+      typeof jobId === 'number' && Number.isInteger(jobId) && jobId > 0 ? jobId : undefined;
+
+    if (hasPostgresConfig) {
+      const targetRes = validJobId
+        ? await queryPg(
+            `SELECT * FROM pc_helper_jobs
+              WHERE user_id = $1 AND id = $2 AND status IN ('queued', 'running')`,
+            [userId, validJobId]
+          )
+        : await queryPg(
+            `SELECT * FROM pc_helper_jobs
+              WHERE user_id = $1 AND status IN ('queued', 'running')`,
+            [userId]
+          );
+
+      let cancelledRunningCount = 0;
+      const nowIso = new Date().toISOString();
+      for (const row of targetRes.rows) {
+        const parsed = mapPgRowToPcHelperJob(row);
+        if (parsed.status === 'running') {
+          cancelledRunningCount += 1;
+        }
+        const updatedItems = parsed.items.map((it) =>
+          it.status === 'pending' || it.status === 'running'
+            ? { ...it, status: 'skipped' as const, updatedAt: nowIso }
+            : it
+        );
+        const updatedLogs = [...parsed.logs, cancelLogLine].slice(-80);
+        await queryPg(
+          `UPDATE pc_helper_jobs
+              SET status = 'cancelled',
+                  items_json = $1,
+                  logs_json = $2,
+                  updated_at = CURRENT_TIMESTAMP
+            WHERE id = $3 AND user_id = $4`,
+          [JSON.stringify(updatedItems), JSON.stringify(updatedLogs), parsed.id, userId]
+        );
+      }
+
+      return {
+        cancelledCount: targetRes.rows.length,
+        cancelledRunningCount,
+      };
+    }
+
+    const db = ensureLocalDbLoaded();
+    const nowIso = new Date().toISOString();
+    let cancelledCount = 0;
+    let cancelledRunningCount = 0;
+
+    for (const job of db.pcHelperJobs || []) {
+      if (job.userId !== userId) continue;
+      if (validJobId && job.id !== validJobId) continue;
+      if (job.status !== 'queued' && job.status !== 'running') continue;
+
+      if (job.status === 'running') {
+        cancelledRunningCount += 1;
+      }
+      job.status = 'cancelled';
+      job.items = (job.items || []).map((it) =>
+        it.status === 'pending' || it.status === 'running'
+          ? { ...it, status: 'skipped', updatedAt: nowIso }
+          : it
+      );
+      job.logs = [...(job.logs || []), cancelLogLine].slice(-80);
+      job.updatedAt = nowIso;
+      cancelledCount += 1;
+    }
+
+    if (cancelledCount > 0) {
+      persistLocalDb();
+    }
+    return { cancelledCount, cancelledRunningCount };
   },
 };
