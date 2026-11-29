@@ -19,6 +19,7 @@ import {
   type ExternalPlatformKey,
   type GarmentVolumeTier,
   type PlatformConnectionConfig,
+  type PriceResearchResult,
   type ProductImageItem,
   type ProductItem,
   type ShippingOrderItem,
@@ -249,6 +250,13 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
           if (typeof u.kakaoId !== 'string') u.kakaoId = '';
         }
       }
+      // 구버전 로컬 JSON 상품 레코드에 2단계 추천가격 필드(styleCode·priceResearch)가 없어도 안전하게 보정합니다.
+      if (Array.isArray(parsed.products)) {
+        for (const p of parsed.products) {
+          if (typeof p.styleCode !== 'string') p.styleCode = '';
+          if (p.priceResearch === undefined) p.priceResearch = null;
+        }
+      }
       localDbMemory = parsed;
       promoteProtectedSuperAdminsInLocalDb(localDbMemory);
       return localDbMemory;
@@ -342,6 +350,52 @@ export function stripUserSecret(u: StoredUserRecord): UserProfile {
   };
 }
 
+/**
+ * PostgreSQL `price_research_json` 문자열 또는 로컬 JSON 객체를 안전하게 PriceResearchResult | null로 복원합니다.
+ * - 손상된 JSON 문자열이 들어와도 상품 목록 전체 조회가 실패하지 않도록 null로 방어합니다.
+ */
+function parsePriceResearchJson(raw: unknown): PriceResearchResult | null {
+  if (!raw) return null;
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as PriceResearchResult;
+  }
+  const text = String(raw).trim();
+  if (!text) return null;
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as PriceResearchResult;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * PriceResearchResult 객체를 PostgreSQL TEXT 컬럼 저장용 JSON 문자열로 직렬화합니다.
+ */
+function serializePriceResearch(value: PriceResearchResult | null | undefined): string {
+  if (!value || typeof value !== 'object') return '';
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * 구버전 로컬 JSON 상품 레코드에 신규 필드(styleCode, priceResearch)가 누락된 경우
+ * PostgreSQL 응답과 100% 동일한 스키마로 읽히도록 안전 정규화합니다.
+ */
+function normalizeLocalProduct(product: ProductItem): ProductItem {
+  return {
+    ...product,
+    styleCode: typeof product.styleCode === 'string' ? product.styleCode : '',
+    priceResearch: parsePriceResearchJson(product.priceResearch),
+  };
+}
+
 function mapPgRowToProduct(row: any): ProductItem {
   let images: ProductImageItem[] = [];
   try {
@@ -364,6 +418,7 @@ function mapPgRowToProduct(row: any): ProductItem {
     color: String(row.color || ''),
     material: String(row.material || ''),
     brand: String(row.brand || ''),
+    styleCode: String(row.style_code || ''),
     authenticity: String(row.authenticity || '정가품모름'),
     category: String(row.category || ''),
     productName: String(row.product_name || ''),
@@ -385,6 +440,7 @@ function mapPgRowToProduct(row: any): ProductItem {
     descTH: String(row.desc_th || ''),
     images,
     thumbnailUrl: String(row.thumbnail_url || images[0]?.url || ''),
+    priceResearch: parsePriceResearchJson(row.price_research_json),
     gujeroStatus: (row.gujero_status as any) || '',
     naverProductNo: String(row.naver_product_no || ''),
     cafe24ProductNo: String(row.cafe24_product_no || ''),
@@ -1533,8 +1589,8 @@ export const dbStore = {
         `INSERT INTO products (
            user_id, username, product_code, seq_num, analysis_status, status,
            product_name, real_size, condition, defect, authenticity, sale_price,
-           images_json, thumbnail_url
-         ) VALUES ($1,$2,$3,$4,'analyzing','onsale',$5,$6,$7,$8,$9,$10,$11,$12)
+           images_json, thumbnail_url, style_code, price_research_json
+         ) VALUES ($1,$2,$3,$4,'analyzing','onsale',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
          RETURNING *`,
         [
           params.userId,
@@ -1549,6 +1605,8 @@ export const dbStore = {
           params.salePrice || 0,
           JSON.stringify(params.images),
           thumb,
+          '',
+          '',
         ]
       );
       markUserCatalogUpdated(params.userId);
@@ -1579,6 +1637,7 @@ export const dbStore = {
       color: '',
       material: '',
       brand: '',
+      styleCode: '',
       authenticity: params.authenticity || '정가품모름',
       category: '',
       productName: `✨ AI 분석 대기 중... (#${tempCode})`,
@@ -1600,6 +1659,7 @@ export const dbStore = {
       descTH: '',
       images: params.images,
       thumbnailUrl: params.images[0]?.url || '',
+      priceResearch: null,
       gujeroStatus: '',
       naverProductNo: '',
       cafe24ProductNo: '',
@@ -1613,6 +1673,20 @@ export const dbStore = {
     return draft;
   },
 
+  /**
+   * 상품 ID만으로 단건 조회 (관리자 권한 확인이 필요한 라우트에서 소유자 검증 전에 사용)
+   */
+  async findProductById(productId: number): Promise<ProductItem | null> {
+    if (!Number.isInteger(productId) || productId <= 0) return null;
+    if (hasPostgresConfig) {
+      const res = await queryPg('SELECT * FROM products WHERE id = $1 LIMIT 1', [productId]);
+      return res.rows[0] ? mapPgRowToProduct(res.rows[0]) : null;
+    }
+    const db = ensureLocalDbLoaded();
+    const found = db.products.find((p) => p.id === productId);
+    return found ? normalizeLocalProduct(found) : null;
+  },
+
   async getProductById(userId: number, productId: number): Promise<ProductItem | null> {
     if (hasPostgresConfig) {
       const res = await queryPg('SELECT * FROM products WHERE id = $1 AND user_id = $2 LIMIT 1', [
@@ -1622,7 +1696,8 @@ export const dbStore = {
       return res.rows[0] ? mapPgRowToProduct(res.rows[0]) : null;
     }
     const db = ensureLocalDbLoaded();
-    return db.products.find((p) => p.id === productId && p.userId === userId) || null;
+    const found = db.products.find((p) => p.id === productId && p.userId === userId);
+    return found ? normalizeLocalProduct(found) : null;
   },
 
   async listProducts(userId: number): Promise<ProductItem[]> {
@@ -1636,7 +1711,8 @@ export const dbStore = {
     const db = ensureLocalDbLoaded();
     return db.products
       .filter((p) => p.userId === userId)
-      .sort((a, b) => b.seqNum - a.seqNum || b.id - a.id);
+      .sort((a, b) => b.seqNum - a.seqNum || b.id - a.id)
+      .map(normalizeLocalProduct);
   },
 
   async updateProduct(
@@ -1650,6 +1726,14 @@ export const dbStore = {
     const merged: ProductItem = {
       ...existing,
       ...patch,
+      styleCode:
+        patch.styleCode !== undefined
+          ? String(patch.styleCode || '').trim().slice(0, 120)
+          : String(existing.styleCode || ''),
+      priceResearch:
+        patch.priceResearch !== undefined
+          ? patch.priceResearch
+          : existing.priceResearch ?? null,
       thumbnailUrl:
         patch.thumbnailUrl !== undefined
           ? patch.thumbnailUrl
@@ -1696,8 +1780,10 @@ export const dbStore = {
            target_group = $32,
            color = $33,
            material = $34,
+           style_code = $35,
+           price_research_json = $36,
            updated_at = CURRENT_TIMESTAMP
-         WHERE id = $35 AND user_id = $36
+         WHERE id = $37 AND user_id = $38
          RETURNING *`,
         [
           merged.productCode,
@@ -1734,6 +1820,8 @@ export const dbStore = {
           merged.targetGroup || '남성',
           merged.color || '',
           merged.material || '',
+          merged.styleCode || '',
+          serializePriceResearch(merged.priceResearch),
           productId,
           userId,
         ]

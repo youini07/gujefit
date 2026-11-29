@@ -108,6 +108,74 @@ export function resetUnavailableGeminiModels(): void {
   unavailableGeminiModels.clear();
 }
 
+export function markGeminiModelUnavailable(modelName: string): void {
+  const clean = String(modelName || '').trim();
+  if (clean) {
+    unavailableGeminiModels.add(clean);
+  }
+}
+
+/**
+ * 케어라벨·세탁택·목택에서 추출한 품번/모델코드 정규화
+ * - AI가 '없음', 'N/A', 단순 의류 사이즈('XL', '100') 등을 채워 넣는 오탐을 차단하고
+ *   검색 가능한 실제 품번 문자열(최대 100자)만 보존합니다.
+ */
+export function sanitizeStyleCode(raw: unknown): string {
+  const cleaned = String(raw ?? '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/^(?:style\s*(?:no|code|#)?|model\s*(?:no|code)?|art\s*(?:no)?|품번|모델코드|모델번호|제품번호)\s*[:：#-]?\s*/i, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  if (!cleaned) return '';
+
+  const lower = cleaned.toLowerCase();
+  const invalidPlaceholders = new Set([
+    '없음',
+    '미확인',
+    '알수없음',
+    '알 수 없음',
+    '모름',
+    '해당없음',
+    '해당 없음',
+    '확인불가',
+    '확인 불가',
+    '식별불가',
+    '식별 불가',
+    '판독불가',
+    '판독 불가',
+    '기재없음',
+    '표기없음',
+    '라벨없음',
+    'none',
+    'null',
+    'undefined',
+    'n/a',
+    'na',
+    'unknown',
+    'not found',
+    'not available',
+    '-',
+    '--',
+  ]);
+  if (invalidPlaceholders.has(lower)) return '';
+
+  // 단순 의류/신발 사이즈 표기만 들어온 경우 품번이 아니므로 제외
+  if (
+    /^(?:xxxs|xxs|xs|s|m|l|xl|xxl|xxxl|2xl|3xl|4xl|free|f|one\s*size|os|80|85|90|95|100|105|110|115|120|220|225|230|235|240|245|250|255|260|265|270|275|280|285|290|295|300)$/i.test(
+      cleaned
+    )
+  ) {
+    return '';
+  }
+
+  // 영문/숫자 토큰이 4자 미만이면 유효한 품번으로 보기 어려움
+  const alnumCount = (cleaned.match(/[A-Za-z0-9]/g) || []).length;
+  if (alnumCount < 4) return '';
+
+  return cleaned.slice(0, 100).trim();
+}
+
 /**
  * 고속 JSON 응답 생성 헬퍼:
  * - thinkingBudget: 0 및 responseMimeType: 'application/json'을 적용해 추론 토큰 낭비를 차단하고 응답 속도를 극대화합니다.
@@ -195,7 +263,8 @@ const REQUIRED_OUTPUT_FORMAT = `
   "Footer_EN": "커스텀 하단 안내문이 주어진 경우 영어 번역 (없으면 빈 문자열)",
   "Footer_TH": "커스텀 하단 안내문이 주어진 경우 태국어 번역 (없으면 빈 문자열)",
   "MainImageIndex": "대표 이미지 순번 (숫자만)",
-  "CodePrefix": "커스텀 제품코드 생성 규칙이 주어진 경우 앞자리 분류코드 (예: MC9, WK1, 규칙이 없으면 빈 문자열)"
+  "CodePrefix": "커스텀 제품코드 생성 규칙이 주어진 경우 앞자리 분류코드 (예: MC9, WK1, 규칙이 없으면 빈 문자열)",
+  "StyleCode": "케어라벨·세탁택·목택에 인쇄된 품번/모델코드/Style No/LOT/RN 번호 (예: 192BT212050F, NF0A3C8D, DM6549-010, RN 12345 등. 라벨에 식별 가능한 품번이 없으면 빈 문자열 '')"
 }
 `;
 
@@ -503,6 +572,8 @@ export interface RawAiProductResult {
   Footer_TH?: string;
   MainImageIndex?: string | number;
   CodePrefix?: string;
+  StyleCode?: string;
+  styleCode?: string;
 }
 
 export async function analyzeProductOnServer(params: {
@@ -590,7 +661,8 @@ ${allowedCategoriesText}
 8. 해시태그(Hashtags): 한글 해시태그 5개 (예: #빈티지자켓 #오버핏 #아메카지 #스트릿 #바람막이)
 9. SNS 멘트(SNS): 인스타그램·스레드 판매용 감성 피드 멘트
 10. 출고가(OriginalPrice): 대략적인 신품 소비자가(KRW) 숫자만
-11. 대표이미지(MainImageIndex): 라벨이 아닌 의류 정면 전체가 가장 잘 나온 사진 순번(1부터 시작)${customCodeBlock}
+11. 대표이미지(MainImageIndex): 라벨이 아닌 의류 정면 전체가 가장 잘 나온 사진 순번(1부터 시작)
+12. 품번/모델코드(StyleCode): 첨부된 케어라벨·세탁택·목택에 인쇄된 품번·모델코드·Style No·ART NO·LOT·RN 번호(예: 192BT212050F, NF0A3C8D, DM6549-010 등)가 선명히 읽히면 그대로 추출하세요. 보이지 않으면 절대 추측하지 말고 빈 문자열('')을 반환하세요.${customCodeBlock}
 
 ${REQUIRED_OUTPUT_FORMAT}`;
 
@@ -637,6 +709,9 @@ ${REQUIRED_OUTPUT_FORMAT}`;
         }
 
         parsed.Category = resolveFallbackCategory(parsed.Category);
+        const cleanedStyleCode = sanitizeStyleCode(parsed.StyleCode ?? parsed.styleCode);
+        parsed.StyleCode = cleanedStyleCode;
+        parsed.styleCode = cleanedStyleCode;
         parsed.Market_Description_KR = stripHeightRecommendationSentences(
           String(parsed.Market_Description_KR || '')
         );

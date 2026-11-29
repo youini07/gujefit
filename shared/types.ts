@@ -83,6 +83,43 @@ export interface AdminUsersSummary {
   totalEstimatedCostKrw: number;
 }
 
+/**
+ * 2단계 추천가격 검색 시 수집된 참고 시세 출처 항목
+ * - 중고거래 플랫폼 실거래가와 신품 정가 참고 출처를 구분해 셀러가 가격 근거를 즉시 확인할 수 있게 합니다.
+ */
+export interface PriceResearchSource {
+  title: string;
+  url: string;
+  priceKrw?: number;
+  marketplace?: string;
+  isNewRetail?: boolean;
+}
+
+/**
+ * 2단계 추천가격 검색(케어라벨 품번 + Google Cloud Vision 웹 탐지 + 검색 그라운딩) 통합 결과
+ * - 판매 속도별 3단계 권장가(빠른판매가·적정시세가·프리미엄가)와 탐색 전략·출처를 상품에 영구 캐시합니다.
+ */
+export interface PriceResearchResult {
+  quickSellPrice: number;
+  marketPrice: number;
+  premiumPrice: number;
+  matchStrategy:
+    | 'care_label_code'
+    | 'cloud_vision_web'
+    | 'hybrid_label_and_vision'
+    | 'model_keyword_search';
+  detectedStyleCode: string;
+  visionBestGuess: string;
+  usedVisionWebDetection: boolean;
+  usedGoogleSearchGrounding: boolean;
+  visionConfigured: boolean;
+  retailReferencePrice?: number;
+  depreciationApplied?: boolean;
+  summary: string;
+  sources: PriceResearchSource[];
+  searchedAt: string;
+}
+
 export interface ProductItem {
   id: number;
   userId: number;
@@ -97,6 +134,8 @@ export interface ProductItem {
   color: string;
   material: string;
   brand: string;
+  /** 케어라벨에서 추출하거나 셀러가 직접 입력한 품번/모델코드 (2단계 시세 검색의 1차 키) */
+  styleCode: string;
   authenticity: string;
   category: string;
   productName: string;
@@ -118,6 +157,8 @@ export interface ProductItem {
   descTH: string;
   images: ProductImageItem[];
   thumbnailUrl: string;
+  /** 캐시된 2단계 추천가격 검색 결과 (재검색 전까지 DB에 영구 보관) */
+  priceResearch?: PriceResearchResult | null;
   gujeroStatus: '' | '등록완료' | '삭제됨' | '실패';
   naverProductNo: string;
   cafe24ProductNo: string;

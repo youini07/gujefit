@@ -120,6 +120,8 @@ export async function initPostgresSchema(): Promise<void> {
       naver_product_no VARCHAR(100) DEFAULT '',
       cafe24_product_no VARCHAR(100) DEFAULT '',
       bunjang_exported_at VARCHAR(60) DEFAULT '',
+      style_code VARCHAR(120) DEFAULT '',
+      price_research_json TEXT DEFAULT '',
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
@@ -222,6 +224,12 @@ export async function initPostgresSchema(): Promise<void> {
        ADD COLUMN IF NOT EXISTS bg_label VARCHAR(100) DEFAULT '',
        ADD COLUMN IF NOT EXISTS zipper_state VARCHAR(20) DEFAULT 'closed',
        ADD COLUMN IF NOT EXISTS is_public BOOLEAN DEFAULT false;`
+  ).catch(() => {});
+
+  // 2단계 추천가격 검색용 품번(style_code) 및 검색 결과 캐시(price_research_json) 컬럼 무중단 마이그레이션
+  await queryPg(
+    `ALTER TABLE products ADD COLUMN IF NOT EXISTS style_code VARCHAR(120) DEFAULT '';
+     ALTER TABLE products ADD COLUMN IF NOT EXISTS price_research_json TEXT DEFAULT '';`
   ).catch(() => {});
 
   // 카카오 OAuth 연동용 kakao_id 컬럼 및 조회 인덱스 무중단 마이그레이션

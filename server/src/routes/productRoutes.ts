@@ -14,6 +14,7 @@ import {
   type PreloadedOriginalImage,
 } from '../services/ai/analysisQueue.js';
 import { aiGroupPhotosOnServer } from '../services/ai/productAiService.js';
+import { researchProductPriceOnServer } from '../services/ai/priceResearchService.js';
 import {
   isServerlessNukkiConfigured,
   runServerlessNukkiOnServer,
@@ -21,7 +22,7 @@ import {
 import { generateDetailCutsForCloudProduct } from '../services/image/detailCutService.js';
 import { syncProductChangeToGujero } from '../services/platforms/gujeroService.js';
 import { parseSafeKrwInteger } from '../../../shared/priceUtils.js';
-import type { ProductImageItem } from '../../../shared/types.js';
+import type { ProductImageItem, ProductItem } from '../../../shared/types.js';
 
 export const productRouter = Router();
 const upload = multer({
@@ -419,6 +420,75 @@ productRouter.post('/:id/nukki', requireAuth, async (req: AuthenticatedRequest, 
   }
 });
 
+/**
+ * 2단계 추천가격 검색 (케어라벨 품번 + Google Cloud Vision 웹 탐지 + Google 검색 그라운딩)
+ * - 검색 결과를 상품의 `priceResearch` 컬럼에 영구 캐시하고, 새로 탐지되거나 수동 입력된 품번(`styleCode`)도 함께 저장합니다.
+ */
+productRouter.post('/:id/price-research', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const productId = Number(req.params.id);
+    if (!Number.isInteger(productId) || productId <= 0) {
+      res.status(400).json({ success: false, error: '유효한 상품 ID가 아닙니다.' });
+      return;
+    }
+
+    const product = await dbStore.findProductById(productId);
+    if (!product) {
+      res.status(404).json({ success: false, error: '상품을 찾을 수 없습니다.' });
+      return;
+    }
+
+    // 본인 소유 상품 또는 최고관리자만 추천가격 검색을 실행할 수 있도록 접근을 제어합니다.
+    if (product.userId !== req.authUser!.userId && req.authUser!.role !== 'admin') {
+      res.status(403).json({ success: false, error: '해당 상품의 추천가격을 조회할 권한이 없습니다.' });
+      return;
+    }
+
+    const overrideStyleCode = String(req.body?.styleCode || '').trim().slice(0, 100);
+    const forceVision = Boolean(req.body?.forceVision);
+
+    const research = await researchProductPriceOnServer({
+      product,
+      overrideStyleCode: overrideStyleCode || undefined,
+      forceVision,
+    });
+
+    const resolvedStyleCode = String(
+      research.detectedStyleCode || overrideStyleCode || ''
+    )
+      .trim()
+      .slice(0, 100);
+
+    const updatePatch: Partial<Omit<ProductItem, 'id' | 'userId' | 'username' | 'createdAt'>> = {
+      priceResearch: research.result,
+    };
+    if (resolvedStyleCode) {
+      updatePatch.styleCode = resolvedStyleCode;
+    }
+
+    const updated = await dbStore.updateProduct(product.userId, product.id, updatePatch);
+
+    res.json({
+      success: true,
+      priceResearch: research.result,
+      styleCode: updated?.styleCode || research.detectedStyleCode || product.styleCode || '',
+      product: updated,
+    });
+  } catch (err: any) {
+    console.error('[PriceResearch] 추천가격 검색 실패:', err?.message || '알 수 없는 오류');
+    const statusCode =
+      typeof err?.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 600
+        ? err.statusCode
+        : /유효|필요|필수|부족|없습니다/.test(String(err?.message || ''))
+          ? 400
+          : 500;
+    res.status(statusCode).json({
+      success: false,
+      error: err?.message || '추천가격 검색 중 오류가 발생했습니다.',
+    });
+  }
+});
+
 // 상품 정보 / 판매가 / 판매상태(판매중·예약중·판매완료) 수정 + 구제로 실시간 동기화 + 주문/배송 자동 생성
 productRouter.put('/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
@@ -461,6 +531,9 @@ productRouter.put('/:id', requireAuth, async (req: AuthenticatedRequest, res) =>
       if (req.body?.[key] !== undefined) {
         patch[key] = String(req.body[key]);
       }
+    }
+    if (req.body?.styleCode !== undefined) {
+      patch.styleCode = String(req.body.styleCode || '').trim().slice(0, 100);
     }
     if (req.body?.salePrice !== undefined) {
       patch.salePrice = parseSafeKrwInteger(req.body.salePrice);

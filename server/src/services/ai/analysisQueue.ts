@@ -270,6 +270,7 @@ async function runSingleAnalysisTask(params: AnalysisTaskParams): Promise<void> 
       color: String(aiData.Color || '').trim(),
       material: String(aiData.Material || '').trim(),
       brand: String(aiData.Brand || 'Unknown').trim(),
+      styleCode: String(aiData.styleCode || aiData.StyleCode || product.styleCode || '').trim(),
       category: String(aiData.Category || '상의 > 반팔티').trim(),
       productName: formatted.productName,
       size: String(aiData.Size || '').trim(),
