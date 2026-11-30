@@ -10,6 +10,7 @@ import {
 } from '../shared/types';
 import { ToastProvider, useToast } from './components/ToastContext';
 import { AuthPage } from './pages/AuthPage';
+import { LandingPage } from './pages/LandingPage';
 import { WorkspaceLayout, type StudioMenuKey } from './components/WorkspaceLayout';
 import { ProductListPage } from './pages/ProductListPage';
 import { ChannelExportPage } from './pages/ChannelExportPage';
@@ -158,6 +159,16 @@ function RootController() {
     );
   }
 
+  const handleAuthenticated = (u: UserProfile) => {
+    // /login 단독 페이지에서 로그인한 경우 스튜디오 루트 주소로 정리합니다.
+    if (window.location.pathname === '/login') {
+      window.history.replaceState({}, '', '/');
+      navigate('/', { replace: true });
+    }
+    setUser(u);
+    void loadFullData();
+  };
+
   if (!user) {
     return (
       <Routes>
@@ -172,15 +183,12 @@ function RootController() {
           }
         />
         <Route
+          path="/login"
+          element={<AuthPage onAuthenticated={handleAuthenticated} />}
+        />
+        <Route
           path="*"
-          element={
-            <AuthPage
-              onAuthenticated={(u) => {
-                setUser(u);
-                void loadFullData();
-              }}
-            />
-          }
+          element={<LandingPage onAuthenticated={handleAuthenticated} />}
         />
       </Routes>
     );
