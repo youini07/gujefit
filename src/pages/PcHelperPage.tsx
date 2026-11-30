@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { QRCodeSVG } from 'qrcode.react';
 import {
   AlertCircle, ArrowLeft, ArrowUpCircle, Check, CheckCircle2, ChevronDown, ChevronUp,
-  Copy, Download, ExternalLink, KeyRound, Monitor, Play, RefreshCw, Search, Square, Terminal, Trash2,
+  Copy, Download, ExternalLink, KeyRound, Monitor, Play, RefreshCw, Search, Smartphone, Square, Terminal, Trash2,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import {
@@ -10,11 +11,13 @@ import {
   setCachedPcHelperPairToken,
   warmPcHelperPairToken,
 } from '../lib/pcHelperLauncher';
+import { usePwaInstall } from '../lib/usePwaInstall';
 import { formatMarketTitleWithCode } from '../../shared/priceUtils';
 import type {
   AutoUploadAction, AutoUploadMarket, FruitsUploadMode, PcHelperJob, PcHelperStatusResponse, ProductItem,
 } from '../../shared/types';
 import { PcHelperLaunchModal } from '../components/PcHelperLaunchModal';
+import { PwaInstallGuideModal } from '../components/PwaInstallGuideModal';
 import { useToast } from '../components/ToastContext';
 
 interface PcHelperPageProps {
@@ -87,6 +90,8 @@ function previewMarketTitle(p: ProductItem, market: AutoUploadMarket, fruitsMode
 
 export function PcHelperPage({ products, onRefresh, publicDownloadOnly = false }: PcHelperPageProps) {
   const toast = useToast();
+  const { isInstalled, isIos, isInAppBrowser, promptInstall } = usePwaInstall();
+  const [installGuideOpen, setInstallGuideOpen] = useState(false);
   const [statusData, setStatusData] = useState<PcHelperStatusResponse | null>(null);
   const [pairToken, setPairToken] = useState('');
   const [copiedToken, setCopiedToken] = useState(false);
@@ -293,6 +298,17 @@ export function PcHelperPage({ products, onRefresh, publicDownloadOnly = false }
 
   const downloadHref = statusData?.downloadUrl || '/api/pc-helper/download';
   const installerVersion = statusData?.installerVersion || '1.0.3';
+  const mobileAppUrl =
+    typeof window !== 'undefined' ? `${window.location.origin}/m` : 'https://www.gujefit.com/m';
+
+  const handlePwaInstall = async () => {
+    const res = await promptInstall();
+    if (res === 'accepted') {
+      toast.success('구제핏 모바일 앱이 설치되었습니다.');
+    } else if (res === 'guide_required') {
+      setInstallGuideOpen(true);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -393,6 +409,57 @@ export function PcHelperPage({ products, onRefresh, publicDownloadOnly = false }
           </div>
         )}
       </div>
+
+      {/* 1-2. 구제핏 모바일 웹앱 (Android · iOS) 다운로드 카드 */}
+      {publicDownloadOnly && (
+        <div className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-2xs">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-5">
+            <div className="space-y-2.5 max-w-2xl min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <Smartphone className="w-5 h-5 text-emerald-600 shrink-0" />
+                <h3 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">
+                  구제핏 모바일 웹앱 (Android · iOS)
+                </h3>
+              </div>
+              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                별도 스토어 없이 바탕화면에 바로 설치해 촬영·사진 톡톡 저장·텍스트 복사를 365일 이용합니다.
+              </p>
+              <div className="pt-1 flex flex-wrap items-center gap-2">
+                {!isInstalled ? (
+                  <button
+                    type="button"
+                    onClick={() => void handlePwaInstall()}
+                    className="min-h-11 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold inline-flex items-center justify-center gap-2 shadow-2xs whitespace-nowrap shrink-0 transition cursor-pointer"
+                  >
+                    <Download className="w-4 h-4 shrink-0" />
+                    <span>모바일 웹앱 설치</span>
+                  </button>
+                ) : (
+                  <span className="min-h-11 px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>설치 완료됨</span>
+                  </span>
+                )}
+                <a
+                  href="/m"
+                  className="min-h-11 px-4 py-2.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-sm font-bold inline-flex items-center justify-center gap-1.5 shadow-2xs whitespace-nowrap shrink-0 transition"
+                >
+                  <ExternalLink className="w-4 h-4 shrink-0" />
+                  <span>모바일 화면 바로 열기 (/m)</span>
+                </a>
+              </div>
+            </div>
+            <div className="flex flex-col items-center gap-1.5 shrink-0">
+              <div className="p-2.5 rounded-2xl bg-white border border-slate-200 shadow-2xs">
+                <QRCodeSVG value={mobileAppUrl} size={112} level="M" includeMargin />
+              </div>
+              <span className="text-[11px] text-slate-500 font-medium whitespace-nowrap">
+                스마트폰 카메라로 스캔
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
 
       {!publicDownloadOnly && (
         <>
@@ -873,6 +940,13 @@ export function PcHelperPage({ products, onRefresh, publicDownloadOnly = false }
           if (!next) return;
           void handleDispatchJob(next.action, true);
         }}
+      />
+
+      <PwaInstallGuideModal
+        isOpen={installGuideOpen}
+        isIos={isIos}
+        isInAppBrowser={isInAppBrowser}
+        onClose={() => setInstallGuideOpen(false)}
       />
     </div>
   );

@@ -23,6 +23,8 @@ import {
 import { BRAND_NAME, type ProductItem, type ShippingOrderItem, type UserProfile } from '../../shared/types';
 import { UniversalQuickUploadModal } from './UniversalQuickUploadModal';
 import { AiFittingModal } from '../components/AiFittingModal';
+import { PwaInstallGuideModal } from '../components/PwaInstallGuideModal';
+import { usePwaInstall } from '../lib/usePwaInstall';
 import { useToast } from '../components/ToastContext';
 
 interface MobileAppProps {
@@ -45,6 +47,7 @@ export function MobileApp({
   onRetryConnection,
 }: MobileAppProps) {
   const toast = useToast();
+  const { isInstalled, isIos, isInAppBrowser, promptInstall } = usePwaInstall();
 
   const [tab, setTab] = useState<'shoot' | 'list' | 'shipping'>('shoot');
   const [draftPhotos, setDraftPhotos] = useState<
@@ -60,6 +63,16 @@ export function MobileApp({
 
   const [quickUploadItem, setQuickUploadItem] = useState<ProductItem | null>(null);
   const [fittingItem, setFittingItem] = useState<ProductItem | null>(null);
+  const [installGuideOpen, setInstallGuideOpen] = useState(false);
+
+  const handlePwaInstall = async () => {
+    const res = await promptInstall();
+    if (res === 'accepted') {
+      toast.success('구제핏 모바일 앱이 설치되었습니다.');
+    } else if (res === 'guide_required') {
+      setInstallGuideOpen(true);
+    }
+  };
 
   const handleAddFiles = async (pickedFiles: File[]) => {
     const valid = pickedFiles.filter(isSupportedImageFile).slice(0, 10);
@@ -162,13 +175,25 @@ export function MobileApp({
             )}
           </div>
         </div>
-        <a
-          href="/"
-          className="min-h-10 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
-        >
-          <Monitor className="w-3.5 h-3.5 shrink-0" />
-          <span>PC 스튜디오</span>
-        </a>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {!isInstalled && (
+            <button
+              type="button"
+              onClick={() => void handlePwaInstall()}
+              className="min-h-10 px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-emerald-500/40 text-emerald-300 text-[11px] font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              <span>앱 설치</span>
+            </button>
+          )}
+          <a
+            href="/"
+            className="min-h-10 px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
+          >
+            <Monitor className="w-3.5 h-3.5 shrink-0" />
+            <span>PC 스튜디오</span>
+          </a>
+        </div>
       </header>
 
       {connectionLost && (
@@ -482,6 +507,12 @@ export function MobileApp({
         product={fittingItem ? products.find((p) => p.id === fittingItem.id) || fittingItem : null}
         onClose={() => setFittingItem(null)}
         onApplied={() => onRefreshAll()}
+      />
+      <PwaInstallGuideModal
+        isOpen={installGuideOpen}
+        isIos={isIos}
+        isInAppBrowser={isInAppBrowser}
+        onClose={() => setInstallGuideOpen(false)}
       />
     </div>
   );

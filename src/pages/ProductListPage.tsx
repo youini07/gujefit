@@ -476,8 +476,7 @@ export function ProductListPage({
                       className="w-4 h-4 accent-emerald-600 cursor-pointer"
                     />
                   </th>
-                  <th className="p-3.5 w-16 whitespace-nowrap">코드</th>
-                  <th className="p-3.5 w-32 whitespace-nowrap">관리품번</th>
+                  <th className="p-3.5 w-40 whitespace-nowrap">코드 · 관리품번</th>
                   <th className="p-3.5 w-20 whitespace-nowrap">대표사진</th>
                   <th className="p-3.5 min-w-[280px] whitespace-nowrap">상품명 · 브랜드 · 채널</th>
                   <th className="p-3.5 whitespace-nowrap">사이즈 · 색상</th>
@@ -496,17 +495,25 @@ export function ProductListPage({
                       <td className="p-3.5 align-middle">
                         <input type="checkbox" aria-label={`#${p.seqNum} 선택`} checked={isChecked} onChange={() => toggleSelect(p.id)} className="w-4 h-4 accent-emerald-600 cursor-pointer" />
                       </td>
-                      <td className="p-3.5 w-16 align-middle font-mono text-xs font-extrabold text-slate-900 whitespace-nowrap tabular-nums">#{p.seqNum}</td>
-                      <td className="p-3.5 w-32 align-middle">
-                        <input
-                          type="text"
-                          value={draftCode}
-                          onChange={(e) => setCodeDrafts((prev) => ({ ...prev, [p.id]: e.target.value }))}
-                          onBlur={() => void handleSaveInlineCode(p)}
-                          onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
-                          placeholder="관리품번 입력"
-                          className="h-8 w-28 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-mono font-bold text-slate-800 placeholder:text-slate-400 placeholder:font-sans placeholder:font-normal focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
-                        />
+                      <td className="p-3.5 w-40 align-middle">
+                        <div className="inline-flex items-center h-8 w-36 rounded-lg border border-slate-300 bg-white overflow-hidden focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-600/15 transition">
+                          <span
+                            title={`시스템 고유 코드 #${p.seqNum}`}
+                            className="h-full px-2 bg-slate-100 border-r border-slate-200 font-mono text-[11px] font-extrabold text-slate-600 inline-flex items-center shrink-0 tabular-nums"
+                          >
+                            #{p.seqNum}
+                          </span>
+                          <input
+                            type="text"
+                            aria-label={`#${p.seqNum} 관리품번`}
+                            value={draftCode}
+                            onChange={(e) => setCodeDrafts((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                            onBlur={() => void handleSaveInlineCode(p)}
+                            onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
+                            placeholder="품번 입력"
+                            className="h-full w-full min-w-0 px-2 bg-white text-xs font-mono font-bold text-slate-800 placeholder:text-slate-400 placeholder:font-sans placeholder:font-normal focus:outline-none"
+                          />
+                        </div>
                       </td>
                       <td className="p-3.5 align-middle">
                         <div onClick={() => setGalleryProduct(p)} className="w-14 h-18 rounded-xl overflow-hidden bg-slate-100 border border-slate-200 hover:border-emerald-500 relative shrink-0 cursor-pointer transition">
