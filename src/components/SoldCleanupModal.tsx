@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, Check, CheckCircle2, RefreshCw, Trash2, X } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { fetchFreshPcHelperStatus } from '../lib/pcHelperLauncher';
 import type {
   AutoUploadMarket,
   FruitsUploadMode,
   ProductItem,
   WorkspaceChannelKey,
 } from '../../shared/types';
+import { PcHelperLaunchModal } from './PcHelperLaunchModal';
 import { isProductRegisteredOnChannel, WORKSPACE_CHANNELS } from './WorkspaceChannelBar';
 import { useToast } from './ToastContext';
 
@@ -60,6 +62,7 @@ export function SoldCleanupModal({
   const [soldOrigin, setSoldOrigin] = useState<SoldOriginKey>('bunjang');
   const [deleteTargets, setDeleteTargets] = useState<Set<WorkspaceChannelKey>>(new Set());
   const [submitting, setSubmitting] = useState(false);
+  const [launchModalOpen, setLaunchModalOpen] = useState(false);
 
   const registeredChannels = useMemo(
     () =>
@@ -72,6 +75,7 @@ export function SoldCleanupModal({
   // 모달이 열릴 때 등록된 첫 번째 채널을 판매처 기본값으로 두고, 나머지 등록 채널을 자동 선택합니다.
   useEffect(() => {
     if (!product) return;
+    setLaunchModalOpen(false);
     const reg = WORKSPACE_CHANNELS.filter((ch) => isProductRegisteredOnChannel(product, ch.key));
     const initialOrigin: SoldOriginKey = reg.length > 0 ? reg[0].key : 'bunjang';
     setSoldOrigin(initialOrigin);
@@ -87,11 +91,11 @@ export function SoldCleanupModal({
   useEffect(() => {
     if (!product) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !submitting) onClose();
+      if (e.key === 'Escape' && !submitting && !launchModalOpen) onClose();
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [product, submitting, onClose]);
+  }, [product, submitting, launchModalOpen, onClose]);
 
   if (!product) return null;
 
@@ -118,14 +122,13 @@ export function SoldCleanupModal({
 
   const checkedList = Array.from(deleteTargets);
   const hasFourMarketDelete = checkedList.some((ch) => ch !== 'gujero');
+  const fourMarketDeleteNames = checkedList
+    .filter((ch) => ch !== 'gujero')
+    .map((ch) => WORKSPACE_CHANNELS.find((c) => c.key === ch)?.label || ch)
+    .join(' · ');
 
-  const handleSubmit = async () => {
+  const executeCleanup = async () => {
     if (submitting) return;
-    if (cleanupOnly && checkedList.length === 0) {
-      toast.info('삭제할 마켓을 1곳 이상 선택해 주세요.');
-      return;
-    }
-
     const originMeta =
       SOLD_ORIGIN_OPTIONS.find((opt) => opt.key === soldOrigin) || SOLD_ORIGIN_OPTIONS[1];
     const soldChannelKey: WorkspaceChannelKey | 'other' | undefined = cleanupOnly
@@ -175,6 +178,25 @@ export function SoldCleanupModal({
     }
   };
 
+  const handleSubmit = async () => {
+    if (submitting) return;
+    if (cleanupOnly && checkedList.length === 0) {
+      toast.info('삭제할 마켓을 1곳 이상 선택해 주세요.');
+      return;
+    }
+
+    // 4대 마켓 삭제가 포함되어 있고 PC 헬퍼가 오프라인이면 최신 상태 재확인 후 자동 실행을 먼저 시도합니다.
+    if (hasFourMarketDelete && !helperConnected) {
+      const fresh = await fetchFreshPcHelperStatus();
+      if (!fresh?.connected) {
+        setLaunchModalOpen(true);
+        return;
+      }
+    }
+
+    await executeCleanup();
+  };
+
   const primaryCtaLabel = submitting
     ? '처리 중...'
     : cleanupOnly
@@ -184,12 +206,13 @@ export function SoldCleanupModal({
         : '판매완료 처리';
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !submitting) onClose();
-      }}
-    >
+    <>
+      <div
+        className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+        onClick={(e) => {
+          if (e.target === e.currentTarget && !submitting && !launchModalOpen) onClose();
+        }}
+      >
       <div
         className="bg-white w-full max-w-lg rounded-2xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
         onClick={(e) => e.stopPropagation()}
@@ -363,8 +386,8 @@ export function SoldCleanupModal({
               <div className="flex items-start gap-2 px-3 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-snug">
                 <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                 <span>
-                  현재 PC 헬퍼가 오프라인입니다. 삭제 작업이 대기열에 등록되며 PC 헬퍼 실행 시 자동
-                  삭제됩니다.
+                  현재 PC 헬퍼가 오프라인입니다. 버튼을 누르면 PC 헬퍼 자동 실행을 먼저 시도하며,
+                  미설치 시 설치 페이지로 안내합니다.
                 </span>
               </div>
             )}
@@ -398,6 +421,21 @@ export function SoldCleanupModal({
           </button>
         </div>
       </div>
-    </div>
+      </div>
+
+      <PcHelperLaunchModal
+        isOpen={launchModalOpen}
+        actionTitle={`${fourMarketDeleteNames || '4대 마켓'} 중복 게시물 삭제`}
+        onClose={() => setLaunchModalOpen(false)}
+        onConnected={() => {
+          setLaunchModalOpen(false);
+          void executeCleanup();
+        }}
+        onProceedQueued={() => {
+          setLaunchModalOpen(false);
+          void executeCleanup();
+        }}
+      />
+    </>
   );
 }

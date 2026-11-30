@@ -1,6 +1,6 @@
 /**
  * [pc-helper/src/main.ts]
- * 구제핏 PC 헬퍼 (Gujefit PC Helper v1.0.1) Electron 메인 프로세스 엔트리
+ * 구제핏 PC 헬퍼 (Gujefit PC Helper v1.0.2) Electron 메인 프로세스 엔트리
  */
 
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, shell, Tray } from 'electron';
@@ -19,10 +19,14 @@ import {
   triggerImmediateHeartbeat,
 } from './agentClient';
 
+const HELPER_APP_VERSION = '1.0.2';
+const PROTOCOL_SCHEME = 'gujefit-helper';
+
 let mainWindow: BrowserWindow | null = null;
 let isQuitting = false;
 let tray: Tray | null = null;
 let shownTrayNotice = false;
+let pendingAutoConnectLog = false;
 
 function showAndFocusMainWindow(): void {
   if (!mainWindow || mainWindow.isDestroyed()) {
@@ -36,13 +40,89 @@ function showAndFocusMainWindow(): void {
   mainWindow.focus();
 }
 
-// 단일 인스턴스 잠금: 중복 실행 시 기존 창을 최상단으로 활성화하여 폴링 충돌 원천 차단
+function findProtocolUrlInArgs(args: string[]): string | undefined {
+  return args.find(
+    (arg) => typeof arg === 'string' && arg.toLowerCase().startsWith(`${PROTOCOL_SCHEME}://`)
+  );
+}
+
+/**
+ * 웹 스튜디오에서 `gujefit-helper://` 커스텀 프로토콜로 호출된 딥링크를 처리합니다.
+ * - 왜 별도 저장 조건을 두는가: 이미 연결된 사용자의 유효 토큰이 빈 쿼리나 잘못된 문자열로 덮어씌워지는
+ *   사고를 막으면서도, 최초 원클릭 연결·토큰 재발급 자동 반영·즉시 온라인 전환을 1~2초 내에 끝내기 위함입니다.
+ */
+function handleProtocolUrl(
+  rawUrl: string,
+  options?: { deferWindowAndHeartbeat?: boolean }
+): void {
+  const trimmedRaw = String(rawUrl || '').trim();
+  if (!trimmedRaw.toLowerCase().startsWith(`${PROTOCOL_SCHEME}://`)) {
+    return;
+  }
+
+  try {
+    const parsed = new URL(trimmedRaw);
+    const rawServerUrl = String(parsed.searchParams.get('serverUrl') || '')
+      .trim()
+      .replace(/\/+$/, '');
+    const rawPairToken = String(parsed.searchParams.get('pairToken') || '').trim();
+    const validServerUrl = /^https?:\/\//i.test(rawServerUrl) ? rawServerUrl : '';
+    const hasValidPairToken = rawPairToken.length >= 8;
+
+    if (rawServerUrl || rawPairToken) {
+      const existing = loadHelperConfig();
+      if (!existing.pairToken || hasValidPairToken) {
+        const updatePayload: { serverUrl?: string; pairToken?: string } = {};
+        if (validServerUrl) {
+          updatePayload.serverUrl = validServerUrl;
+        }
+        if (hasValidPairToken) {
+          updatePayload.pairToken = rawPairToken;
+        }
+        if (updatePayload.serverUrl || updatePayload.pairToken) {
+          saveHelperConfig(updatePayload);
+          if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoading()) {
+            emitUiLog('[자동 연결] 웹 스튜디오에서 전달된 계정 정보로 PC 헬퍼를 연결합니다.');
+          } else {
+            pendingAutoConnectLog = true;
+          }
+        }
+      }
+    }
+  } catch (err: any) {
+    emitUiLog(`[프로토콜 오류] 딥링크 URL 해석 실패: ${err?.message || String(err)}`);
+  }
+
+  if (!options?.deferWindowAndHeartbeat) {
+    showAndFocusMainWindow();
+    void triggerImmediateHeartbeat();
+  }
+}
+
+// Windows/Electron 커스텀 프로토콜(gujefit-helper://) 기본 핸들러 등록
+if (process.defaultApp) {
+  if (process.argv.length >= 2) {
+    app.setAsDefaultProtocolClient(PROTOCOL_SCHEME, process.execPath, [
+      path.resolve(process.argv[1]),
+    ]);
+  }
+} else {
+  app.setAsDefaultProtocolClient(PROTOCOL_SCHEME);
+}
+
+// 단일 인스턴스 잠금: 중복 실행 및 딥링크 재호출 시 기존 창을 최상단 활성화하고 즉시 하트비트를 전송합니다.
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    showAndFocusMainWindow();
+  app.on('second-instance', (_event, commandLine) => {
+    const deepUrl = findProtocolUrlInArgs(commandLine);
+    if (deepUrl) {
+      handleProtocolUrl(deepUrl);
+    } else {
+      showAndFocusMainWindow();
+      void triggerImmediateHeartbeat();
+    }
   });
 }
 
@@ -68,7 +148,7 @@ function createSystemTray(): void {
   const trayImg = iconPath ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty();
 
   tray = new Tray(trayImg);
-  tray.setToolTip('구제핏 PC 헬퍼 v1.0.1 (백그라운드 실행 중)');
+  tray.setToolTip(`구제핏 PC 헬퍼 v${HELPER_APP_VERSION} (백그라운드 실행 중)`);
 
   const contextMenu = Menu.buildFromTemplate([
     {
@@ -104,7 +184,7 @@ function createMainWindow(): void {
     height: 800,
     minWidth: 760,
     minHeight: 680,
-    title: '구제핏 PC 헬퍼 v1.0.1',
+    title: `구제핏 PC 헬퍼 v${HELPER_APP_VERSION}`,
     icon: resolveWindowIconPath(),
     autoHideMenuBar: true,
     backgroundColor: '#f8fafc',
@@ -121,9 +201,13 @@ function createMainWindow(): void {
   mainWindow.webContents.on('did-finish-load', () => {
     const cfg = loadHelperConfig();
     if (cfg.pairToken) {
-      emitUiLog('구제핏 PC 헬퍼 v1.0.1 준비 완료 — 클라우드 작업 대기열을 실시간 감시합니다.');
+      emitUiLog(`구제핏 PC 헬퍼 v${HELPER_APP_VERSION} 준비 완료 — 클라우드 작업 대기열을 실시간 감시합니다.`);
     } else {
-      emitUiLog('구제핏 PC 헬퍼 v1.0.1 시작됨 — 웹 스튜디오에서 발급받은 연동 코드(Pair Token)를 입력해 연결하세요.');
+      emitUiLog(`구제핏 PC 헬퍼 v${HELPER_APP_VERSION} 시작됨 — 웹 스튜디오에서 발급받은 연동 코드(Pair Token)를 입력해 연결하세요.`);
+    }
+    if (pendingAutoConnectLog) {
+      pendingAutoConnectLog = false;
+      emitUiLog('[자동 연결] 웹 스튜디오에서 전달된 계정 정보로 PC 헬퍼를 연결합니다.');
     }
   });
 
@@ -249,9 +333,22 @@ if (gotSingleInstanceLock) {
   app.whenReady().then(() => {
     sweepStaleTempImageDirs();
     registerIpcHandlers();
+
+    // 콜드 스타트 시 딥링크(gujefit-helper://)로 실행된 경우 설정을 먼저 반영해
+    // UI 초기 로드와 첫 하트비트에서 즉시 자동 연결되도록 보장합니다.
+    const startupDeepUrl = findProtocolUrlInArgs(process.argv);
+    if (startupDeepUrl) {
+      handleProtocolUrl(startupDeepUrl, { deferWindowAndHeartbeat: true });
+    }
+
     createSystemTray();
     createMainWindow();
     startAgentPollingLoop();
+
+    if (startupDeepUrl) {
+      showAndFocusMainWindow();
+      void triggerImmediateHeartbeat();
+    }
 
     app.on('activate', () => {
       showAndFocusMainWindow();

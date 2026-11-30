@@ -898,6 +898,20 @@ productRouter.get('/:id/image-proxy/:imgIdx', requireAuth, async (req: Authentic
     }
     const { buffer, mimeType } = await readImageBufferFromUrl(product.images[idx].url);
     res.setHeader('Content-Type', mimeType);
+    if (String(req.query.download || '') === '1') {
+      // 모바일/PC 브라우저에서 즉시 파일로 저장할 수 있도록 안전한 파일명으로 Content-Disposition 지정
+      const safeCode =
+        (product.productCode || '').trim().replace(/[^a-zA-Z0-9_-]/g, '') ||
+        String(product.seqNum || product.id);
+      const lowerMime = String(mimeType || '').toLowerCase();
+      const ext = lowerMime.includes('png')
+        ? '.png'
+        : lowerMime.includes('webp')
+          ? '.webp'
+          : '.jpg';
+      const fname = `gujefit_${safeCode}_${String(idx + 1).padStart(2, '0')}${ext}`;
+      res.setHeader('Content-Disposition', `attachment; filename="${fname}"`);
+    }
     res.setHeader('Cache-Control', 'private, max-age=3600');
     res.send(buffer);
   } catch {

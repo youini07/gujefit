@@ -5,10 +5,12 @@ import {
   Copy, Download, ExternalLink, KeyRound, Monitor, Play, RefreshCw, Search, Square, Terminal, Trash2,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { fetchFreshPcHelperStatus } from '../lib/pcHelperLauncher';
 import { formatMarketTitleWithCode } from '../../shared/priceUtils';
 import type {
   AutoUploadAction, AutoUploadMarket, FruitsUploadMode, PcHelperJob, PcHelperStatusResponse, ProductItem,
 } from '../../shared/types';
+import { PcHelperLaunchModal } from '../components/PcHelperLaunchModal';
 import { useToast } from '../components/ToastContext';
 
 interface PcHelperPageProps {
@@ -93,15 +95,21 @@ export function PcHelperPage({ products, onRefresh, publicDownloadOnly = false }
   const [submittingAction, setSubmittingAction] = useState<AutoUploadAction | null>(null);
   const [cancellingJob, setCancellingJob] = useState(false);
   const [logsExpanded, setLogsExpanded] = useState(false);
+  const [pendingJobAction, setPendingJobAction] = useState<{
+    action: AutoUploadAction;
+    title: string;
+  } | null>(null);
 
   const lastProgressSigRef = useRef('');
   const autoSelectedKeyRef = useRef('');
+  const helperConnectedRef = useRef(false);
 
   const fetchHelperStatus = useCallback(async () => {
     if (publicDownloadOnly) return;
     try {
       const res = await apiFetch<PcHelperStatusResponse>('/api/pc-helper/status');
       setStatusData(res);
+      helperConnectedRef.current = Boolean(res.connected);
       const sig = (res.activeJobs || [])
         .map((j) => `${j.id}:${j.status}:${j.items.filter((it) => it.status === 'success').length}`)
         .join('|');
@@ -209,11 +217,38 @@ export function PcHelperPage({ products, onRefresh, publicDownloadOnly = false }
     setSelectedIds(ids.length > 0 && ids.every((id) => selectedIds.has(id)) ? new Set() : new Set(ids));
   };
 
-  const handleDispatchJob = async (action: AutoUploadAction) => {
+  const handleDispatchJob = async (action: AutoUploadAction, skipHelperCheck = false) => {
     const ids = Array.from(selectedIds);
     if (ids.length === 0) return toast.info('작업할 상품을 먼저 선택해 주세요.');
     const marketName = MARKET_META.find((m) => m.key === selectedMarket)?.label || selectedMarket;
-    if (action === 'delete' && !window.confirm(`선택한 ${ids.length}건 상품을 ${marketName}에서 삭제하시겠습니까?`)) return;
+    if (
+      !skipHelperCheck &&
+      action === 'delete' &&
+      !window.confirm(`선택한 ${ids.length}건 상품을 ${marketName}에서 삭제하시겠습니까?`)
+    ) {
+      return;
+    }
+
+    // 오프라인 상태이면 서버 최신 연결 상태를 1회 재확인한 뒤 자동 실행 모달을 엽니다.
+    if (!skipHelperCheck) {
+      let isConnected = Boolean(statusData?.connected);
+      if (!isConnected) {
+        const fresh = await fetchFreshPcHelperStatus();
+        if (fresh) {
+          setStatusData(fresh);
+          helperConnectedRef.current = Boolean(fresh.connected);
+          isConnected = Boolean(fresh.connected);
+        }
+      }
+      if (!isConnected) {
+        setPendingJobAction({
+          action,
+          title: `${marketName} ${ACTION_LABELS[action]} (${ids.length}건)`,
+        });
+        return;
+      }
+    }
+
     setSubmittingAction(action);
     try {
       const payload = { market: selectedMarket, action, productIds: ids, fruitsMode: selectedMarket === 'fruits' ? fruitsMode : undefined };
@@ -221,7 +256,10 @@ export function PcHelperPage({ products, onRefresh, publicDownloadOnly = false }
         method: 'POST', body: JSON.stringify(payload),
       });
       const skipped = res.skippedReasons?.length ? ` (제외 ${res.skippedReasons.length}건)` : '';
-      toast.success(`${marketName} ${ACTION_LABELS[action]} 작업 등록 완료${skipped}`, statusData?.connected ? '매장 PC 헬퍼에서 순차 실행됩니다.' : 'PC 헬퍼를 켜면 즉시 시작됩니다.');
+      toast.success(
+        `${marketName} ${ACTION_LABELS[action]} 작업 등록 완료${skipped}`,
+        helperConnectedRef.current ? '매장 PC 헬퍼에서 순차 실행됩니다.' : 'PC 헬퍼를 켜면 즉시 시작됩니다.'
+      );
       await fetchHelperStatus();
       onRefresh();
     } catch (err: any) {
@@ -257,7 +295,7 @@ export function PcHelperPage({ products, onRefresh, publicDownloadOnly = false }
   };
 
   const downloadHref = statusData?.downloadUrl || '/api/pc-helper/download';
-  const installerVersion = statusData?.installerVersion || '1.0.1';
+  const installerVersion = statusData?.installerVersion || '1.0.2';
 
   return (
     <div className="space-y-6">
@@ -276,7 +314,7 @@ export function PcHelperPage({ products, onRefresh, publicDownloadOnly = false }
             className="min-h-10 px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 shadow-2xs whitespace-nowrap shrink-0 transition"
           >
             <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
-            <span>로그인 화면으로 이동</span>
+            <span>스튜디오로 돌아가기</span>
           </Link>
         </div>
       ) : (
@@ -346,14 +384,14 @@ export function PcHelperPage({ products, onRefresh, publicDownloadOnly = false }
         {publicDownloadOnly && (
           <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <span className="text-xs text-slate-500 leading-relaxed">
-              연동 코드 발급과 원격 오토 업로더 설정은 구제핏 로그인 후 상점 설정에서 이용할 수 있습니다.
+              설치를 마친 뒤 구제핏 스튜디오로 돌아가 업로드 버튼을 누르면 PC 헬퍼가 자동으로 실행됩니다.
             </span>
             <Link
               to="/"
               className="min-h-10 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition"
             >
               <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
-              <span>구제핏 로그인 화면으로 이동</span>
+              <span>스튜디오로 돌아가기</span>
             </Link>
           </div>
         )}
@@ -817,6 +855,27 @@ export function PcHelperPage({ products, onRefresh, publicDownloadOnly = false }
           )}
         </>
       )}
+
+      <PcHelperLaunchModal
+        isOpen={Boolean(pendingJobAction)}
+        actionTitle={pendingJobAction?.title || ''}
+        onClose={() => setPendingJobAction(null)}
+        onConnected={() => {
+          const next = pendingJobAction;
+          setPendingJobAction(null);
+          if (!next) return;
+          void (async () => {
+            await fetchHelperStatus();
+            await handleDispatchJob(next.action, true);
+          })();
+        }}
+        onProceedQueued={() => {
+          const next = pendingJobAction;
+          setPendingJobAction(null);
+          if (!next) return;
+          void handleDispatchJob(next.action, true);
+        }}
+      />
     </div>
   );
 }

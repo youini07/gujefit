@@ -25,7 +25,7 @@ import {
   resolveResourceLockForJob,
 } from './jobExecutor';
 
-const HELPER_VERSION = '1.0.1';
+const HELPER_VERSION = '1.0.2';
 const POLL_INTERVAL_MS = 4000;
 const ITEM_SAFE_DELAY_MS = 2500;
 

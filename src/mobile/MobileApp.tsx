@@ -4,7 +4,7 @@ import {
   ImagePlus,
   Package,
   Truck,
-  Share2,
+  Download,
   CheckCircle2,
   Monitor,
   Wand2,
@@ -291,7 +291,7 @@ export function MobileApp({
       {tab === 'list' && (
         <div className="p-4 space-y-3 max-w-lg mx-auto">
           <div className="text-xs text-slate-400 font-semibold tabular-nums">
-            판매중 상품 {onsaleItems.length}개 · [복사·업로드]를 눌러 마켓 앱에 등록하세요.
+            판매중 상품 {onsaleItems.length}개 · [사진저장·복사]를 눌러 사진을 폰에 저장하고 글을 복사하세요.
           </div>
           {onsaleItems.length === 0 ? (
             <div className="p-10 rounded-2xl bg-slate-900 border border-slate-800 text-center">
@@ -333,8 +333,8 @@ export function MobileApp({
                       onClick={() => setQuickUploadItem(p)}
                       className="flex-1 min-h-10 py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-1 whitespace-nowrap transition cursor-pointer"
                     >
-                      <Share2 className="w-3.5 h-3.5 shrink-0" />
-                      <span>복사·업로드</span>
+                      <Download className="w-3.5 h-3.5 shrink-0" />
+                      <span>사진저장·복사</span>
                     </button>
                     <button
                       type="button"
@@ -430,7 +430,7 @@ export function MobileApp({
           }`}
         >
           <Package className="w-5 h-5 shrink-0" />
-          <span>상품·복사</span>
+          <span>상품·저장</span>
         </button>
         <button
           type="button"

@@ -74,8 +74,8 @@ export function QrPairingModal({ isOpen, onClose }: QrPairingModalProps) {
             <span>스마트폰 웹앱 주요 기능</span>
           </div>
           <div>• 의류 연속 촬영 시 클라우드 자동 저장 및 AI 상품 설명 생성</div>
-          <div>• 당근 · 번개장터 · 중고나라 · 후르츠 · 차란 · 인스타 원클릭 복사</div>
-          <div>• 사진첩 첫 줄 순서 맞춤 일괄 저장 및 AI 모델 착샷 생성</div>
+          <div>• 사진 톡톡 개별·일괄 폰 저장 및 마켓별 제목·본문 원클릭 복사</div>
+          <div>• 대표순 정렬 일괄 저장 및 AI 모델 착샷 생성</div>
         </div>
 
         <div className="flex gap-2">

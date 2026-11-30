@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import {
   Copy,
-  Share2,
+  Download,
+  Check,
   X,
-  ExternalLink,
   CheckSquare,
   FileText,
   Ruler,
@@ -33,15 +33,14 @@ const PLATFORM_PRESETS: Array<{
   key: MobilePresetPlatform;
   label: string;
   maxTitleLen: number;
-  deepLink?: string;
 }> = [
   { key: 'universal', label: '범용', maxTitleLen: 50 },
-  { key: 'daangn', label: '당근', maxTitleLen: 40, deepLink: 'daangn://' },
-  { key: 'bunjang', label: '번개장터', maxTitleLen: 40, deepLink: 'bunjang://' },
-  { key: 'joongna', label: '중고나라', maxTitleLen: 40, deepLink: 'joongna://' },
-  { key: 'fruits', label: '후르츠', maxTitleLen: 60, deepLink: 'https://fruitsfamily.com' },
+  { key: 'daangn', label: '당근', maxTitleLen: 40 },
+  { key: 'bunjang', label: '번개장터', maxTitleLen: 40 },
+  { key: 'joongna', label: '중고나라', maxTitleLen: 40 },
+  { key: 'fruits', label: '후르츠', maxTitleLen: 60 },
   { key: 'charan', label: '차란', maxTitleLen: 50 },
-  { key: 'instagram', label: '인스타그램', maxTitleLen: 60, deepLink: 'instagram://' },
+  { key: 'instagram', label: '인스타', maxTitleLen: 60 },
 ];
 
 interface PreparedPhotoFile {
@@ -52,29 +51,46 @@ interface PreparedPhotoFile {
   blobUrl: string;
 }
 
+// iOS Safari는 <a download>만으로 사진 앱에 자동 저장되지 않으므로 OS 공유 시트('이미지 저장') 경로를 분기합니다.
+const isIosDevice = () =>
+  /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+// Android / PC에서는 공유 시트를 띄우지 않고 다운로드 폴더(갤러리)로 즉시 저장합니다.
+const triggerDirectDownload = (href: string, filename: string) => {
+  const a = document.createElement('a');
+  a.href = href;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+};
+
 /**
  * [src/mobile/UniversalQuickUploadModal.tsx]
- * 스마트폰 모든 오픈마켓 앱 수동 업로드 전용 '원클릭 복사 + 사진첩 일괄저장' 허브
+ * 스마트폰 수동 등록 전용 '톡톡 사진 저장 · 텍스트 복사' 허브
  *
- * 왜 모달이 열리자마자 백그라운드에서 File 객체를 메모리에 미리 빌드하는가:
- * - iOS Safari 및 Android Chrome의 `navigator.share({ files })`는 사용자 터치 직후 0ms 내에
- *   비동기 네트워크 대기 없이 즉시 호출되어야 OS 공유 시트('이미지 N개 저장')가 차단되지 않고 열리기 때문입니다.
+ * 왜 모달이 열리자마자 백그라운드에서 Blob/File 객체를 미리 빌드하는가:
+ * - Android/PC에서는 개별 썸네일 터치 즉시 네트워크 지연 없이 폰 갤러리로 바로 저장하기 위함이며,
+ * - iOS에서는 사용자 터치 직후 0ms 내에 `navigator.share({ files })`를 호출해야 OS 사진 저장 시트가 차단되지 않기 때문입니다.
  */
 export function UniversalQuickUploadModal({
   product,
   onClose,
 }: UniversalQuickUploadModalProps) {
   const toast = useToast();
-  const [preset, setPreset] = useState<MobilePresetPlatform>('daangn');
+  const [preset, setPreset] = useState<MobilePresetPlatform>('universal');
   const [reverseOrderForGallery, setReverseOrderForGallery] = useState(true);
-  const [selectedIndices, setSelectedIndices] = useState<Set<number>>(new Set());
+  const [savedIndices, setSavedIndices] = useState<Set<number>>(new Set());
+  const [copiedKeys, setCopiedKeys] = useState<Set<string>>(new Set());
   const [preparedFiles, setPreparedFiles] = useState<PreparedPhotoFile[]>([]);
   const [isPreloading, setIsPreloading] = useState(false);
 
   useEffect(() => {
     if (!product) return;
-    const allIdx = new Set(product.images.map((_, i) => i));
-    setSelectedIndices(allIdx);
+    setSavedIndices(new Set());
+    setCopiedKeys(new Set());
+    setPreparedFiles([]);
     setIsPreloading(true);
 
     const token = getAuthToken();
@@ -89,10 +105,11 @@ export function UniversalQuickUploadModal({
             token
           )}`;
           const res = await fetch(proxyUrl);
+          if (!res.ok) throw new Error('이미지 로드 실패');
           const blob = await res.blob();
           const blobUrl = URL.createObjectURL(blob);
           createdBlobUrls.push(blobUrl);
-          const fname = `item_${safeCode}_${String(idx + 1).padStart(2, '0')}.jpg`;
+          const fname = `gujefit_${safeCode}_${String(idx + 1).padStart(2, '0')}.jpg`;
           const fileObj = new File([blob], fname, { type: blob.type || 'image/jpeg' });
           return {
             idx,
@@ -151,14 +168,34 @@ export function UniversalQuickUploadModal({
       ? `가슴(허리)단면 : ${realParts[0]}cm / 총장 : ${realParts[1]}cm`
       : realParts[0] || '';
 
-  const copyText = async (label: string, text: string) => {
+  const bodyText =
+    preset === 'instagram'
+      ? `${product.snsCaption || product.shortDescription || product.marketDescription}\n\n${product.hashtags}`.trim()
+      : `${product.marketDescription}\n\n${product.hashtags}`.trim();
+
+  const buildPhotoFilename = (idx: number) =>
+    `gujefit_${safeCode}_${String(idx + 1).padStart(2, '0')}.jpg`;
+
+  const buildDownloadProxyUrl = (idx: number) =>
+    `/api/products/${product.id}/image-proxy/${idx}?download=1&token=${encodeURIComponent(
+      getAuthToken()
+    )}`;
+
+  const markSaved = (indices: number[]) => {
+    setSavedIndices((prev) => {
+      const next = new Set(prev);
+      indices.forEach((i) => next.add(i));
+      return next;
+    });
+  };
+
+  const copyText = async (key: string, label: string, text: string) => {
     if (!text.trim()) {
       toast.info(`${label} 내용이 비어 있습니다.`);
       return;
     }
     try {
       await navigator.clipboard.writeText(text);
-      toast.success(`[${label}] 복사 완료`, '마켓 앱 입력칸에 붙여넣으세요.');
     } catch {
       const ta = document.createElement('textarea');
       ta.value = text;
@@ -166,58 +203,89 @@ export function UniversalQuickUploadModal({
       ta.select();
       document.execCommand('copy');
       document.body.removeChild(ta);
-      toast.success(`[${label}] 복사 완료`);
     }
+    setCopiedKeys((prev) => new Set(prev).add(key));
+    toast.success(`[${label}] 복사 완료`);
   };
 
-  // 터치 즉시 0ms 동기적 OS 공유/사진첩 저장 호출
-  const handleSavePhotosToGallery = async () => {
-    let chosen = preparedFiles.filter((p) => selectedIndices.has(p.idx));
-    if (chosen.length === 0) {
-      toast.info('저장할 사진을 1장 이상 선택해 주세요.');
-      return;
-    }
-    if (reverseOrderForGallery) {
-      chosen = [...chosen].reverse();
-    }
+  // 썸네일 1장 톡 누르면 즉시 폰 저장 (Android/PC: 팝업 없는 다운로드, iOS: 0ms 사진 저장 시트)
+  const handleSaveSinglePhoto = async (idx: number) => {
+    const fname = buildPhotoFilename(idx);
+    const prepared = preparedFiles.find((p) => p.idx === idx);
+    const directHref = prepared?.blobUrl || buildDownloadProxyUrl(idx);
 
-    const validFiles = chosen.map((c) => c.fileObj).filter((f): f is File => Boolean(f));
-    const nav = navigator as any;
-    if (validFiles.length > 0 && nav.share && (!nav.canShare || nav.canShare({ files: validFiles }))) {
-      try {
-        await nav.share({ files: validFiles });
-        toast.success(`사진 ${validFiles.length}장 공유 시트를 열었습니다.`);
-        return;
-      } catch (err: any) {
-        if (String(err?.name || '').includes('Abort')) return;
+    if (isIosDevice()) {
+      const nav = navigator as Navigator & {
+        canShare?: (data: { files: File[] }) => boolean;
+      };
+      if (
+        prepared?.fileObj &&
+        typeof nav.share === 'function' &&
+        (!nav.canShare || nav.canShare({ files: [prepared.fileObj] }))
+      ) {
+        try {
+          await nav.share({ files: [prepared.fileObj] });
+          markSaved([idx]);
+          toast.success('사진 저장 시트를 열었습니다');
+          return;
+        } catch (err: any) {
+          if (String(err?.name || '').includes('Abort')) return;
+        }
       }
     }
 
-    // PC 브라우저 또는 구형 브라우저 폴백: 순차 다운로드
-    chosen.forEach((item, i) => {
-      if (!item.blobUrl) return;
-      setTimeout(() => {
-        const a = document.createElement('a');
-        a.href = item.blobUrl;
-        a.download = `gujefit_${safeCode}_${i + 1}.jpg`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-      }, i * 280);
-    });
-    toast.success(`사진 ${chosen.length}장 다운로드를 시작했습니다.`);
+    triggerDirectDownload(directHref, fname);
+    markSaved([idx]);
+    toast.success(`#${idx + 1} 사진 저장됨`);
   };
 
-  const handleCopyBodyAndOpenApp = async () => {
-    const bodyToCopy =
-      preset === 'instagram'
-        ? `${product.snsCaption || product.shortDescription}\n\n${product.hashtags}`
-        : `${product.marketDescription}\n\n${product.hashtags}`.trim();
-    await copyText('상세 본문', bodyToCopy);
-    if (activePresetInfo.deepLink) {
-      window.location.href = activePresetInfo.deepLink;
+  // 전체 사진 한 번에 저장 (iOS: OS 사진첩 일괄 시트, Android/PC: 260ms 간격 순차 갤러리 직행)
+  const handleSaveAllPhotos = async () => {
+    const total = product.images.length;
+    if (total === 0) {
+      toast.info('저장할 사진이 없습니다.');
+      return;
     }
+
+    const baseIndices = product.images.map((_, i) => i);
+    const orderedIndices = reverseOrderForGallery ? [...baseIndices].reverse() : baseIndices;
+
+    if (isIosDevice()) {
+      const allValidFiles = orderedIndices
+        .map((idx) => preparedFiles.find((p) => p.idx === idx)?.fileObj)
+        .filter((f): f is File => Boolean(f));
+      const nav = navigator as Navigator & {
+        canShare?: (data: { files: File[] }) => boolean;
+      };
+      if (
+        allValidFiles.length > 0 &&
+        typeof nav.share === 'function' &&
+        (!nav.canShare || nav.canShare({ files: allValidFiles }))
+      ) {
+        try {
+          await nav.share({ files: allValidFiles });
+          markSaved(baseIndices);
+          toast.success(`사진 ${allValidFiles.length}장 저장 시트를 열었습니다`);
+          return;
+        } catch (err: any) {
+          if (String(err?.name || '').includes('Abort')) return;
+        }
+      }
+    }
+
+    orderedIndices.forEach((idx, i) => {
+      const prepared = preparedFiles.find((p) => p.idx === idx);
+      const href = prepared?.blobUrl || buildDownloadProxyUrl(idx);
+      const fname = buildPhotoFilename(idx);
+      setTimeout(() => {
+        triggerDirectDownload(href, fname);
+      }, i * 260);
+    });
+    markSaved(baseIndices);
+    toast.success(`전체 ${total}장 저장을 시작했습니다`);
   };
+
+  const iosWaitingPreload = isPreloading && isIosDevice();
 
   return (
     <div
@@ -233,7 +301,7 @@ export function UniversalQuickUploadModal({
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="text-[11px] font-bold text-emerald-400 tabular-nums">
-              #{safeCode} · 모바일 수동 업로드
+              #{safeCode} · 사진 저장 · 텍스트 복사
             </div>
             <h3 className="text-base font-extrabold text-white line-clamp-1">
               {product.productName}
@@ -249,7 +317,7 @@ export function UniversalQuickUploadModal({
           </button>
         </div>
 
-        {/* 플랫폼 프리셋 선택 */}
+        {/* 플랫폼별 제목 글자수·문구 양식 선택 */}
         <div className="flex gap-1.5 overflow-x-auto pb-1">
           {PLATFORM_PRESETS.map((p) => (
             <button
@@ -267,11 +335,11 @@ export function UniversalQuickUploadModal({
           ))}
         </div>
 
-        {/* 1단계: 사진첩 일괄 저장 */}
+        {/* 1단계: 톡톡 개별 사진 저장 & 전체 한 번에 저장 */}
         <div className="p-4 rounded-2xl bg-slate-800/80 border border-slate-700 space-y-3">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <span className="text-xs font-extrabold text-white tabular-nums">
-              1. 사진 일괄 저장 ({selectedIndices.size}장)
+              1. 사진 저장 ({savedIndices.size}/{product.images.length}장 저장됨)
             </span>
             <label className="min-h-8 flex items-center gap-1.5 text-[11px] text-emerald-300 font-bold whitespace-nowrap cursor-pointer">
               <input
@@ -284,112 +352,180 @@ export function UniversalQuickUploadModal({
             </label>
           </div>
 
-          <div className="grid grid-cols-4 gap-2">
+          <p className="text-[11px] text-slate-300 leading-snug">
+            사진을 톡 누르면 폰에 바로 저장됩니다. (저장한 사진은 체크 표시)
+          </p>
+
+          <div className="grid grid-cols-3 gap-2.5">
             {product.images.map((im, idx) => {
-              const checked = selectedIndices.has(idx);
+              const isSaved = savedIndices.has(idx);
               return (
-                <div
+                <button
                   key={im.id || idx}
-                  onClick={() => {
-                    const next = new Set(selectedIndices);
-                    if (next.has(idx)) next.delete(idx);
-                    else next.add(idx);
-                    setSelectedIndices(next);
-                  }}
-                  className={`relative aspect-[3/4] rounded-xl overflow-hidden border-2 cursor-pointer transition ${
-                    checked ? 'border-emerald-500' : 'border-slate-700 opacity-45'
+                  type="button"
+                  onClick={() => void handleSaveSinglePhoto(idx)}
+                  aria-label={`${idx === 0 ? '대표' : `${idx + 1}번`} 사진 저장`}
+                  className={`relative aspect-[3/4] rounded-xl overflow-hidden border-2 bg-slate-900 active:scale-[0.98] transition cursor-pointer ${
+                    isSaved
+                      ? 'border-emerald-500'
+                      : 'border-slate-700 hover:border-slate-500'
                   }`}
                 >
-                  <img src={im.url} alt={im.label} className="w-full h-full object-cover" />
-                  <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-slate-950/75 text-[9px] font-bold text-white tabular-nums">
+                  <img src={im.url} alt={im.label || `사진 ${idx + 1}`} className="w-full h-full object-cover" />
+                  <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-slate-950/80 text-[9px] font-bold text-white tabular-nums">
                     {idx === 0 ? '대표' : `#${idx + 1}`}
                   </span>
-                </div>
+                  {isSaved && (
+                    <span className="absolute top-1 right-1 px-1 py-0.5 rounded bg-emerald-600 text-[9px] font-bold text-white inline-flex items-center gap-0.5">
+                      <Check className="w-2.5 h-2.5 shrink-0" />
+                      <span>저장됨</span>
+                    </span>
+                  )}
+                  <span className="absolute inset-x-0 bottom-0 py-1 px-1.5 bg-slate-950/75 text-[10px] font-bold text-slate-100 flex items-center justify-center gap-1">
+                    <Download className="w-3 h-3 text-emerald-400 shrink-0" />
+                    <span>{isSaved ? '다시 저장' : '톡 저장'}</span>
+                  </span>
+                </button>
               );
             })}
           </div>
 
           <button
             type="button"
-            disabled={isPreloading}
-            onClick={() => void handleSavePhotosToGallery()}
+            disabled={iosWaitingPreload || product.images.length === 0}
+            onClick={() => void handleSaveAllPhotos()}
             className="w-full min-h-11 py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold flex items-center justify-center gap-2 shadow-2xs whitespace-nowrap tabular-nums transition cursor-pointer"
           >
-            {isPreloading ? (
+            {iosWaitingPreload ? (
               <span>고화질 사진 준비 중...</span>
             ) : (
               <>
-                <Share2 className="w-4 h-4 shrink-0" />
-                <span>사진 {selectedIndices.size}장 갤러리 저장 · 공유</span>
+                <Download className="w-4 h-4 shrink-0" />
+                <span>전체 {product.images.length}장 한 번에 저장</span>
               </>
             )}
           </button>
         </div>
 
-        {/* 2단계: 항목별 원클릭 복사 패드 */}
+        {/* 2단계: 항목별 원터치 복사 패드 */}
         <div className="p-4 rounded-2xl bg-slate-800/80 border border-slate-700 space-y-2.5">
-          <div className="text-xs font-extrabold text-white">
-            2. 항목별 복사 ({activePresetInfo.label} 기준)
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-extrabold text-white">
+              2. 항목별 복사 ({activePresetInfo.label} 기준)
+            </span>
+            {copiedKeys.size > 0 && (
+              <span className="text-[11px] font-bold text-emerald-400 tabular-nums">
+                {copiedKeys.size}개 복사됨
+              </span>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
-              onClick={() => void copyText('제목', formattedTitle)}
-              className="min-w-0 min-h-11 py-2.5 px-3 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer"
+              onClick={() => void copyText('title', '제목', formattedTitle)}
+              className={`min-w-0 min-h-11 py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap border transition cursor-pointer ${
+                copiedKeys.has('title')
+                  ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
+                  : 'bg-slate-700 hover:bg-slate-600 border-transparent text-slate-100'
+              }`}
             >
-              <Copy className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              <span>제목 복사</span>
+              {copiedKeys.has('title') ? (
+                <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              ) : (
+                <Copy className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              )}
+              <span>{copiedKeys.has('title') ? '제목 복사됨' : '제목 복사'}</span>
             </button>
             <button
               type="button"
-              onClick={() => void copyText('판매가격', String(product.salePrice || ''))}
-              className="min-w-0 min-h-11 py-2.5 px-3 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap tabular-nums transition cursor-pointer"
+              onClick={() => void copyText('price', '판매가격', String(product.salePrice || ''))}
+              className={`min-w-0 min-h-11 py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap tabular-nums border transition cursor-pointer ${
+                copiedKeys.has('price')
+                  ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
+                  : 'bg-slate-700 hover:bg-slate-600 border-transparent text-slate-100'
+              }`}
             >
-              <Copy className="w-3.5 h-3.5 text-slate-300 shrink-0" />
-              <span className="truncate">가격 ({(product.salePrice || 0).toLocaleString()}원)</span>
+              {copiedKeys.has('price') ? (
+                <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              ) : (
+                <Copy className="w-3.5 h-3.5 text-slate-300 shrink-0" />
+              )}
+              <span className="truncate">
+                {copiedKeys.has('price')
+                  ? `${(product.salePrice || 0).toLocaleString()}원 복사됨`
+                  : `가격 (${(product.salePrice || 0).toLocaleString()}원)`}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void copyText('body', '상세본문', bodyText)}
+              className={`min-w-0 min-h-11 py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap border transition cursor-pointer ${
+                copiedKeys.has('body')
+                  ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
+                  : 'bg-slate-700 hover:bg-slate-600 border-transparent text-slate-100'
+              }`}
+            >
+              {copiedKeys.has('body') ? (
+                <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              ) : (
+                <FileText className="w-3.5 h-3.5 text-slate-300 shrink-0" />
+              )}
+              <span>{copiedKeys.has('body') ? '상세본문 복사됨' : '상세본문 복사'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void copyText('size', '실측 사이즈', measurementText)}
+              className={`min-w-0 min-h-11 py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap border transition cursor-pointer ${
+                copiedKeys.has('size')
+                  ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
+                  : 'bg-slate-700 hover:bg-slate-600 border-transparent text-slate-100'
+              }`}
+            >
+              {copiedKeys.has('size') ? (
+                <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              ) : (
+                <Ruler className="w-3.5 h-3.5 text-slate-300 shrink-0" />
+              )}
+              <span>{copiedKeys.has('size') ? '실측 복사됨' : '실측 복사'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void copyText('tags', '해시태그', product.hashtags)}
+              className={`min-w-0 min-h-11 py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap border transition cursor-pointer ${
+                copiedKeys.has('tags')
+                  ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
+                  : 'bg-slate-700 hover:bg-slate-600 border-transparent text-slate-100'
+              }`}
+            >
+              {copiedKeys.has('tags') ? (
+                <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              ) : (
+                <Hash className="w-3.5 h-3.5 text-slate-300 shrink-0" />
+              )}
+              <span>{copiedKeys.has('tags') ? '해시태그 복사됨' : '해시태그 복사'}</span>
             </button>
             <button
               type="button"
               onClick={() =>
                 void copyText(
-                  '마켓 상세본문',
-                  `${product.marketDescription}\n\n${product.hashtags}`.trim()
-                )
-              }
-              className="min-w-0 min-h-11 py-2.5 px-3 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer"
-            >
-              <FileText className="w-3.5 h-3.5 text-slate-300 shrink-0" />
-              <span>상세본문 복사</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void copyText('실측 사이즈', measurementText)}
-              className="min-w-0 min-h-11 py-2.5 px-3 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer"
-            >
-              <Ruler className="w-3.5 h-3.5 text-slate-300 shrink-0" />
-              <span>실측 복사</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void copyText('해시태그', product.hashtags)}
-              className="min-w-0 min-h-11 py-2.5 px-3 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer"
-            >
-              <Hash className="w-3.5 h-3.5 text-slate-300 shrink-0" />
-              <span>해시태그 복사</span>
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                void copyText(
+                  'en',
                   '영문 제목+설명',
                   `${product.nameEN}\n\n${product.descEN}`.trim()
                 )
               }
-              className="min-w-0 min-h-11 py-2.5 px-3 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer"
+              className={`min-w-0 min-h-11 py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap border transition cursor-pointer ${
+                copiedKeys.has('en')
+                  ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
+                  : 'bg-slate-700 hover:bg-slate-600 border-transparent text-slate-100'
+              }`}
             >
-              <Globe className="w-3.5 h-3.5 text-slate-300 shrink-0" />
-              <span>영문 설명 복사</span>
+              {copiedKeys.has('en') ? (
+                <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              ) : (
+                <Globe className="w-3.5 h-3.5 text-slate-300 shrink-0" />
+              )}
+              <span>{copiedKeys.has('en') ? '영문 설명 복사됨' : '영문 설명 복사'}</span>
             </button>
           </div>
 
@@ -397,28 +533,28 @@ export function UniversalQuickUploadModal({
             type="button"
             onClick={() =>
               void copyText(
+                'all',
                 '통합 글쓰기 묶음',
-                `${formattedTitle}\n판매가: ${(product.salePrice || 0).toLocaleString()}원\n\n${
-                  product.marketDescription
-                }\n\n${product.hashtags}`
+                `${formattedTitle}\n판매가: ${(product.salePrice || 0).toLocaleString()}원\n\n${bodyText}`
               )
             }
-            className="w-full min-h-11 py-2.5 px-3 rounded-xl border border-slate-600 hover:bg-slate-700/60 text-xs font-bold text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer"
+            className={`w-full min-h-11 py-2.5 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer ${
+              copiedKeys.has('all')
+                ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
+                : 'border-slate-600 hover:bg-slate-700/60 text-slate-200'
+            }`}
           >
-            <CheckSquare className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            <span>제목 + 가격 + 본문 전체 복사</span>
+            {copiedKeys.has('all') ? (
+              <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            ) : (
+              <CheckSquare className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            )}
+            <span>
+              {copiedKeys.has('all')
+                ? '제목 + 가격 + 본문 전체 복사됨'
+                : '제목 + 가격 + 본문 전체 복사'}
+            </span>
           </button>
-
-          {activePresetInfo.deepLink && (
-            <button
-              type="button"
-              onClick={() => void handleCopyBodyAndOpenApp()}
-              className="w-full min-h-11 py-3 px-4 rounded-xl bg-white hover:bg-slate-100 text-slate-950 text-xs font-extrabold flex items-center justify-center gap-1.5 mt-1 whitespace-nowrap transition cursor-pointer"
-            >
-              <ExternalLink className="w-4 h-4 shrink-0" />
-              <span>본문 복사 후 {activePresetInfo.label} 열기</span>
-            </button>
-          )}
         </div>
       </div>
     </div>

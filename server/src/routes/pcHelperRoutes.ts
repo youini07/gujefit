@@ -56,9 +56,9 @@ import {
 
 export const pcHelperRouter = Router();
 
-const DEFAULT_INSTALLER_VERSION = '1.0.1';
+const DEFAULT_INSTALLER_VERSION = '1.0.2';
 const DEFAULT_DOWNLOAD_URL =
-  'https://img.gujefit.com/releases/Gujefit-PC-Helper-Setup-1.0.1.exe';
+  'https://img.gujefit.com/releases/Gujefit-PC-Helper-Setup-1.0.2.exe';
 const HEARTBEAT_TTL_MS = 45_000;
 const MAX_RELEASE_BINARY_BYTES = 300 * 1024 * 1024; // 300MB 상한
 

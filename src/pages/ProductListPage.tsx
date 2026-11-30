@@ -4,10 +4,12 @@ import {
   RotateCcw, Plus, LayoutGrid, List, Package, Image as ImageIcon, UserCheck,
 } from 'lucide-react';
 import { apiDownloadFile, apiFetch } from '../lib/api';
+import { fetchFreshPcHelperStatus } from '../lib/pcHelperLauncher';
 import type {
   AutoUploadBatchAction, AutoUploadMarket, FruitsUploadMode, PcHelperJob, PcHelperStatusResponse, ProductItem, ProductStatus,
 } from '../../shared/types';
 import { AnalysisStudioView } from '../components/AnalysisStudioView';
+import { PcHelperLaunchModal } from '../components/PcHelperLaunchModal';
 import { ProductImagesGalleryModal } from '../components/ProductImagesGalleryModal';
 import { SoldCleanupModal } from '../components/SoldCleanupModal';
 import {
@@ -43,13 +45,21 @@ export function ProductListPage({
   const [busyChannel, setBusyChannel] = useState<string | null>(null);
   const [galleryProduct, setGalleryProduct] = useState<ProductItem | null>(null);
   const [soldModalState, setSoldModalState] = useState<{ product: ProductItem; cleanupOnly: boolean } | null>(null);
+  const [pendingHelperAction, setPendingHelperAction] = useState<{
+    channels: WorkspaceChannelKey[];
+    action: AutoUploadBatchAction;
+    productIds: number[];
+    title: string;
+  } | null>(null);
   const prevJobProgressRef = useRef('');
+  const helperConnectedRef = useRef(false);
 
   // PC 헬퍼 상태와 작업 진행률을 5초마다 조회하고, 작업 완료·진행 변화 시 상품 목록을 자동 새로고침합니다.
   const fetchHelperStatus = useCallback(async () => {
     try {
       const res = await apiFetch<PcHelperStatusResponse>('/api/pc-helper/status');
       setHelperStatus(res);
+      helperConnectedRef.current = Boolean(res.connected);
       const sig = (res.activeJobs || [])
         .map((j) => `${j.id}:${j.status}:${j.items.filter((it) => it.status === 'success').length}`)
         .join('|');
@@ -156,31 +166,61 @@ export function ProductListPage({
 
   // 5대 채널(구제로 · 번개장터 · 중고나라 · 후르츠 · 차란) 다중 업로드·삭제·순환·상단업·가격동기화 통합 핸들러
   const handleMultiChannelAction = useCallback(
-    async (channels: WorkspaceChannelKey[], action: AutoUploadBatchAction, productIds: number[]) => {
+    async (
+      channels: WorkspaceChannelKey[],
+      action: AutoUploadBatchAction,
+      productIds: number[],
+      skipHelperCheck = false
+    ) => {
       if (busyChannel || channels.length === 0 || productIds.length === 0) return;
       const channelNames = channels
         .map((ch) => WORKSPACE_CHANNELS.find((c) => c.key === ch)?.label || ch)
         .join(' · ');
       const actionLabel = CHANNEL_ACTION_LABELS[action];
 
-      if (action === 'delete') {
-        const single = productIds.length === 1 ? products.find((p) => p.id === productIds[0]) : null;
-        const confirmMsg = single
-          ? `${formatProductLabel(single)} 상품을 ${channelNames}에서 삭제하시겠습니까?`
-          : `선택한 ${productIds.length}개 상품을 ${channelNames}에서 삭제하시겠습니까?`;
-        if (!window.confirm(confirmMsg)) return;
-      } else if (action === 'rotate') {
-        if (
-          !window.confirm(
-            `선택한 채널(${channelNames})에서 기존 게시물을 삭제한 뒤 최신 순으로 재업로드합니다. 진행할까요?`
-          )
-        ) {
-          return;
+      // 자동 실행 모달 통과 후 재호출 시 확인창을 중복 표시하지 않기 위해 skipHelperCheck일 때는 건너뜁니다.
+      if (!skipHelperCheck) {
+        if (action === 'delete') {
+          const single = productIds.length === 1 ? products.find((p) => p.id === productIds[0]) : null;
+          const confirmMsg = single
+            ? `${formatProductLabel(single)} 상품을 ${channelNames}에서 삭제하시겠습니까?`
+            : `선택한 ${productIds.length}개 상품을 ${channelNames}에서 삭제하시겠습니까?`;
+          if (!window.confirm(confirmMsg)) return;
+        } else if (action === 'rotate') {
+          if (
+            !window.confirm(
+              `선택한 채널(${channelNames})에서 기존 게시물을 삭제한 뒤 최신 순으로 재업로드합니다. 진행할까요?`
+            )
+          ) {
+            return;
+          }
         }
       }
 
       const includeGujero = channels.includes('gujero');
       const fourMarkets = channels.filter((ch): ch is AutoUploadMarket => ch !== 'gujero');
+
+      // 4대 마켓이 포함된 작업에서 PC 헬퍼가 오프라인이면 최신 상태를 1회 재확인한 뒤 자동 실행 모달을 엽니다.
+      if (fourMarkets.length > 0 && !skipHelperCheck) {
+        let isConnected = Boolean(helperStatus?.connected);
+        if (!isConnected) {
+          const fresh = await fetchFreshPcHelperStatus();
+          if (fresh) {
+            setHelperStatus(fresh);
+            helperConnectedRef.current = Boolean(fresh.connected);
+            isConnected = Boolean(fresh.connected);
+          }
+        }
+        if (!isConnected) {
+          setPendingHelperAction({
+            channels,
+            action,
+            productIds,
+            title: `${channelNames} ${actionLabel} (${productIds.length}건)`,
+          });
+          return;
+        }
+      }
 
       setBusyChannel(channels.length === 1 ? `${channels[0]}:${action}` : `batch:${action}`);
       const summaryParts: string[] = [];
@@ -238,7 +278,7 @@ export function ProductListPage({
               (sum, list) => sum + (Array.isArray(list) ? list.length : 0),
               0
             );
-            const helperHint = helperStatus?.connected
+            const helperHint = helperConnectedRef.current
               ? 'PC 헬퍼에서 순차 실행됩니다.'
               : 'PC 헬퍼 실행 시 자동 시작됩니다.';
             summaryParts.push(
@@ -569,6 +609,27 @@ export function ProductListPage({
         onCompleted={() => {
           void fetchHelperStatus();
           onRefresh();
+        }}
+      />
+
+      <PcHelperLaunchModal
+        isOpen={Boolean(pendingHelperAction)}
+        actionTitle={pendingHelperAction?.title || ''}
+        onClose={() => setPendingHelperAction(null)}
+        onConnected={() => {
+          const next = pendingHelperAction;
+          setPendingHelperAction(null);
+          if (!next) return;
+          void (async () => {
+            await fetchHelperStatus();
+            await handleMultiChannelAction(next.channels, next.action, next.productIds, true);
+          })();
+        }}
+        onProceedQueued={() => {
+          const next = pendingHelperAction;
+          setPendingHelperAction(null);
+          if (!next) return;
+          void handleMultiChannelAction(next.channels, next.action, next.productIds, true);
         }}
       />
     </div>
