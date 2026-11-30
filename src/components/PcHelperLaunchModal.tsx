@@ -4,19 +4,24 @@ import {
   AlertCircle,
   CheckCircle2,
   Download,
+  ExternalLink,
   Loader2,
   Monitor,
   RefreshCw,
   X,
 } from 'lucide-react';
 import {
-  attemptAutoLaunchPcHelper,
+  buildPcHelperLaunchUrl,
   fetchFreshPcHelperStatus,
+  getCachedPcHelperLaunchUrl,
+  launchPcHelperSync,
+  warmPcHelperPairToken,
 } from '../lib/pcHelperLauncher';
 
 export interface PcHelperLaunchModalProps {
   isOpen: boolean;
   actionTitle: string;
+  alreadyLaunched?: boolean;
   onClose: () => void;
   onConnected: () => void;
   onProceedQueued?: () => void;
@@ -24,18 +29,19 @@ export interface PcHelperLaunchModalProps {
 
 type LaunchPhase = 'launching' | 'connected' | 'not_installed';
 
-const MAX_WAIT_SECONDS = 7;
-const POLL_INTERVAL_MS = 1200;
-const MAX_POLL_CHECKS = 6;
-const REDIRECT_COUNTDOWN_SECONDS = 3;
+const MAX_WAIT_SECONDS = 15;
+const POLL_INTERVAL_MS = 1000;
+const BACKGROUND_POLL_INTERVAL_MS = 1500;
+const REDIRECT_COUNTDOWN_SECONDS = 5;
 
 /**
  * 4대 마켓(번개장터·중고나라·후르츠·차란) 작업 시 PC 헬퍼 오프라인 상태에서
- * `gujefit-helper://` 프로토콜로 자동 실행을 시도하고, 7초 내 미연결 시 설치 페이지(/download)로 안내하는 모달
+ * `gujefit-helper://` 프로토콜로 자동 실행을 시도하고, 15초 내 미연결 시 설치 페이지(/download)로 안내하는 모달
  */
 export function PcHelperLaunchModal({
   isOpen,
   actionTitle,
+  alreadyLaunched = false,
   onClose,
   onConnected,
   onProceedQueued,
@@ -44,14 +50,18 @@ export function PcHelperLaunchModal({
   const [phase, setPhase] = useState<LaunchPhase>('launching');
   const [elapsedSec, setElapsedSec] = useState(0);
   const [redirectCountdown, setRedirectCountdown] = useState(REDIRECT_COUNTDOWN_SECONDS);
-  const [attemptKey, setAttemptKey] = useState(0);
+  const [protocolUrl, setProtocolUrl] = useState(() => getCachedPcHelperLaunchUrl());
 
-  // 콜백 참조를 최신으로 유지해 부모 리렌더링으로 폴링·타이머가 초기화되지 않도록 격리합니다.
+  // 콜백과 타이머 참조를 최신으로 유지해 부모 리렌더링으로 폴링·카운트다운이 끊어지지 않도록 격리합니다.
   const onCloseRef = useRef(onClose);
   const onConnectedRef = useRef(onConnected);
+  const alreadyLaunchedRef = useRef(alreadyLaunched);
   const redirectTimerRef = useRef<number | null>(null);
+  const connectedTimerRef = useRef<number | null>(null);
+  const elapsedSecRef = useRef(0);
   onCloseRef.current = onClose;
   onConnectedRef.current = onConnected;
+  alreadyLaunchedRef.current = alreadyLaunched;
 
   const clearRedirectTimer = () => {
     if (redirectTimerRef.current !== null) {
@@ -60,67 +70,114 @@ export function PcHelperLaunchModal({
     }
   };
 
-  // 모달이 열리거나 재시도할 때 자동 실행 신호 발사 및 7초(1200ms x 6회) 연결 폴링을 수행합니다.
+  const clearConnectedTimer = () => {
+    if (connectedTimerRef.current !== null) {
+      window.clearTimeout(connectedTimerRef.current);
+      connectedTimerRef.current = null;
+    }
+  };
+
+  // 모달이 열릴 때 최신 프로토콜 URL을 동기화하고, 호출 측에서 미실행 상태면 즉시 1회 동기 실행합니다.
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      clearRedirectTimer();
+      clearConnectedTimer();
+      elapsedSecRef.current = 0;
+      setPhase('launching');
+      setElapsedSec(0);
+      setRedirectCountdown(REDIRECT_COUNTDOWN_SECONDS);
+      return;
+    }
 
     let cancelled = false;
-    let pollChecks = 0;
-    let connectedTimer: number | null = null;
-    let pollInFlight = false;
-
+    elapsedSecRef.current = 0;
     setPhase('launching');
     setElapsedSec(0);
     setRedirectCountdown(REDIRECT_COUNTDOWN_SECONDS);
+    setProtocolUrl(getCachedPcHelperLaunchUrl());
 
-    void attemptAutoLaunchPcHelper();
+    // 클릭 핸들러에서 0ms 동기 실행(alreadyLaunched)했다면 중복 프로토콜 호출을 방지합니다.
+    if (!alreadyLaunchedRef.current) {
+      const launchedUrl = launchPcHelperSync();
+      setProtocolUrl(launchedUrl);
+    }
 
-    const secTimer = window.setInterval(() => {
-      if (cancelled) return;
-      setElapsedSec((prev) => Math.min(MAX_WAIT_SECONDS, prev + 1));
-    }, 1000);
+    void warmPcHelperPairToken().then((token) => {
+      if (!cancelled) {
+        setProtocolUrl(buildPcHelperLaunchUrl(token));
+      }
+    });
 
-    const stopPolling = () => {
-      window.clearInterval(secTimer);
+    return () => {
+      cancelled = true;
+      clearRedirectTimer();
+      clearConnectedTimer();
+    };
+  }, [isOpen]);
+
+  // launching(1초 간격) 및 not_installed(1.5초 백그라운드) 단계 모두에서 PC 헬퍼 연결을 지속 감시합니다.
+  useEffect(() => {
+    if (!isOpen || (phase !== 'launching' && phase !== 'not_installed')) return;
+
+    let cancelled = false;
+    let pollInFlight = false;
+    let secTimer: number | null = null;
+
+    const stopLocalTimers = () => {
+      if (secTimer !== null) {
+        window.clearInterval(secTimer);
+        secTimer = null;
+      }
       window.clearInterval(pollTimer);
     };
 
+    if (phase === 'launching') {
+      secTimer = window.setInterval(() => {
+        if (cancelled) return;
+        const nextSec = elapsedSecRef.current + 1;
+        elapsedSecRef.current = nextSec;
+        if (nextSec >= MAX_WAIT_SECONDS) {
+          setElapsedSec(MAX_WAIT_SECONDS);
+          setRedirectCountdown(REDIRECT_COUNTDOWN_SECONDS);
+          setPhase('not_installed');
+          return;
+        }
+        setElapsedSec(nextSec);
+      }, 1000);
+    }
+
+    const intervalMs = phase === 'launching' ? POLL_INTERVAL_MS : BACKGROUND_POLL_INTERVAL_MS;
     const pollTimer = window.setInterval(() => {
       if (cancelled || pollInFlight) return;
       pollInFlight = true;
-      pollChecks += 1;
 
       void fetchFreshPcHelperStatus()
         .then((res) => {
           if (cancelled) return;
           if (res?.connected) {
-            stopPolling();
+            // 미설치 안내 카운트다운 중이라도 뒤늦게 연결되면 즉시 이동을 멈추고 작업을 시작합니다.
+            stopLocalTimers();
+            clearRedirectTimer();
             setPhase('connected');
-            connectedTimer = window.setTimeout(() => {
-              if (!cancelled) onConnectedRef.current();
+            clearConnectedTimer();
+            connectedTimerRef.current = window.setTimeout(() => {
+              connectedTimerRef.current = null;
+              onConnectedRef.current();
             }, 300);
-            return;
-          }
-          if (pollChecks >= MAX_POLL_CHECKS) {
-            stopPolling();
-            setElapsedSec(MAX_WAIT_SECONDS);
-            setRedirectCountdown(REDIRECT_COUNTDOWN_SECONDS);
-            setPhase('not_installed');
           }
         })
         .finally(() => {
           pollInFlight = false;
         });
-    }, POLL_INTERVAL_MS);
+    }, intervalMs);
 
     return () => {
       cancelled = true;
-      stopPolling();
-      if (connectedTimer !== null) window.clearTimeout(connectedTimer);
+      stopLocalTimers();
     };
-  }, [isOpen, attemptKey]);
+  }, [isOpen, phase]);
 
-  // 미설치 판정 후 3초 카운트다운을 거쳐 /download 설치 페이지로 자동 이동합니다.
+  // 미설치 판정 후 5초 카운트다운을 거쳐 /download 설치 페이지로 자동 이동합니다.
   useEffect(() => {
     if (!isOpen || phase !== 'not_installed') {
       clearRedirectTimer();
@@ -151,6 +208,7 @@ export function PcHelperLaunchModal({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         clearRedirectTimer();
+        clearConnectedTimer();
         onCloseRef.current();
       }
     };
@@ -162,23 +220,29 @@ export function PcHelperLaunchModal({
 
   const handleClose = () => {
     clearRedirectTimer();
+    clearConnectedTimer();
     onClose();
   };
 
-  const handleRetryLaunch = () => {
+  // 네이티브 <a href={protocolUrl}> 클릭 시 브라우저 제스처가 차단되지 않도록 preventDefault 없이 상태만 초기화합니다.
+  const handleDirectLaunchClick = () => {
     clearRedirectTimer();
+    elapsedSecRef.current = 0;
+    setElapsedSec(0);
+    setRedirectCountdown(REDIRECT_COUNTDOWN_SECONDS);
     setPhase('launching');
-    setAttemptKey((k) => k + 1);
   };
 
   const handleGoDownload = () => {
     clearRedirectTimer();
+    clearConnectedTimer();
     onClose();
     navigate('/download');
   };
 
   const handleProceedQueued = () => {
     clearRedirectTimer();
+    clearConnectedTimer();
     if (!onProceedQueued) return;
     onProceedQueued();
   };
@@ -267,7 +331,7 @@ export function PcHelperLaunchModal({
                 </div>
                 <p className="text-xs leading-relaxed text-amber-900/90">
                   구제핏 PC 헬퍼가 설치되어 있지 않거나 실행되지 않았습니다.
-                  번개장터·중고나라·후르츠·차란 자동 업로드를 사용하려면 PC 헬퍼(v1.0.2) 설치가
+                  번개장터·중고나라·후르츠·차란 자동 업로드를 사용하려면 PC 헬퍼(v1.0.3) 설치가
                   필요합니다.
                 </p>
                 <div className="pt-1 border-t border-amber-200/80 text-xs font-bold text-amber-800 tabular-nums">
@@ -290,14 +354,14 @@ export function PcHelperLaunchModal({
         {/* 푸터 */}
         {phase === 'launching' && (
           <div className="px-5 py-3.5 border-t border-slate-100 bg-white flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={handleRetryLaunch}
+            <a
+              href={protocolUrl}
+              onClick={handleDirectLaunchClick}
               className="min-h-10 px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
             >
-              <RefreshCw className="w-3.5 h-3.5 shrink-0" />
-              <span>다시 실행 신호 보내기</span>
-            </button>
+              <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+              <span>PC 헬퍼 바로 열기</span>
+            </a>
             <button
               type="button"
               onClick={handleClose}
@@ -310,14 +374,14 @@ export function PcHelperLaunchModal({
 
         {phase === 'not_installed' && (
           <div className="px-5 py-3.5 border-t border-slate-100 bg-white flex flex-wrap items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={handleRetryLaunch}
+            <a
+              href={protocolUrl}
+              onClick={handleDirectLaunchClick}
               className="min-h-10 px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5 shrink-0" />
               <span>다시 실행 시도</span>
-            </button>
+            </a>
             {onProceedQueued && (
               <button
                 type="button"

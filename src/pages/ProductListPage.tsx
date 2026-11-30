@@ -4,7 +4,7 @@ import {
   RotateCcw, Plus, LayoutGrid, List, Package, Image as ImageIcon, UserCheck,
 } from 'lucide-react';
 import { apiDownloadFile, apiFetch } from '../lib/api';
-import { fetchFreshPcHelperStatus } from '../lib/pcHelperLauncher';
+import { launchPcHelperSync, warmPcHelperPairToken } from '../lib/pcHelperLauncher';
 import type {
   AutoUploadBatchAction, AutoUploadMarket, FruitsUploadMode, PcHelperJob, PcHelperStatusResponse, ProductItem, ProductStatus,
 } from '../../shared/types';
@@ -67,6 +67,10 @@ export function ProductListPage({
       prevJobProgressRef.current = sig;
     } catch {}
   }, [onRefresh]);
+
+  useEffect(() => {
+    void warmPcHelperPairToken();
+  }, []);
 
   useEffect(() => {
     void fetchHelperStatus();
@@ -200,18 +204,11 @@ export function ProductListPage({
       const includeGujero = channels.includes('gujero');
       const fourMarkets = channels.filter((ch): ch is AutoUploadMarket => ch !== 'gujero');
 
-      // 4대 마켓이 포함된 작업에서 PC 헬퍼가 오프라인이면 최신 상태를 1회 재확인한 뒤 자동 실행 모달을 엽니다.
+      // 4대 마켓이 포함된 작업에서 PC 헬퍼가 오프라인이면 await 없이 클릭 0ms 시점에 즉시 프로토콜을 발사합니다.
       if (fourMarkets.length > 0 && !skipHelperCheck) {
-        let isConnected = Boolean(helperStatus?.connected);
+        const isConnected = Boolean(helperConnectedRef.current || helperStatus?.connected);
         if (!isConnected) {
-          const fresh = await fetchFreshPcHelperStatus();
-          if (fresh) {
-            setHelperStatus(fresh);
-            helperConnectedRef.current = Boolean(fresh.connected);
-            isConnected = Boolean(fresh.connected);
-          }
-        }
-        if (!isConnected) {
+          launchPcHelperSync();
           setPendingHelperAction({
             channels,
             action,
@@ -615,6 +612,7 @@ export function ProductListPage({
       <PcHelperLaunchModal
         isOpen={Boolean(pendingHelperAction)}
         actionTitle={pendingHelperAction?.title || ''}
+        alreadyLaunched
         onClose={() => setPendingHelperAction(null)}
         onConnected={() => {
           const next = pendingHelperAction;

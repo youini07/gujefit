@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, Check, CheckCircle2, RefreshCw, Trash2, X } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { fetchFreshPcHelperStatus } from '../lib/pcHelperLauncher';
+import { launchPcHelperSync, warmPcHelperPairToken } from '../lib/pcHelperLauncher';
 import type {
   AutoUploadMarket,
   FruitsUploadMode,
@@ -72,9 +72,10 @@ export function SoldCleanupModal({
     [product]
   );
 
-  // 모달이 열릴 때 등록된 첫 번째 채널을 판매처 기본값으로 두고, 나머지 등록 채널을 자동 선택합니다.
+  // 모달이 열릴 때 페어링 토큰을 미리 캐싱하고, 등록된 첫 번째 채널을 판매처 기본값으로 둡니다.
   useEffect(() => {
     if (!product) return;
+    void warmPcHelperPairToken();
     setLaunchModalOpen(false);
     const reg = WORKSPACE_CHANNELS.filter((ch) => isProductRegisteredOnChannel(product, ch.key));
     const initialOrigin: SoldOriginKey = reg.length > 0 ? reg[0].key : 'bunjang';
@@ -185,13 +186,11 @@ export function SoldCleanupModal({
       return;
     }
 
-    // 4대 마켓 삭제가 포함되어 있고 PC 헬퍼가 오프라인이면 최신 상태 재확인 후 자동 실행을 먼저 시도합니다.
+    // 4대 마켓 삭제가 포함되어 있고 PC 헬퍼가 오프라인이면 await 없이 클릭 0ms 시점에 즉시 프로토콜을 발사합니다.
     if (hasFourMarketDelete && !helperConnected) {
-      const fresh = await fetchFreshPcHelperStatus();
-      if (!fresh?.connected) {
-        setLaunchModalOpen(true);
-        return;
-      }
+      launchPcHelperSync();
+      setLaunchModalOpen(true);
+      return;
     }
 
     await executeCleanup();
@@ -426,6 +425,7 @@ export function SoldCleanupModal({
       <PcHelperLaunchModal
         isOpen={launchModalOpen}
         actionTitle={`${fourMarketDeleteNames || '4대 마켓'} 중복 게시물 삭제`}
+        alreadyLaunched
         onClose={() => setLaunchModalOpen(false)}
         onConnected={() => {
           setLaunchModalOpen(false);

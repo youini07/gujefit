@@ -56,10 +56,10 @@ import {
 
 export const pcHelperRouter = Router();
 
-const DEFAULT_INSTALLER_VERSION = '1.0.2';
+const DEFAULT_INSTALLER_VERSION = '1.0.3';
 const DEFAULT_DOWNLOAD_URL =
-  'https://img.gujefit.com/releases/Gujefit-PC-Helper-Setup-1.0.2.exe';
-const HEARTBEAT_TTL_MS = 45_000;
+  'https://img.gujefit.com/releases/Gujefit-PC-Helper-Setup-1.0.3.exe';
+const HEARTBEAT_TTL_MS = 15_000;
 const MAX_RELEASE_BINARY_BYTES = 300 * 1024 * 1024; // 300MB 상한
 
 const VALID_MARKETS = new Set<AutoUploadMarket>(['bunjang', 'joongna', 'fruits', 'charan']);
@@ -1171,6 +1171,27 @@ pcHelperRouter.post(
       res.status(500).json({
         success: false,
         error: err?.message || '하트비트 처리 실패',
+      });
+    }
+  }
+);
+
+/**
+ * PC 헬퍼 완전 종료 시 즉시 오프라인 신호를 수신해 웹 스튜디오가 TTL 만료를 기다리지 않고
+ * 곧바로 오프라인 상태로 전환되도록 인메모리 하트비트 엔트리를 제거합니다.
+ */
+pcHelperRouter.post(
+  '/agent/offline',
+  requireHelperAgentAuth,
+  async (req: HelperAgentRequest, res) => {
+    try {
+      const user = req.helperUser!;
+      helperHeartbeatMap.delete(user.id);
+      res.json({ success: true });
+    } catch (err: any) {
+      res.status(500).json({
+        success: false,
+        error: err?.message || '오프라인 처리 실패',
       });
     }
   }

@@ -5,7 +5,11 @@ import {
   Copy, Download, ExternalLink, KeyRound, Monitor, Play, RefreshCw, Search, Square, Terminal, Trash2,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { fetchFreshPcHelperStatus } from '../lib/pcHelperLauncher';
+import {
+  launchPcHelperSync,
+  setCachedPcHelperPairToken,
+  warmPcHelperPairToken,
+} from '../lib/pcHelperLauncher';
 import { formatMarketTitleWithCode } from '../../shared/priceUtils';
 import type {
   AutoUploadAction, AutoUploadMarket, FruitsUploadMode, PcHelperJob, PcHelperStatusResponse, ProductItem,
@@ -126,9 +130,11 @@ export function PcHelperPage({ products, onRefresh, publicDownloadOnly = false }
         const res = await apiFetch<{ pairToken: string }>('/api/pc-helper/pair-token', {
           method: 'POST', body: JSON.stringify({ regenerate }),
         });
-        setPairToken(res.pairToken || '');
+        const nextToken = (res.pairToken || '').trim();
+        setPairToken(nextToken);
+        if (nextToken) setCachedPcHelperPairToken(nextToken);
         if (regenerate) toast.success('새 연동 코드가 발급되었습니다.', 'PC 헬퍼에 새 코드를 붙여넣어 주세요.');
-        return res.pairToken || '';
+        return nextToken;
       } catch (err: any) {
         if (regenerate) toast.error('연동 코드 재발급 실패', err?.message);
         return '';
@@ -139,9 +145,10 @@ export function PcHelperPage({ products, onRefresh, publicDownloadOnly = false }
     [publicDownloadOnly, toast]
   );
 
-  // 페이지 활성 시 4초 주기로 헬퍼 연결·작업 진행률을 폴링합니다.
+  // 페이지 활성 시 페어링 토큰을 사전 캐싱하고 4초 주기로 헬퍼 연결·작업 진행률을 폴링합니다.
   useEffect(() => {
     if (publicDownloadOnly) return;
+    void warmPcHelperPairToken();
     void fetchHelperStatus();
     void requestPairToken(false);
     const timer = setInterval(() => void fetchHelperStatus(), 4000);
@@ -229,24 +236,14 @@ export function PcHelperPage({ products, onRefresh, publicDownloadOnly = false }
       return;
     }
 
-    // 오프라인 상태이면 서버 최신 연결 상태를 1회 재확인한 뒤 자동 실행 모달을 엽니다.
-    if (!skipHelperCheck) {
-      let isConnected = Boolean(statusData?.connected);
-      if (!isConnected) {
-        const fresh = await fetchFreshPcHelperStatus();
-        if (fresh) {
-          setStatusData(fresh);
-          helperConnectedRef.current = Boolean(fresh.connected);
-          isConnected = Boolean(fresh.connected);
-        }
-      }
-      if (!isConnected) {
-        setPendingJobAction({
-          action,
-          title: `${marketName} ${ACTION_LABELS[action]} (${ids.length}건)`,
-        });
-        return;
-      }
+    // 오프라인 상태이면 await 없이 클릭 0ms 시점에 즉시 프로토콜을 발사하고 연결 확인 모달을 엽니다.
+    if (!skipHelperCheck && !(helperConnectedRef.current || statusData?.connected)) {
+      launchPcHelperSync();
+      setPendingJobAction({
+        action,
+        title: `${marketName} ${ACTION_LABELS[action]} (${ids.length}건)`,
+      });
+      return;
     }
 
     setSubmittingAction(action);
@@ -295,7 +292,7 @@ export function PcHelperPage({ products, onRefresh, publicDownloadOnly = false }
   };
 
   const downloadHref = statusData?.downloadUrl || '/api/pc-helper/download';
-  const installerVersion = statusData?.installerVersion || '1.0.2';
+  const installerVersion = statusData?.installerVersion || '1.0.3';
 
   return (
     <div className="space-y-6">
@@ -859,6 +856,7 @@ export function PcHelperPage({ products, onRefresh, publicDownloadOnly = false }
       <PcHelperLaunchModal
         isOpen={Boolean(pendingJobAction)}
         actionTitle={pendingJobAction?.title || ''}
+        alreadyLaunched
         onClose={() => setPendingJobAction(null)}
         onConnected={() => {
           const next = pendingJobAction;

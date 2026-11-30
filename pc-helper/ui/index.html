@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline';" />
-  <title>구제핏 PC 헬퍼 v1.0.2</title>
+  <title>구제핏 PC 헬퍼 v1.0.3</title>
   <style>
     :root {
       --slate-50: #f8fafc;
@@ -40,25 +40,26 @@
       font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Malgun Gothic", "맑은 고딕", sans-serif;
       background-color: var(--slate-50);
       color: var(--slate-900);
-      line-height: 1.45;
-      padding: 20px 24px;
+      line-height: 1.4;
+      padding: 14px 16px;
       user-select: none;
     }
 
     .container {
-      max-width: 840px;
+      max-width: 648px;
       margin: 0 auto;
       display: flex;
       flex-direction: column;
-      gap: 14px;
+      gap: 12px;
     }
 
-    /* Header */
+    /* 1. 상단 헤더 */
     .header {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 14px 18px;
+      gap: 10px;
+      padding: 12px 16px;
       background: #ffffff;
       border: 1px solid var(--slate-200);
       border-radius: 12px;
@@ -68,6 +69,7 @@
       display: flex;
       align-items: center;
       gap: 10px;
+      min-width: 0;
     }
 
     .brand-mark {
@@ -80,12 +82,19 @@
       align-items: center;
       justify-content: center;
       font-weight: 700;
-      font-size: 14px;
+      font-size: 13px;
       letter-spacing: -0.02em;
+      flex-shrink: 0;
+    }
+
+    .brand-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
     }
 
     .brand-title {
-      font-size: 16px;
+      font-size: 15px;
       font-weight: 700;
       color: var(--slate-900);
       letter-spacing: -0.02em;
@@ -97,14 +106,21 @@
       color: var(--slate-500);
       background: var(--slate-100);
       border: 1px solid var(--slate-200);
-      padding: 2px 7px;
+      padding: 1px 6px;
       border-radius: 6px;
+    }
+
+    .brand-sub {
+      font-size: 11px;
+      color: var(--slate-500);
+      margin-top: 1px;
     }
 
     .header-right {
       display: flex;
       align-items: center;
       gap: 8px;
+      flex-shrink: 0;
     }
 
     .status-pill {
@@ -113,11 +129,15 @@
       gap: 6px;
       font-size: 12px;
       font-weight: 600;
-      padding: 5px 11px;
+      padding: 5px 10px;
       border-radius: 999px;
       border: 1px solid var(--slate-200);
       background: var(--slate-100);
       color: var(--slate-600);
+      max-width: 190px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     .status-pill.connected {
@@ -137,6 +157,7 @@
       height: 7px;
       border-radius: 50%;
       background: var(--slate-400);
+      flex-shrink: 0;
     }
 
     .status-pill.connected .status-dot {
@@ -147,56 +168,44 @@
       background: var(--rose-600);
     }
 
-    /* Card */
+    /* 공용 카드 */
     .card {
       background: #ffffff;
       border: 1px solid var(--slate-200);
       border-radius: 12px;
-      padding: 16px 18px;
+      padding: 14px 16px;
     }
 
     .card-header {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      margin-bottom: 12px;
+      gap: 8px;
+      margin-bottom: 10px;
     }
 
     .card-title {
-      font-size: 14px;
+      font-size: 13px;
       font-weight: 700;
       color: var(--slate-900);
       display: flex;
       align-items: center;
-      gap: 7px;
+      gap: 6px;
     }
 
     .card-desc {
-      font-size: 12px;
+      font-size: 11px;
       color: var(--slate-500);
     }
 
-    /* Form Controls */
-    .token-row {
-      display: flex;
-      gap: 8px;
-      align-items: center;
-    }
-
-    .input-wrap {
-      flex: 1;
-      position: relative;
-      display: flex;
-      align-items: center;
-    }
-
+    /* 버튼 & 폼 컨트롤 */
     input[type="text"],
     input[type="password"],
     select {
       width: 100%;
-      height: 38px;
-      padding: 0 12px;
-      font-size: 13px;
+      height: 34px;
+      padding: 0 10px;
+      font-size: 12px;
       color: var(--slate-900);
       background: #ffffff;
       border: 1px solid var(--slate-300);
@@ -212,9 +221,9 @@
     }
 
     .btn {
-      height: 38px;
-      padding: 0 14px;
-      font-size: 13px;
+      height: 34px;
+      padding: 0 12px;
+      font-size: 12px;
       font-weight: 600;
       border-radius: 8px;
       border: 1px solid var(--slate-300);
@@ -224,7 +233,7 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 6px;
+      gap: 5px;
       white-space: nowrap;
       transition: background-color 0.15s ease, border-color 0.15s ease;
     }
@@ -251,8 +260,8 @@
     }
 
     .btn-sm {
-      height: 32px;
-      padding: 0 11px;
+      height: 30px;
+      padding: 0 10px;
       font-size: 12px;
     }
 
@@ -270,24 +279,82 @@
     .btn-ghost {
       border-color: transparent;
       background: transparent;
-      color: var(--slate-500);
+      color: var(--slate-600);
     }
 
     .btn-ghost:hover:not(:disabled) {
       background: var(--slate-100);
       border-color: transparent;
+      color: var(--slate-900);
+    }
+
+    /* 2. 웹 계정 연동 & 현재 상태 카드 (스마트 접힘) */
+    .pairing-summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .pairing-summary-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      font-size: 13px;
       color: var(--slate-700);
     }
 
-    /* Collapsible Advanced */
+    .pairing-summary-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .pairing-summary-text strong {
+      color: var(--slate-900);
+      font-weight: 700;
+    }
+
+    .pairing-summary-time {
+      color: var(--slate-500);
+      font-size: 12px;
+    }
+
+    .pairing-editor.hidden,
+    .pairing-summary.hidden {
+      display: none;
+    }
+
+    .token-row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .input-wrap {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .conn-hint {
+      margin-top: 6px;
+      font-size: 11px;
+      color: var(--slate-500);
+    }
+
+    .conn-hint.error {
+      color: var(--rose-700);
+    }
+
     details.advanced-box {
-      margin-top: 10px;
+      margin-top: 8px;
       border-top: 1px solid var(--slate-100);
-      padding-top: 8px;
+      padding-top: 7px;
     }
 
     details.advanced-box summary {
-      font-size: 12px;
+      font-size: 11px;
       font-weight: 600;
       color: var(--slate-500);
       cursor: pointer;
@@ -302,10 +369,10 @@
     }
 
     .advanced-grid {
-      margin-top: 10px;
+      margin-top: 8px;
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 10px;
+      gap: 8px;
     }
 
     .field-label {
@@ -316,30 +383,68 @@
       margin-bottom: 4px;
     }
 
-    .conn-hint {
-      margin-top: 8px;
-      font-size: 12px;
-      color: var(--slate-500);
+    /* 작업 진행 스트립 */
+    .job-strip {
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px solid var(--slate-100);
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 10px;
+      min-height: 30px;
     }
 
-    .conn-hint.error {
-      color: var(--rose-700);
+    .job-idle {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12px;
+      color: var(--slate-500);
     }
 
-    .link-btn {
-      background: none;
-      border: none;
-      color: var(--emerald-700);
+    .job-idle-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--slate-300);
+      flex-shrink: 0;
+    }
+
+    .job-banner {
+      display: none;
+      align-items: center;
+      gap: 6px;
       font-size: 12px;
       font-weight: 600;
-      cursor: pointer;
-      text-decoration: underline;
+      color: var(--emerald-700);
+      background: var(--emerald-50);
+      border: 1px solid var(--emerald-200);
+      padding: 4px 10px;
+      border-radius: 999px;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
-    /* Market Grid */
+    .job-banner.active {
+      display: inline-flex;
+    }
+
+    .job-active-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--emerald-600);
+      flex-shrink: 0;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    /* 3. 4대 마켓 로그인 세션 2x2 그리드 */
     .market-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -349,18 +454,25 @@
     .market-item {
       border: 1px solid var(--slate-200);
       border-radius: 10px;
-      padding: 12px 14px;
+      padding: 11px 12px;
       background: var(--slate-50);
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 9px;
     }
 
     .market-top {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
+      gap: 6px;
+    }
+
+    .market-label-wrap {
+      display: flex;
+      align-items: baseline;
+      gap: 5px;
+      min-width: 0;
     }
 
     .market-name {
@@ -369,11 +481,10 @@
       color: var(--slate-900);
     }
 
-    .market-port {
+    .market-channel {
       font-size: 11px;
       font-weight: 500;
       color: var(--slate-500);
-      margin-left: 4px;
     }
 
     .badge {
@@ -384,6 +495,7 @@
       border: 1px solid var(--slate-200);
       background: #ffffff;
       color: var(--slate-600);
+      flex-shrink: 0;
     }
 
     .badge.ok {
@@ -405,28 +517,104 @@
     }
 
     .market-actions select {
-      height: 32px;
-      font-size: 12px;
-      padding: 0 8px;
-      width: 138px;
+      height: 30px;
+      font-size: 11px;
+      padding: 0 7px;
+      width: 104px;
       flex-shrink: 0;
     }
 
     .market-actions .btn {
       flex: 1;
+      height: 30px;
+      padding: 0 8px;
+      font-size: 12px;
     }
 
-    /* Terminal Log */
+    /* 4. 하단 유틸리티 바 */
+    .utility-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 2px 2px 0;
+    }
+
+    .utility-note {
+      font-size: 11px;
+      color: var(--slate-500);
+    }
+
+    .log-trigger-btn {
+      position: relative;
+    }
+
+    .error-dot-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 17px;
+      height: 17px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: var(--rose-600);
+      color: #ffffff;
+      font-size: 10px;
+      font-weight: 700;
+      line-height: 1;
+    }
+
+    /* 오버레이 진단 터미널 모달 */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.45);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 100;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal-panel {
+      width: 100%;
+      max-width: 620px;
+      background: #ffffff;
+      border: 1px solid var(--slate-200);
+      border-radius: 12px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .modal-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .modal-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
     .log-box {
       background: var(--slate-900);
       color: #e2e8f0;
       border-radius: 10px;
       padding: 12px 14px;
-      height: 200px;
+      height: 300px;
       overflow-y: auto;
       font-family: "Consolas", "D2Coding", "Courier New", monospace;
       font-size: 12px;
-      line-height: 1.6;
+      line-height: 1.55;
       user-select: text;
     }
 
@@ -447,31 +635,14 @@
       color: #fcd34d;
     }
 
-    .job-banner {
+    .log-empty {
+      color: var(--slate-400);
       font-size: 12px;
-      font-weight: 600;
-      color: var(--emerald-700);
-      background: var(--emerald-50);
-      border: 1px solid var(--emerald-200);
-      padding: 3px 9px;
-      border-radius: 6px;
-      display: none;
-    }
-
-    .job-banner.active {
-      display: inline-block;
-    }
-
-    .footer-note {
-      text-align: center;
-      font-size: 11px;
-      color: var(--slate-500);
-      padding: 2px 4px;
     }
 
     svg.icon {
-      width: 15px;
-      height: 15px;
+      width: 14px;
+      height: 14px;
       stroke: currentColor;
       stroke-width: 1.8;
       stroke-linecap: round;
@@ -483,20 +654,20 @@
 </head>
 <body>
   <div class="container">
-    <!-- Header -->
+    <!-- 1. 상단 헤더 -->
     <header class="header">
       <div class="brand-group">
         <div class="brand-mark">GF</div>
         <div>
-          <div style="display: flex; align-items: center; gap: 8px;">
+          <div class="brand-row">
             <span class="brand-title">구제핏 PC 헬퍼</span>
-            <span class="version-tag">v1.0.2</span>
+            <span class="version-tag">v1.0.3</span>
           </div>
-          <div class="card-desc">번개장터 · 중고나라 · 후르츠패밀리 · 차란 독립 세션 자동 업로더</div>
+          <div class="brand-sub">4대 마켓 자동 업로더</div>
         </div>
       </div>
       <div class="header-right">
-        <button type="button" id="btnOpenStudio" class="btn btn-sm btn-ghost">웹 스튜디오 열기</button>
+        <button type="button" id="btnOpenStudio" class="btn btn-sm">웹 스튜디오</button>
         <div id="connPill" class="status-pill">
           <span class="status-dot"></span>
           <span id="connPillText">연동 대기</span>
@@ -504,109 +675,137 @@
       </div>
     </header>
 
-    <!-- Card 1: Web Account Pairing -->
+    <!-- 2. 웹 계정 연동 & 현재 작업 상태 카드 -->
     <section class="card">
-      <div class="card-header">
-        <div class="card-title">
+      <!-- 연결 완료 시 깔끔한 1줄 요약 -->
+      <div id="pairingSummaryRow" class="pairing-summary hidden">
+        <div class="pairing-summary-left">
           <svg class="icon" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-          <span>웹 계정 연동</span>
+          <span class="pairing-summary-text">
+            연결 계정: <strong id="summaryShopName">-</strong>
+            <span id="summarySyncTime" class="pairing-summary-time"></span>
+          </span>
         </div>
-        <span class="card-desc">구제핏 웹 스튜디오 [오픈마켓 연동] 탭에서 발급된 연동 코드를 입력하세요</span>
+        <button type="button" id="btnOpenPairingEditor" class="btn btn-sm">연동 설정</button>
       </div>
 
-      <div class="token-row">
-        <div class="input-wrap">
-          <input type="password" id="pairTokenInput" placeholder="연동 코드 (Pair Token) 붙여넣기" autocomplete="off" />
-        </div>
-        <button type="button" id="btnToggleToken" class="btn" style="padding: 0 11px;">표시</button>
-        <button type="button" id="btnSaveConfig" class="btn btn-primary">연결 저장</button>
-      </div>
-
-      <div id="connFeedback" class="conn-hint">
-        <span id="connFeedbackText">연동 코드를 저장하면 4초 주기로 웹 작업 대기열과 자동 동기화됩니다.</span>
-      </div>
-
-      <details class="advanced-box">
-        <summary>
-          <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-          <span>고급 연결 설정 (서버 주소 · LDPlayer 팝업 보조 키)</span>
-        </summary>
-        <div class="advanced-grid">
-          <div>
-            <label class="field-label" for="serverUrlInput">서버 주소 (기본값: https://www.gujefit.com)</label>
-            <input type="text" id="serverUrlInput" value="https://www.gujefit.com" />
+      <!-- 미연동 상태 또는 [연동 설정] 펼침 상태 -->
+      <div id="pairingEditorArea" class="pairing-editor">
+        <div class="card-header">
+          <div class="card-title">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+            <span>웹 계정 연동</span>
           </div>
-          <div>
-            <label class="field-label" for="geminiKeyInput">로컬 Gemini API 키 (선택 · 앱 이벤트 팝업 자동 닫기)</label>
-            <input type="password" id="geminiKeyInput" placeholder="AIza... (미입력 시 기본 규칙 동작)" autocomplete="off" />
-          </div>
+          <button type="button" id="btnClosePairingEditor" class="btn btn-sm btn-ghost hidden">접기</button>
         </div>
-      </details>
+
+        <div class="token-row">
+          <div class="input-wrap">
+            <input type="password" id="pairTokenInput" placeholder="웹 스튜디오 [오픈마켓 연동] 탭의 연동 코드 붙여넣기" autocomplete="off" />
+          </div>
+          <button type="button" id="btnToggleToken" class="btn" style="padding: 0 10px;">표시</button>
+          <button type="button" id="btnSaveConfig" class="btn btn-primary">연결 저장</button>
+        </div>
+
+        <div id="connFeedback" class="conn-hint">
+          <span id="connFeedbackText">연동 코드를 입력하고 연결 저장을 누르면 웹 스튜디오와 자동 동기화됩니다.</span>
+        </div>
+
+        <details class="advanced-box">
+          <summary>
+            <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>고급 설정 (서버 주소 · 로컬 Gemini API 키)</span>
+          </summary>
+          <div class="advanced-grid">
+            <div>
+              <label class="field-label" for="serverUrlInput">서버 주소</label>
+              <input type="text" id="serverUrlInput" value="https://www.gujefit.com" />
+            </div>
+            <div>
+              <label class="field-label" for="geminiKeyInput">로컬 Gemini API 키 (선택)</label>
+              <input type="password" id="geminiKeyInput" placeholder="AIza... (미입력 시 기본 규칙)" autocomplete="off" />
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <!-- 작업 진행 스트립 -->
+      <div class="job-strip">
+        <div id="jobIdleText" class="job-idle">
+          <span class="job-idle-dot"></span>
+          <span>웹 스튜디오 작업 대기 중</span>
+        </div>
+        <div id="activeJobBanner" class="job-banner">
+          <span class="job-active-dot"></span>
+          <span id="activeJobBannerText"></span>
+        </div>
+        <button type="button" id="btnCancelAll" class="btn btn-sm btn-danger hidden">작업 강제 중단</button>
+      </div>
     </section>
 
-    <!-- Card 2: 4 Market Login Sessions -->
+    <!-- 3. 4대 마켓 로그인 세션 카드 (2x2 Grid) -->
     <section class="card">
       <div class="card-header">
         <div class="card-title">
           <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-          <span>4대 마켓 로그인 세션 설정</span>
+          <span>4대 마켓 로그인 세션</span>
         </div>
-        <span class="card-desc">독립 크롬 프로필(9322~9324)로 타 프로그램과 충돌 없이 로그인 상태를 365일 유지합니다</span>
+        <span class="card-desc">최초 1회 로그인 시 독립 세션이 자동 유지됩니다</span>
       </div>
 
       <div class="market-grid">
-        <!-- Bunjang -->
+        <!-- 번개장터 -->
         <div class="market-item">
           <div class="market-top">
-            <div>
+            <div class="market-label-wrap">
               <span class="market-name">번개장터</span>
-              <span class="market-port">(크롬 9322)</span>
+              <span class="market-channel">크롬 웹</span>
             </div>
             <span id="badgeBunjang" class="badge">미확인</span>
           </div>
           <div class="market-actions">
-            <button type="button" class="btn btn-sm" data-open-market="bunjang">로그인 창 열기 · 세션 확인</button>
+            <button type="button" class="btn btn-sm" data-open-market="bunjang">로그인 창 열기</button>
           </div>
         </div>
 
-        <!-- Joongna -->
+        <!-- 중고나라 -->
         <div class="market-item">
           <div class="market-top">
-            <div>
+            <div class="market-label-wrap">
               <span class="market-name">중고나라</span>
-              <span class="market-port">(크롬 9323)</span>
+              <span class="market-channel">크롬 웹</span>
             </div>
             <span id="badgeJoongna" class="badge">미확인</span>
           </div>
           <div class="market-actions">
-            <button type="button" class="btn btn-sm" data-open-market="joongna">로그인 창 열기 · 세션 확인</button>
+            <button type="button" class="btn btn-sm" data-open-market="joongna">로그인 창 열기</button>
           </div>
         </div>
 
-        <!-- Fruits Family -->
+        <!-- 후르츠패밀리 -->
         <div class="market-item">
           <div class="market-top">
-            <div>
+            <div class="market-label-wrap">
               <span class="market-name">후르츠패밀리</span>
-              <span id="fruitsSubLabel" class="market-port">(크롬 9324)</span>
+              <span id="fruitsSubLabel" class="market-channel">크롬 웹</span>
             </div>
             <span id="badgeFruits" class="badge warn">로그인 필요</span>
           </div>
           <div class="market-actions">
             <select id="fruitsModeSelect" aria-label="후르츠패밀리 업로드 모드">
-              <option value="web">사업자 크롬 웹</option>
+              <option value="web">크롬 웹</option>
               <option value="ldplayer">LDPlayer 앱</option>
             </select>
-            <button type="button" id="btnOpenFruits" class="btn btn-sm" data-open-market="fruits">웹 로그인 창 열기</button>
+            <button type="button" id="btnOpenFruits" class="btn btn-sm" data-open-market="fruits">로그인 창 열기</button>
           </div>
         </div>
 
-        <!-- Charan -->
+        <!-- 차란 -->
         <div class="market-item">
           <div class="market-top">
-            <div>
+            <div class="market-label-wrap">
               <span class="market-name">차란</span>
-              <span class="market-port">(LDPlayer 앱)</span>
+              <span class="market-channel">LDPlayer 앱</span>
             </div>
             <span id="badgeCharan" class="badge">LDPlayer 대기</span>
           </div>
@@ -617,35 +816,52 @@
       </div>
     </section>
 
-    <!-- Card 3: Live Terminal Log -->
-    <section class="card">
-      <div class="card-header">
-        <div style="display: flex; align-items: center; gap: 10px;">
-          <div class="card-title">
-            <svg class="icon" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-            <span>실시간 작업 로그</span>
-          </div>
-          <span id="activeJobBanner" class="job-banner">작업 실행 중</span>
+    <!-- 4. 하단 유틸리티 바 -->
+    <footer class="utility-bar">
+      <span class="utility-note">닫기(X) 시 트레이 유지 · 트레이 우클릭 완전 종료</span>
+      <button type="button" id="btnOpenLogModal" class="btn btn-sm log-trigger-btn">
+        <svg class="icon" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+        <span>터미널 보기</span>
+        <span id="logErrorBadge" class="error-dot-badge hidden">0</span>
+      </button>
+    </footer>
+  </div>
+
+  <!-- 진단 터미널 로그 모달 (기본 숨김) -->
+  <div id="logModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="logModalTitle">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <div class="card-title" id="logModalTitle">
+          <svg class="icon" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          <span>진단 터미널 로그</span>
         </div>
-        <div style="display: flex; align-items: center; gap: 8px;">
-          <button type="button" id="btnClearLogs" class="btn btn-sm btn-ghost">로그 비우기</button>
-          <button type="button" id="btnCancelAll" class="btn btn-sm btn-danger">작업 강제 중단</button>
+        <div class="modal-actions">
+          <button type="button" id="btnCopyLogs" class="btn btn-sm btn-primary">전체 로그 복사</button>
+          <button type="button" id="btnClearLogs" class="btn btn-sm btn-ghost">비우기</button>
+          <button type="button" id="btnCloseLogModal" class="btn btn-sm">닫기</button>
         </div>
       </div>
-
-      <div id="logBox" class="log-box"></div>
-    </section>
-
-    <footer class="footer-note">
-      닫기(X) 시 하단 트레이 백그라운드 유지 · 트레이 우클릭으로 완전 종료
-    </footer>
+      <div id="logBox" class="log-box">
+        <div class="log-empty">수신된 로그가 없습니다.</div>
+      </div>
+    </div>
   </div>
 
   <script>
     (function () {
       const api = window.gujefitHelper;
+      const HELPER_VERSION = '1.0.3';
+      const MAX_LOG_LINES = 400;
+
       const connPill = document.getElementById('connPill');
       const connPillText = document.getElementById('connPillText');
+      const pairingSummaryRow = document.getElementById('pairingSummaryRow');
+      const summaryShopName = document.getElementById('summaryShopName');
+      const summarySyncTime = document.getElementById('summarySyncTime');
+      const btnOpenPairingEditor = document.getElementById('btnOpenPairingEditor');
+      const btnClosePairingEditor = document.getElementById('btnClosePairingEditor');
+      const pairingEditorArea = document.getElementById('pairingEditorArea');
+
       const connFeedback = document.getElementById('connFeedback');
       const connFeedbackText = document.getElementById('connFeedbackText');
       const pairTokenInput = document.getElementById('pairTokenInput');
@@ -657,35 +873,164 @@
       const btnToggleToken = document.getElementById('btnToggleToken');
       const btnSaveConfig = document.getElementById('btnSaveConfig');
       const btnOpenStudio = document.getElementById('btnOpenStudio');
-      const btnClearLogs = document.getElementById('btnClearLogs');
-      const btnCancelAll = document.getElementById('btnCancelAll');
+
+      const jobIdleText = document.getElementById('jobIdleText');
       const activeJobBanner = document.getElementById('activeJobBanner');
-      const logBox = document.getElementById('logBox');
+      const activeJobBannerText = document.getElementById('activeJobBannerText');
+      const btnCancelAll = document.getElementById('btnCancelAll');
 
       const badgeBunjang = document.getElementById('badgeBunjang');
       const badgeJoongna = document.getElementById('badgeJoongna');
       const badgeFruits = document.getElementById('badgeFruits');
       const badgeCharan = document.getElementById('badgeCharan');
 
+      const btnOpenLogModal = document.getElementById('btnOpenLogModal');
+      const logErrorBadge = document.getElementById('logErrorBadge');
+      const logModal = document.getElementById('logModal');
+      const btnCopyLogs = document.getElementById('btnCopyLogs');
+      const btnClearLogs = document.getElementById('btnClearLogs');
+      const btnCloseLogModal = document.getElementById('btnCloseLogModal');
+      const logBox = document.getElementById('logBox');
+
       let lastRuntimeState = null;
+      let pairingEditorOpen = false;
+      let logModalOpen = false;
+      let unreadErrorCount = 0;
+      let copyResetTimer = null;
+      const logBuffer = [];
+
+      function updateErrorBadge() {
+        if (unreadErrorCount > 0) {
+          logErrorBadge.textContent = unreadErrorCount > 99 ? '99+' : String(unreadErrorCount);
+          logErrorBadge.classList.remove('hidden');
+        } else {
+          logErrorBadge.textContent = '0';
+          logErrorBadge.classList.add('hidden');
+        }
+      }
 
       function appendLog(line) {
         if (!line) return;
+        const text = String(line);
+
+        if (logBuffer.length === 0) {
+          logBox.innerHTML = '';
+        }
+
+        logBuffer.push(text);
+        if (logBuffer.length > MAX_LOG_LINES) {
+          logBuffer.shift();
+        }
+
+        const isError = /\[오류\]|\[실패\]|실패|오류/.test(text);
         const div = document.createElement('div');
         div.className = 'log-line';
-        if (/\[오류\]|\[실패\]|실패|오류/.test(line)) {
+        if (isError) {
           div.className += ' err';
-        } else if (/\[완료\]|\[서버 연결됨\]|성공|완료/.test(line)) {
+          if (!logModalOpen) {
+            unreadErrorCount++;
+            updateErrorBadge();
+          }
+        } else if (/\[완료\]|\[서버 연결됨\]|성공|완료/.test(text)) {
           div.className += ' ok';
-        } else if (/\[건너뜀\]|\[중단|중단/.test(line)) {
+        } else if (/\[건너뜀\]|\[중단|중단/.test(text)) {
           div.className += ' warn';
         }
-        div.textContent = line;
+        div.textContent = text;
         logBox.appendChild(div);
-        while (logBox.childNodes.length > 400) {
+
+        while (logBox.childNodes.length > MAX_LOG_LINES) {
           logBox.removeChild(logBox.firstChild);
         }
+
+        if (logModalOpen) {
+          logBox.scrollTop = logBox.scrollHeight;
+        }
+      }
+
+      function openLogModal() {
+        logModalOpen = true;
+        unreadErrorCount = 0;
+        updateErrorBadge();
+        logModal.classList.add('open');
         logBox.scrollTop = logBox.scrollHeight;
+      }
+
+      function closeLogModal() {
+        logModalOpen = false;
+        logModal.classList.remove('open');
+      }
+
+      function formatDiagnosticSnapshot() {
+        const now = new Date();
+        const pad = (n) => String(n).padStart(2, '0');
+        const ts =
+          now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate()) +
+          ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds());
+
+        const st = lastRuntimeState;
+        let connSummary = '연동 대기';
+        if (st && st.connected) {
+          connSummary = '연결됨 (' + (st.shopName || st.username || '인증됨') + ')';
+        } else if (st && st.lastError) {
+          connSummary = '연결 오류 (' + st.lastError + ')';
+        }
+
+        const fruitsModeLabel = fruitsModeSelect.value === 'ldplayer' ? 'LDPlayer 앱' : '크롬 웹';
+        const marketSummary = [
+          '번개장터(' + badgeBunjang.textContent + ')',
+          '중고나라(' + badgeJoongna.textContent + ')',
+          '후르츠패밀리[' + fruitsModeLabel + '](' + badgeFruits.textContent + ')',
+          '차란(' + badgeCharan.textContent + ')',
+        ].join(' · ');
+
+        const headerLines = [
+          '[구제핏 PC 헬퍼 v' + HELPER_VERSION + ' 진단 로그]',
+          '시각: ' + ts,
+          '연결 상태: ' + connSummary,
+          '4대 마켓 세션: ' + marketSummary,
+          '----------------------------------------',
+        ];
+
+        const bodyLines = logBuffer.length > 0 ? logBuffer : ['(기록된 로그 없음)'];
+        return headerLines.concat(bodyLines).join('\n');
+      }
+
+      async function copyTextToClipboard(text) {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          try {
+            await navigator.clipboard.writeText(text);
+            return true;
+          } catch {}
+        }
+        const textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        let ok = false;
+        try {
+          ok = document.execCommand('copy');
+        } catch {}
+        document.body.removeChild(textarea);
+        return ok;
+      }
+
+      function syncPairingVisibility(connected) {
+        if (connected && !pairingEditorOpen) {
+          pairingSummaryRow.classList.remove('hidden');
+          pairingEditorArea.classList.add('hidden');
+          btnClosePairingEditor.classList.add('hidden');
+        } else {
+          pairingSummaryRow.classList.add('hidden');
+          pairingEditorArea.classList.remove('hidden');
+          if (connected) {
+            btnClosePairingEditor.classList.remove('hidden');
+          } else {
+            btnClosePairingEditor.classList.add('hidden');
+          }
+        }
       }
 
       function applyWebBadge(el, status) {
@@ -701,31 +1046,31 @@
         }
       }
 
-      // 후르츠패밀리 모드(사업자 크롬 웹 vs LDPlayer 앱)에 따라 서브 라벨·버튼·상태 배지를 실시간 동기화합니다.
+      // 후르츠패밀리 모드(크롬 웹 vs LDPlayer 앱)에 따라 서브 라벨·버튼·상태 배지를 실시간 동기화합니다.
       function updateFruitsModeUi(state) {
         const mode = fruitsModeSelect.value === 'ldplayer' ? 'ldplayer' : 'web';
         const s = (state && state.sessions) ? state.sessions : {};
 
         if (mode === 'ldplayer') {
-          fruitsSubLabel.textContent = '(LDPlayer 앱)';
+          fruitsSubLabel.textContent = 'LDPlayer 앱';
           if (!btnOpenFruits.disabled) {
-            btnOpenFruits.textContent = 'LDPlayer 실행 · 앱 확인';
+            btnOpenFruits.textContent = 'LDPlayer 확인';
           }
           if (state && (state.ldplayerRunning || s.charan === 'ready')) {
             badgeFruits.className = 'badge ok';
-            badgeFruits.textContent = 'LDPlayer 준비됨';
+            badgeFruits.textContent = 'LDPlayer 준비';
           } else {
             badgeFruits.className = 'badge warn';
-            badgeFruits.textContent = 'LDPlayer 실행 필요';
+            badgeFruits.textContent = '실행 필요';
           }
         } else {
-          fruitsSubLabel.textContent = '(크롬 9324)';
+          fruitsSubLabel.textContent = '크롬 웹';
           if (!btnOpenFruits.disabled) {
-            btnOpenFruits.textContent = '웹 로그인 창 열기';
+            btnOpenFruits.textContent = '로그인 창 열기';
           }
           if (s.fruits === 'logged_in') {
             badgeFruits.className = 'badge ok';
-            badgeFruits.textContent = '세션 준비됨';
+            badgeFruits.textContent = '세션 보유';
           } else {
             badgeFruits.className = 'badge warn';
             badgeFruits.textContent = '로그인 필요';
@@ -736,15 +1081,19 @@
       function renderState(state) {
         if (!state) return;
         lastRuntimeState = state;
+
         if (state.connected) {
-          connPill.className = 'status-pill connected';
-          connPillText.textContent = state.shopName ? ('연결됨 · ' + state.shopName) : '연결됨';
-          connFeedback.className = 'conn-hint';
+          const accountLabel = state.shopName || state.username || '인증됨';
           const timeStr = state.lastHeartbeatAt
             ? new Date(state.lastHeartbeatAt).toLocaleTimeString('ko-KR', { hour12: false })
             : '';
+          connPill.className = 'status-pill connected';
+          connPillText.textContent = state.shopName ? ('연결됨 · ' + state.shopName) : '연결됨';
+          summaryShopName.textContent = accountLabel;
+          summarySyncTime.textContent = timeStr ? (' (최근 동기화 ' + timeStr + ')') : '';
+          connFeedback.className = 'conn-hint';
           connFeedbackText.textContent =
-            '실시간 연동 정상 (' + (state.shopName || state.username || '인증됨') + (timeStr ? ' · 최근 수신 ' + timeStr : '') + ')';
+            '실시간 연동 정상 (' + accountLabel + (timeStr ? ' · 최근 동기화 ' + timeStr : '') + ')';
         } else if (state.lastError) {
           connPill.className = 'status-pill error';
           connPillText.textContent = '연결 확인 필요';
@@ -754,15 +1103,21 @@
           connPill.className = 'status-pill';
           connPillText.textContent = '연동 대기';
           connFeedback.className = 'conn-hint';
-          connFeedbackText.textContent = '연동 코드를 입력하고 [연결 저장]을 누르면 즉시 웹 스튜디오와 연결됩니다.';
+          connFeedbackText.textContent = '연동 코드를 입력하고 연결 저장을 누르면 웹 스튜디오와 자동 동기화됩니다.';
         }
 
+        syncPairingVisibility(Boolean(state.connected));
+
         if (state.busy && state.activeJobSummary) {
+          jobIdleText.classList.add('hidden');
           activeJobBanner.className = 'job-banner active';
-          activeJobBanner.textContent = '실행 중 · ' + state.activeJobSummary;
+          activeJobBannerText.textContent = '실행 중 · ' + state.activeJobSummary;
+          btnCancelAll.classList.remove('hidden');
         } else {
+          jobIdleText.classList.remove('hidden');
           activeJobBanner.className = 'job-banner';
-          activeJobBanner.textContent = '';
+          activeJobBannerText.textContent = '';
+          btnCancelAll.classList.add('hidden');
         }
 
         const s = state.sessions || {};
@@ -781,6 +1136,16 @@
           badgeCharan.textContent = 'LDPlayer 미감지';
         }
       }
+
+      btnOpenPairingEditor.addEventListener('click', function () {
+        pairingEditorOpen = true;
+        syncPairingVisibility(Boolean(lastRuntimeState && lastRuntimeState.connected));
+      });
+
+      btnClosePairingEditor.addEventListener('click', function () {
+        pairingEditorOpen = false;
+        syncPairingVisibility(Boolean(lastRuntimeState && lastRuntimeState.connected));
+      });
 
       btnToggleToken.addEventListener('click', function () {
         if (pairTokenInput.type === 'password') {
@@ -803,6 +1168,9 @@
             geminiApiKey: geminiKeyInput.value.trim(),
           });
           if (res && res.state) {
+            if (res.state.connected) {
+              pairingEditorOpen = false;
+            }
             renderState(res.state);
           }
         } finally {
@@ -851,13 +1219,46 @@
         }
       });
 
-      btnClearLogs.addEventListener('click', function () {
-        logBox.innerHTML = '';
-      });
-
       btnOpenStudio.addEventListener('click', function () {
         const url = (serverUrlInput.value || 'https://www.gujefit.com').trim();
         api.openExternal(url);
+      });
+
+      btnOpenLogModal.addEventListener('click', function () {
+        openLogModal();
+      });
+
+      btnCloseLogModal.addEventListener('click', function () {
+        closeLogModal();
+      });
+
+      logModal.addEventListener('click', function (e) {
+        if (e.target === e.currentTarget) {
+          closeLogModal();
+        }
+      });
+
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && logModalOpen) {
+          closeLogModal();
+        }
+      });
+
+      btnCopyLogs.addEventListener('click', async function () {
+        const snapshot = formatDiagnosticSnapshot();
+        const copied = await copyTextToClipboard(snapshot);
+        if (copyResetTimer) clearTimeout(copyResetTimer);
+        btnCopyLogs.textContent = copied ? '복사 완료' : '복사 실패';
+        copyResetTimer = setTimeout(function () {
+          btnCopyLogs.textContent = '전체 로그 복사';
+        }, 2000);
+      });
+
+      btnClearLogs.addEventListener('click', function () {
+        logBuffer.length = 0;
+        unreadErrorCount = 0;
+        updateErrorBadge();
+        logBox.innerHTML = '<div class="log-empty">수신된 로그가 없습니다.</div>';
       });
 
       api.onLog(function (line) {

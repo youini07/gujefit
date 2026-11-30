@@ -25,7 +25,7 @@ import {
   resolveResourceLockForJob,
 } from './jobExecutor';
 
-const HELPER_VERSION = '1.0.2';
+const HELPER_VERSION = '1.0.3';
 const POLL_INTERVAL_MS = 4000;
 const ITEM_SAFE_DELAY_MS = 2500;
 
@@ -502,4 +502,16 @@ export function stopAgentPollingLoop(): void {
     clearInterval(pollTimer);
     pollTimer = null;
   }
+}
+
+/**
+ * 앱 완전 종료 직전에 서버에 오프라인 신호를 전송해 웹 스튜디오가 즉시 연결 해제를 감지하도록 합니다.
+ * - 종료 지연을 방지하기 위해 짧은 타임아웃(2.2초)을 두고 네트워크 오류는 조용히 무시합니다.
+ */
+export async function notifyAgentOffline(): Promise<void> {
+  const cfg = loadHelperConfig();
+  if (!cfg.pairToken) return;
+  try {
+    await postAgentApi(cfg, 'offline', {}, 2200);
+  } catch {}
 }

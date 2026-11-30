@@ -1,6 +1,6 @@
 /**
  * [pc-helper/src/main.ts]
- * 구제핏 PC 헬퍼 (Gujefit PC Helper v1.0.2) Electron 메인 프로세스 엔트리
+ * 구제핏 PC 헬퍼 (Gujefit PC Helper v1.0.3) Electron 메인 프로세스 엔트리
  */
 
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, shell, Tray } from 'electron';
@@ -13,13 +13,14 @@ import {
   emitUiLog,
   getRuntimeState,
   loadHelperConfig,
+  notifyAgentOffline,
   saveHelperConfig,
   startAgentPollingLoop,
   stopAgentPollingLoop,
   triggerImmediateHeartbeat,
 } from './agentClient';
 
-const HELPER_APP_VERSION = '1.0.2';
+const HELPER_APP_VERSION = '1.0.3';
 const PROTOCOL_SCHEME = 'gujefit-helper';
 
 let mainWindow: BrowserWindow | null = null;
@@ -168,7 +169,13 @@ function createSystemTray(): void {
       label: '완전 종료',
       click: () => {
         isQuitting = true;
-        app.quit();
+        stopAgentPollingLoop();
+        void Promise.race([
+          notifyAgentOffline(),
+          new Promise((resolve) => setTimeout(resolve, 1800)),
+        ]).finally(() => {
+          app.quit();
+        });
       },
     },
   ]);
@@ -180,10 +187,10 @@ function createSystemTray(): void {
 
 function createMainWindow(): void {
   mainWindow = new BrowserWindow({
-    width: 880,
-    height: 800,
-    minWidth: 760,
-    minHeight: 680,
+    width: 680,
+    height: 580,
+    minWidth: 620,
+    minHeight: 500,
     title: `구제핏 PC 헬퍼 v${HELPER_APP_VERSION}`,
     icon: resolveWindowIconPath(),
     autoHideMenuBar: true,
