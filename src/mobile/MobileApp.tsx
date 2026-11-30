@@ -11,6 +11,8 @@ import {
   Upload,
   UserCheck,
   X,
+  WifiOff,
+  RefreshCw,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import {
@@ -29,6 +31,8 @@ interface MobileAppProps {
   orders: ShippingOrderItem[];
   analyzingCount: number;
   onRefreshAll: () => void;
+  connectionLost?: boolean;
+  onRetryConnection?: () => void;
 }
 
 export function MobileApp({
@@ -37,6 +41,8 @@ export function MobileApp({
   orders,
   analyzingCount,
   onRefreshAll,
+  connectionLost = false,
+  onRetryConnection,
 }: MobileAppProps) {
   const toast = useToast();
 
@@ -164,6 +170,30 @@ export function MobileApp({
           <span>PC 스튜디오</span>
         </a>
       </header>
+
+      {connectionLost && (
+        <div
+          role="status"
+          className="bg-amber-500/15 border-b border-amber-500/30 text-amber-200 px-4 py-1.5 flex items-center justify-between gap-2 text-xs"
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            <WifiOff className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+            <span className="font-semibold leading-snug">
+              네트워크 재연결 중... (촬영 중인 사진과 로그인은 유지됩니다)
+            </span>
+          </div>
+          {onRetryConnection && (
+            <button
+              type="button"
+              onClick={onRetryConnection}
+              className="min-h-10 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-100 text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
+            >
+              <RefreshCw className="w-3 h-3 shrink-0" />
+              <span>재시도</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* 탭 1: 연속 촬영 & AI 등록 */}
       {tab === 'shoot' && (

@@ -4,9 +4,11 @@ import os from 'os';
 import bcrypt from 'bcryptjs';
 import { dbStore, stripUserSecret } from '../db/store.js';
 import {
+  clearAuthCookie,
   issueAuthToken,
   issueQrPairingToken,
   requireAuth,
+  setAuthCookie,
   type AuthenticatedRequest,
 } from '../middleware/authMiddleware.js';
 
@@ -14,6 +16,7 @@ export const authRouter = Router();
 
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 const KAKAO_HTTP_TIMEOUT_MS = 15_000;
+const MOBILE_QR_COOKIE_MAX_AGE_SEC = 365 * 24 * 60 * 60;
 
 /**
  * OAuth CSRF 방지 state 서명용 비밀키를 반환합니다.
@@ -377,10 +380,21 @@ authRouter.get('/me', requireAuth, async (req: AuthenticatedRequest, res) => {
       res.status(404).json({ success: false, error: '계정 정보를 찾을 수 없습니다.' });
       return;
     }
+    // iOS Safari의 클라이언트 스토리지 7일 정리(ITP) 정책을 보완하기 위해
+    // 모바일 QR 365일 페어링 세션은 서버 Set-Cookie 헤더로 365일 쿠키를 자동 갱신합니다.
+    if (req.authUser?.purpose === 'mobile_qr' && req.rawAuthToken) {
+      setAuthCookie(res, req, req.rawAuthToken, MOBILE_QR_COOKIE_MAX_AGE_SEC);
+    }
     res.json({ success: true, user: stripUserSecret(user) });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || '프로필 조회 실패' });
   }
+});
+
+// 명시적 로그아웃 시 서버 발급 인증 쿠키 만료 처리 (인증 없이도 호출 가능)
+authRouter.post('/logout', (req, res) => {
+  clearAuthCookie(res, req);
+  res.json({ success: true });
 });
 
 // 상점 · AI 프롬프트 · 구제로 할인율 · 하단 안내문 설정 저장

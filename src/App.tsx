@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BrowserRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom';
-import { apiFetch, getAuthToken, setAuthToken } from './lib/api';
+import { WifiOff, RefreshCw, LogOut } from 'lucide-react';
+import { apiFetch, getAuthToken, isAuthInvalidError, setAuthToken } from './lib/api';
 import {
   INITIAL_FREE_ANALYSIS_CREDITS,
   INITIAL_FREE_FITTING_CREDITS,
@@ -31,6 +32,7 @@ function RootController() {
 
   const [user, setUser] = useState<UserProfile | null>(null);
   const [booting, setBooting] = useState(true);
+  const [connectionLost, setConnectionLost] = useState(false);
   const [activeMenu, setActiveMenu] = useState<StudioMenuKey>('products');
 
   const [products, setProducts] = useState<ProductItem[]>([]);
@@ -45,23 +47,42 @@ function RootController() {
   const [fittingProduct, setFittingProduct] = useState<ProductItem | null>(null);
 
   const lastCatalogTsRef = useRef<number>(0);
+  const loadInFlightRef = useRef<Promise<void> | null>(null);
 
   const loadFullData = useCallback(async () => {
     if (!getAuthToken()) return;
-    try {
-      const [meRes, prodRes, shipRes] = await Promise.all([
-        apiFetch<{ user: UserProfile }>('/api/auth/me'),
-        apiFetch<{ items: ProductItem[]; catalogUpdatedAt: number }>('/api/products'),
-        apiFetch<{ orders: ShippingOrderItem[] }>('/api/shipping/orders'),
-      ]);
-      setUser(meRes.user);
-      setProducts(prodRes.items);
-      setOrders(shipRes.orders);
-      lastCatalogTsRef.current = prodRes.catalogUpdatedAt || Date.now();
-    } catch {
-      setAuthToken('');
-      setUser(null);
-    }
+    // 동시 중복 호출 시 진행 중인 요청을 재사용해 불필요한 트래픽과 상태 경합을 방지합니다.
+    if (loadInFlightRef.current) return loadInFlightRef.current;
+
+    const task = (async () => {
+      try {
+        const [meRes, prodRes, shipRes] = await Promise.all([
+          apiFetch<{ user: UserProfile }>('/api/auth/me'),
+          apiFetch<{ items: ProductItem[]; catalogUpdatedAt: number }>('/api/products'),
+          apiFetch<{ orders: ShippingOrderItem[] }>('/api/shipping/orders'),
+        ]);
+        setUser(meRes.user);
+        setProducts(prodRes.items);
+        setOrders(shipRes.orders);
+        lastCatalogTsRef.current = prodRes.catalogUpdatedAt || Date.now();
+        setConnectionLost(false);
+      } catch (err) {
+        if (isAuthInvalidError(err)) {
+          // 401/403으로 명확한 인증 무효가 반환된 경우에만 세션을 종료합니다.
+          setAuthToken('');
+          setUser(null);
+          setConnectionLost(false);
+        } else {
+          // 네트워크 단절(0)·배포 중(502/503/504)·일시 오류(500)에서는 세션을 유지합니다.
+          setConnectionLost(true);
+        }
+      } finally {
+        loadInFlightRef.current = null;
+      }
+    })();
+
+    loadInFlightRef.current = task;
+    return task;
   }, []);
 
   // 초기 부팅 및 QR pairToken · 카카오 OAuth 해시 콜백 자동 로그인 처리
@@ -118,9 +139,40 @@ function RootController() {
     loadFullData().finally(() => setBooting(false));
   }, []);
 
-  // 변경 감지 조건부 경량 폴링 (catalogUpdatedAt 변경 또는 AI 분석 중일 때만 목록 재조회)
+  // 일시 장애 자동 재연결 타이머 (토큰 유지 상태에서 4초 간격 재시도)
   useEffect(() => {
-    if (!user) return;
+    if (!connectionLost) return;
+    if (!getAuthToken()) return;
+    const timer = setInterval(() => {
+      if (!getAuthToken()) return;
+      void loadFullData();
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [connectionLost, loadFullData]);
+
+  // 화면 복귀(visibilitychange) · 온라인 복구(online) 시 즉시 재동기화
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (!getAuthToken()) return;
+      void loadFullData();
+    };
+    const handleOnline = () => {
+      if (!getAuthToken()) return;
+      void loadFullData();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [loadFullData]);
+
+  // 변경 감지 조건부 경량 폴링 (catalogUpdatedAt 변경 또는 AI 분석 중일 때만 목록 재조회)
+  const isLoggedIn = Boolean(user);
+  useEffect(() => {
+    if (!isLoggedIn) return;
     const timer = setInterval(async () => {
       try {
         const sync = await apiFetch<{
@@ -130,26 +182,40 @@ function RootController() {
           fittingCredits: number;
         }>('/api/products/sync-state');
 
+        setConnectionLost(false);
         setAnalyzingCount(sync.analyzingCount);
-        setUser((prev) =>
-          prev
-            ? {
-                ...prev,
-                analysisCredits: sync.analysisCredits,
-                fittingCredits: sync.fittingCredits,
-              }
-            : prev
-        );
+        setUser((prev) => {
+          if (!prev) return prev;
+          if (
+            prev.analysisCredits === sync.analysisCredits &&
+            prev.fittingCredits === sync.fittingCredits
+          ) {
+            return prev;
+          }
+          return {
+            ...prev,
+            analysisCredits: sync.analysisCredits,
+            fittingCredits: sync.fittingCredits,
+          };
+        });
 
         if (sync.catalogUpdatedAt !== lastCatalogTsRef.current) {
           lastCatalogTsRef.current = sync.catalogUpdatedAt;
           const prodRes = await apiFetch<{ items: ProductItem[] }>('/api/products');
           setProducts(prodRes.items);
         }
-      } catch {}
+      } catch (err) {
+        if (isAuthInvalidError(err)) {
+          setAuthToken('');
+          setUser(null);
+          setConnectionLost(false);
+        } else {
+          setConnectionLost(true);
+        }
+      }
     }, 3500);
     return () => clearInterval(timer);
-  }, [user]);
+  }, [isLoggedIn]);
 
   if (booting) {
     return (
@@ -165,9 +231,53 @@ function RootController() {
       window.history.replaceState({}, '', '/');
       navigate('/', { replace: true });
     }
+    setConnectionLost(false);
     setUser(u);
     void loadFullData();
   };
+
+  // 부팅 중 일시 단절로 user가 아직 비어 있더라도 토큰이 존재하면 랜딩 화면으로 튕기지 않고 재연결 대기
+  if (!user && Boolean(getAuthToken()) && connectionLost) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <div className="w-full max-w-sm bg-white border border-slate-200 rounded-2xl shadow-2xs p-6 text-center space-y-4">
+          <div className="w-11 h-11 rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center mx-auto">
+            <WifiOff className="w-5 h-5" />
+          </div>
+          <div className="space-y-1">
+            <h2 className="text-base font-extrabold text-slate-900">
+              서버에 다시 연결하는 중입니다
+            </h2>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              로그인은 유지되며 연결이 복구되면 자동으로 입장합니다.
+            </p>
+          </div>
+          <div className="flex flex-col gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => void loadFullData()}
+              className="w-full min-h-10 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4 shrink-0" />
+              <span>지금 다시 시도</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthToken('');
+                setUser(null);
+                setConnectionLost(false);
+              }}
+              className="w-full min-h-10 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer"
+            >
+              <LogOut className="w-4 h-4 shrink-0" />
+              <span>로그아웃</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (!user) {
     return (
@@ -217,6 +327,8 @@ function RootController() {
             orders={orders}
             analyzingCount={analyzingCount}
             onRefreshAll={() => void loadFullData()}
+            connectionLost={connectionLost}
+            onRetryConnection={() => void loadFullData()}
           />
         }
       />
@@ -238,6 +350,7 @@ function RootController() {
               onLogout={() => {
                 setAuthToken('');
                 setUser(null);
+                setConnectionLost(false);
               }}
             >
               {activeMenu === 'products' && (

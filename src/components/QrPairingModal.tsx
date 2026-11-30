@@ -76,6 +76,7 @@ export function QrPairingModal({ isOpen, onClose }: QrPairingModalProps) {
           <div>• 의류 연속 촬영 시 클라우드 자동 저장 및 AI 상품 설명 생성</div>
           <div>• 사진 톡톡 개별·일괄 폰 저장 및 마켓별 제목·본문 원클릭 복사</div>
           <div>• 대표순 정렬 일괄 저장 및 AI 모델 착샷 생성</div>
+          <div>• 크롬·사파리에서 &apos;홈 화면에 추가&apos;해 두면 PC 웹을 꺼도 365일 유지됩니다</div>
         </div>
 
         <div className="flex gap-2">
