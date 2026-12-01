@@ -367,44 +367,64 @@ export function LandingSections({ onOpenAuth }: LandingSectionsProps) {
 
       {/* 푸터 */}
       <footer className="bg-white border-t border-slate-200">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5">
-            <div className="w-7 h-7 rounded-lg bg-slate-900 text-white flex items-center justify-center font-black text-xs shrink-0">
-              G
-            </div>
-            <div>
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-5">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-2.5">
+              <div className="w-7 h-7 rounded-lg bg-slate-900 text-white flex items-center justify-center font-black text-xs shrink-0">
+                G
+              </div>
               <div className="text-sm font-extrabold text-slate-900">
                 {BRAND_NAME} (GUJEFIT)
               </div>
-              <div className="text-xs text-slate-500">
-                © 2026 {BRAND_NAME} (GUJEFIT). All rights reserved.
-              </div>
             </div>
+
+            <nav
+              aria-label="푸터 링크"
+              className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs font-semibold text-slate-600"
+            >
+              <a href="#features" className="hover:text-slate-900 transition">
+                핵심 기능
+              </a>
+              <a href="#channels" className="hover:text-slate-900 transition">
+                지원 채널
+              </a>
+              <a href="#workflow" className="hover:text-slate-900 transition">
+                작업 흐름
+              </a>
+              <a href="#compare" className="hover:text-slate-900 transition">
+                효과 비교
+              </a>
+              <Link to="/download" className="hover:text-slate-900 transition">
+                PC 헬퍼 다운로드
+              </Link>
+              <Link to="/login" className="hover:text-slate-900 transition">
+                로그인
+              </Link>
+            </nav>
           </div>
 
-          <nav
-            aria-label="푸터 링크"
-            className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs font-semibold text-slate-600"
-          >
-            <a href="#features" className="hover:text-slate-900 transition">
-              핵심 기능
-            </a>
-            <a href="#channels" className="hover:text-slate-900 transition">
-              지원 채널
-            </a>
-            <a href="#workflow" className="hover:text-slate-900 transition">
-              작업 흐름
-            </a>
-            <a href="#compare" className="hover:text-slate-900 transition">
-              효과 비교
-            </a>
-            <Link to="/download" className="hover:text-slate-900 transition">
-              PC 헬퍼 다운로드
-            </Link>
-            <Link to="/login" className="hover:text-slate-900 transition">
-              로그인
-            </Link>
-          </nav>
+          <div className="pt-4 border-t border-slate-100 space-y-1.5 text-xs text-slate-500">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span>상호명: 드림잇(DREAM IT)</span>
+              <span className="text-slate-300">|</span>
+              <span>대표자: 김지현</span>
+              <span className="text-slate-300">|</span>
+              <span className="tabular-nums">사업자등록번호: 201-29-70605</span>
+              <span className="text-slate-300">|</span>
+              <span>
+                문의:{' '}
+                <a
+                  href="mailto:youini07@gmail.com"
+                  className="text-slate-600 hover:text-slate-900 underline underline-offset-2 transition"
+                >
+                  youini07@gmail.com
+                </a>
+              </span>
+            </div>
+            <div className="text-[11px] text-slate-400">
+              © 2026 드림잇(DREAM IT) · {BRAND_NAME} (GUJEFIT). All rights reserved.
+            </div>
+          </div>
         </div>
       </footer>
     </>
