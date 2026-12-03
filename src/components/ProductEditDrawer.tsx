@@ -132,7 +132,7 @@ export function ProductEditDrawer({
   };
 
   const fieldCls =
-    'w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition';
+    'w-full min-h-10 px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition';
   const registeredChannelLabels = WORKSPACE_CHANNELS.filter((ch) =>
     isProductRegisteredOnChannel(product, ch.key)
   ).map((ch) => ch.label);
@@ -145,10 +145,10 @@ export function ProductEditDrawer({
       }}
     >
       <div
-        className="bg-white w-full max-w-2xl h-full overflow-hidden shadow-2xl border-l border-slate-200 flex flex-col"
+        className="bg-white w-full sm:max-w-2xl h-full overflow-hidden shadow-2xl sm:border-l border-slate-200 flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-6 py-4 flex items-center justify-between gap-3 border-b border-slate-200 bg-white shrink-0">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 flex items-center justify-between gap-3 border-b border-slate-200 bg-white shrink-0">
           <div className="min-w-0">
             <div className="text-xs font-bold text-emerald-700 font-mono tabular-nums truncate">
               코드 #{form.seqNum}
@@ -156,19 +156,19 @@ export function ProductEditDrawer({
                 ? ` · 관리품번 ${(form.productCode || '').trim()}`
                 : ''}
             </div>
-            <h3 className="text-lg font-extrabold text-slate-900">상품 데이터 · 이미지 상세 편집</h3>
+            <h3 className="text-base sm:text-lg font-extrabold text-slate-900">상품 데이터 · 이미지 상세 편집</h3>
           </div>
           <button
             type="button"
             aria-label="닫기"
             onClick={onClose}
-            className="p-2 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0 transition cursor-pointer"
+            className="min-w-10 min-h-10 inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0 transition cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
+        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 sm:py-5 space-y-5">
           {registeredChannelLabels.length > 0 && (
             <div className="px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
               등록 마켓: <strong className="text-slate-800">{registeredChannelLabels.join(' · ')}</strong>
@@ -182,7 +182,7 @@ export function ProductEditDrawer({
               type="button"
               disabled={workingBg}
               onClick={() => void handleCreateNukki()}
-              className="h-9 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-55 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
+              className="min-h-10 sm:min-h-0 sm:h-9 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-55 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
             >
               <Wand2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               <span>{workingBg ? '배경제거 중...' : '무료 배경제거(누끼) 생성'}</span>
@@ -190,7 +190,7 @@ export function ProductEditDrawer({
             <button
               type="button"
               onClick={() => onOpenFitting(form)}
-              className="h-9 px-3 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
+              className="min-h-10 sm:min-h-0 sm:h-9 px-3 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
             >
               <UserCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
               <span>AI 모델 착샷 생성</span>
@@ -199,7 +199,7 @@ export function ProductEditDrawer({
               type="button"
               disabled={workingDetail}
               onClick={() => void handleGenerateDetailCuts()}
-              className="h-9 px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-55 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
+              className="min-h-10 sm:min-h-0 sm:h-9 px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-55 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
             >
               <Layers className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
               <span>{workingDetail ? '합성 중...' : '8부위 디테일컷 합본 4장 생성'}</span>
@@ -223,7 +223,7 @@ export function ProductEditDrawer({
                 >
                   {idx === 0 ? '대표' : `#${idx + 1}`}
                 </span>
-                <div className="absolute inset-x-1 bottom-1 flex justify-between gap-1 opacity-0 group-hover:opacity-100 transition">
+                <div className="absolute inset-x-1 bottom-1 flex justify-between gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition">
                   {idx > 0 && (
                     <button
                       type="button"
@@ -392,11 +392,11 @@ export function ProductEditDrawer({
           </div>
         </div>
 
-        <div className="px-6 py-3.5 bg-white border-t border-slate-200 flex items-center justify-end gap-2 shrink-0">
+        <div className="px-4 sm:px-6 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:py-3.5 bg-white border-t border-slate-200 flex items-center justify-end gap-2 shrink-0">
           <button
             type="button"
             onClick={onClose}
-            className="h-10 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-sm font-bold text-slate-600 whitespace-nowrap shrink-0 transition cursor-pointer"
+            className="min-h-10 h-10 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-sm font-bold text-slate-600 whitespace-nowrap shrink-0 transition cursor-pointer"
           >
             취소
           </button>
@@ -404,7 +404,7 @@ export function ProductEditDrawer({
             type="button"
             disabled={saving}
             onClick={() => void handleSave()}
-            className="h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
+            className="min-h-10 h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
           >
             {saving ? <RefreshCw className="w-4 h-4 animate-spin shrink-0" /> : <Save className="w-4 h-4 shrink-0" />}
             <span>변경사항 저장</span>

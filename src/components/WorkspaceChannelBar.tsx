@@ -325,6 +325,7 @@ export function WorkspaceChannelBar({
   const [selectedChannels, setSelectedChannels] =
     useState<WorkspaceChannelKey[]>(loadSavedChannels);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [moreAlignLeft, setMoreAlignLeft] = useState(false);
   const [showLogs, setShowLogs] = useState(false);
   const [dismissedJobId, setDismissedJobId] = useState<number | null>(null);
   const [cancelling, setCancelling] = useState(false);
@@ -530,13 +531,13 @@ export function WorkspaceChannelBar({
 
   return (
     <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs">
-      <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
-        {/* 좌측: 전체 + 5채널 다중 선택 토글 + 후르츠 모드 토글 */}
-        <div className="flex flex-wrap items-center gap-1.5">
+      <div className="px-3 sm:px-3.5 py-2.5 flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-2.5">
+        {/* 좌측: 전체 + 5채널 다중 선택 토글 + 후르츠 모드 토글 (모바일 가로 스와이프 지원) */}
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 lg:flex-wrap lg:overflow-visible lg:pb-0">
           <button
             type="button"
             onClick={handleToggleAll}
-            className={`h-8 px-2.5 rounded-lg text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer ${
+            className={`min-h-9 sm:min-h-0 sm:h-8 px-2.5 rounded-lg text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer ${
               allSelected
                 ? 'bg-slate-900 text-white shadow-2xs'
                 : 'bg-slate-50 border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900'
@@ -553,7 +554,7 @@ export function WorkspaceChannelBar({
                 key={ch.key}
                 type="button"
                 onClick={() => handleToggleChannel(ch.key)}
-                className={`h-8 px-2.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer ${
+                className={`min-h-9 sm:min-h-0 sm:h-8 px-2.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer ${
                   isSelected
                     ? 'bg-slate-900 text-white shadow-2xs'
                     : 'bg-slate-50 border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900'
@@ -575,7 +576,7 @@ export function WorkspaceChannelBar({
           })}
 
           {includesFruits && (
-            <div className="h-8 inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 ml-0.5 shrink-0">
+            <div className="min-h-9 sm:min-h-0 sm:h-8 inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 ml-0.5 shrink-0">
               {(
                 [
                   { key: 'web', label: '웹' },
@@ -600,9 +601,9 @@ export function WorkspaceChannelBar({
         </div>
 
         {/* 우측: 대상 건수 · 업로드/삭제/더보기 · PC 헬퍼 상태 칩 */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           <span
-            className={`h-8 px-2.5 rounded-lg text-xs font-bold border inline-flex items-center whitespace-nowrap shrink-0 tabular-nums ${
+            className={`min-h-9 sm:min-h-0 sm:h-8 px-2.5 rounded-lg text-xs font-bold border inline-flex items-center whitespace-nowrap shrink-0 tabular-nums ${
               selectedIds.size > 0
                 ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
                 : 'bg-slate-50 border-slate-200 text-slate-600'
@@ -615,7 +616,7 @@ export function WorkspaceChannelBar({
             type="button"
             disabled={Boolean(busyChannel)}
             onClick={() => void dispatchAction('upload')}
-            className="h-8 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-55 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
+            className="min-h-9 sm:min-h-0 sm:h-8 px-2.5 sm:px-3 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-55 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
             <span>{uploadLabel}</span>
@@ -625,7 +626,7 @@ export function WorkspaceChannelBar({
             type="button"
             disabled={Boolean(busyChannel)}
             onClick={() => void dispatchAction('delete')}
-            className="h-8 px-2.5 rounded-lg border border-rose-200 bg-white text-rose-700 hover:bg-rose-50 disabled:opacity-55 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
+            className="min-h-9 sm:min-h-0 sm:h-8 px-2.5 rounded-lg border border-rose-200 bg-white text-rose-700 hover:bg-rose-50 disabled:opacity-55 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5 shrink-0" />
             <span>{deleteLabel}</span>
@@ -635,18 +636,29 @@ export function WorkspaceChannelBar({
             <button
               type="button"
               disabled={Boolean(busyChannel)}
-              onClick={() => setMoreOpen((v) => !v)}
-              className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-55 text-slate-700 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
+              onClick={() => {
+                // 좁은 모바일 화면에서 더보기 버튼이 좌측에 위치할 때 드롭다운이 화면 밖으로 잘리지 않도록 정렬 방향을 결정합니다.
+                if (!moreOpen && moreRef.current) {
+                  const rect = moreRef.current.getBoundingClientRect();
+                  setMoreAlignLeft(rect.right < 224);
+                }
+                setMoreOpen((v) => !v);
+              }}
+              className="min-h-9 sm:min-h-0 sm:h-8 px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-55 text-slate-700 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
             >
               <span>더보기</span>
               <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
             </button>
             {moreOpen && (
-              <div className="absolute right-0 mt-1.5 w-52 rounded-xl bg-white border border-slate-200 shadow-lg py-1 z-30 text-xs">
+              <div
+                className={`absolute ${
+                  moreAlignLeft ? 'left-0 sm:left-auto sm:right-0' : 'right-0 sm:right-0'
+                } mt-1.5 w-52 max-w-[calc(100vw-2rem)] rounded-xl bg-white border border-slate-200 shadow-lg py-1 z-30 text-xs`}
+              >
                 <button
                   type="button"
                   onClick={() => void dispatchAction('rotate')}
-                  className="w-full px-3 py-2 text-left text-slate-700 hover:bg-slate-50 font-bold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer"
+                  className="w-full px-3 py-2.5 sm:py-2 text-left text-slate-700 hover:bg-slate-50 font-bold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer"
                 >
                   <RotateCw className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                   <span>순환 재업로드 (삭제→재등록)</span>
@@ -656,7 +668,7 @@ export function WorkspaceChannelBar({
                     <button
                       type="button"
                       onClick={() => void dispatchAction('bump')}
-                      className="w-full px-3 py-2 text-left text-slate-700 hover:bg-slate-50 font-bold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer"
+                      className="w-full px-3 py-2.5 sm:py-2 text-left text-slate-700 hover:bg-slate-50 font-bold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer"
                     >
                       <ArrowUpCircle className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                       <span>상단업 (끌어올리기)</span>
@@ -664,7 +676,7 @@ export function WorkspaceChannelBar({
                     <button
                       type="button"
                       onClick={() => void dispatchAction('update_price')}
-                      className="w-full px-3 py-2 text-left text-slate-700 hover:bg-slate-50 font-bold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer"
+                      className="w-full px-3 py-2.5 sm:py-2 text-left text-slate-700 hover:bg-slate-50 font-bold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer"
                     >
                       <RefreshCw className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                       <span>판매가 동기화</span>
@@ -678,7 +690,7 @@ export function WorkspaceChannelBar({
                     setMoreOpen(false);
                     onNavigateSettings();
                   }}
-                  className="w-full px-3 py-2 text-left text-slate-700 hover:bg-slate-50 font-semibold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer"
+                  className="w-full px-3 py-2.5 sm:py-2 text-left text-slate-700 hover:bg-slate-50 font-semibold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer"
                 >
                   <Clock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                   <span>자동 순환 · 예약 설정</span>
@@ -693,7 +705,7 @@ export function WorkspaceChannelBar({
             type="button"
             onClick={onNavigateSettings}
             title="상점 설정에서 PC 헬퍼 연결 · 설치파일 관리"
-            className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer ${
+            className={`min-h-9 sm:min-h-0 sm:h-8 px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer ${
               connected
                 ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
                 : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900'

@@ -12,6 +12,7 @@ import { AnalysisStudioView } from '../components/AnalysisStudioView';
 import { PcHelperLaunchModal } from '../components/PcHelperLaunchModal';
 import { ProductImagesGalleryModal } from '../components/ProductImagesGalleryModal';
 import { SoldCleanupModal } from '../components/SoldCleanupModal';
+import { UniversalQuickUploadModal } from '../mobile/UniversalQuickUploadModal';
 import {
   CHANNEL_ACTION_LABELS, isProductRegisteredOnChannel, ProductChannelChips, WORKSPACE_CHANNELS,
   WorkspaceChannelBar, type WorkspaceChannelKey,
@@ -44,6 +45,7 @@ export function ProductListPage({
   const [fruitsMode, setFruitsMode] = useState<FruitsUploadMode>('web');
   const [busyChannel, setBusyChannel] = useState<string | null>(null);
   const [galleryProduct, setGalleryProduct] = useState<ProductItem | null>(null);
+  const [quickSaveProduct, setQuickSaveProduct] = useState<ProductItem | null>(null);
   const [soldModalState, setSoldModalState] = useState<{ product: ProductItem; cleanupOnly: boolean } | null>(null);
   const [pendingHelperAction, setPendingHelperAction] = useState<{
     channels: WorkspaceChannelKey[];
@@ -356,24 +358,35 @@ export function ProductListPage({
     <div className="space-y-4">
       {/* 상단 헤더 */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="text-xl lg:text-2xl font-extrabold text-slate-900 tracking-tight">내 상품 워크스페이스</h2>
-          <p className="text-xs lg:text-sm text-slate-500 mt-0.5">
-            상품 데이터를 검수하고 5대 채널 업로드·관리와 엑셀 출력을 실행합니다.
-          </p>
+        <div className="flex items-start justify-between gap-2 min-w-0">
+          <div className="min-w-0">
+            <h2 className="text-lg sm:text-xl lg:text-2xl font-extrabold text-slate-900 tracking-tight">내 상품 워크스페이스</h2>
+            <p className="text-xs lg:text-sm text-slate-500 mt-0.5">
+              상품 데이터를 검수하고 5대 채널 업로드·관리와 엑셀 출력을 실행합니다.
+            </p>
+          </div>
+          {/* 모바일·태블릿 전용 빠른 상품 등록 버튼 (데스크톱은 좌측 사이드바 버튼 사용) */}
+          <button
+            type="button"
+            onClick={() => onOpenUploadModal('checklist')}
+            className="lg:hidden min-h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-2xs whitespace-nowrap shrink-0 transition cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5 shrink-0" />
+            <span>새 상품 등록</span>
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <div className="inline-flex h-9 items-center rounded-xl border border-slate-200 bg-slate-100 p-0.5 shrink-0">
-            <button type="button" onClick={() => onChangeViewMode('studio')} className={`h-full px-3 rounded-lg text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer ${viewMode === 'studio' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}>
+          <div className="inline-flex min-h-9 h-9 items-center rounded-xl border border-slate-200 bg-slate-100 p-0.5 shrink-0">
+            <button type="button" onClick={() => onChangeViewMode('studio')} className={`h-full px-2.5 sm:px-3 rounded-lg text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer ${viewMode === 'studio' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}>
               <LayoutGrid className="w-3.5 h-3.5 shrink-0" /><span>스튜디오 뷰</span>
             </button>
-            <button type="button" onClick={() => onChangeViewMode('table')} className={`h-full px-3 rounded-lg text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer ${viewMode === 'table' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}>
+            <button type="button" onClick={() => onChangeViewMode('table')} className={`h-full px-2.5 sm:px-3 rounded-lg text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer ${viewMode === 'table' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}>
               <List className="w-3.5 h-3.5 shrink-0" /><span>테이블 뷰</span>
             </button>
           </div>
 
-          <button type="button" onClick={() => void handleQuickExcelExport('bunjang')} className="h-9 px-3.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-xs font-bold text-slate-800 inline-flex items-center gap-1.5 shadow-2xs whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer">
+          <button type="button" onClick={() => void handleQuickExcelExport('bunjang')} className="min-h-9 h-9 px-3 sm:px-3.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-xs font-bold text-slate-800 inline-flex items-center gap-1.5 shadow-2xs whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer">
             <FileSpreadsheet className="w-4 h-4 text-rose-600 shrink-0" />
             <span>번개장터 엑셀 {selectedIds.size > 0 ? `(${selectedIds.size})` : '(전체)'}</span>
           </button>
@@ -388,7 +401,7 @@ export function ProductListPage({
             { key: 'sold', label: `판매완료 (${soldCount})` },
             { key: 'all', label: `전체 (${products.length})` },
           ].map((tab) => (
-            <button key={tab.key} type="button" onClick={() => setStatusFilter(tab.key as any)} className={`h-8 px-3 rounded-lg text-xs font-bold inline-flex items-center whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer ${statusFilter === tab.key ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'}`}>
+            <button key={tab.key} type="button" onClick={() => setStatusFilter(tab.key as any)} className={`min-h-9 sm:min-h-0 sm:h-8 px-3 rounded-lg text-xs font-bold inline-flex items-center whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer ${statusFilter === tab.key ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'}`}>
               {tab.label}
             </button>
           ))}
@@ -397,7 +410,7 @@ export function ProductListPage({
             <button
               type="button"
               onClick={() => void handleBulkDelete()}
-              className="ml-1 h-8 px-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-600 hover:bg-rose-100 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer"
+              className="ml-1 min-h-9 sm:min-h-0 sm:h-8 px-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-600 hover:bg-rose-100 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5 shrink-0" />
               <span>선택 삭제 ({selectedIds.size})</span>
@@ -412,7 +425,7 @@ export function ProductListPage({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="코드, 관리품번, 케어라벨 품번, 상품명, 브랜드 검색..."
-            className="w-full h-9 pl-9 pr-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
+            className="w-full h-10 sm:h-9 pl-9 pr-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
           />
         </div>
       </div>
@@ -456,6 +469,7 @@ export function ProductListPage({
           onRefresh={onRefresh}
           onOpenGallery={(p) => setGalleryProduct(p)}
           onOpenFitting={onFittingProduct}
+          onOpenMobileQuickSave={(p) => setQuickSaveProduct(p)}
           onTrySampleUpload={() => onOpenUploadModal('sample')}
           onRunChannelAction={handleSingleChannelAction}
           onRequestMarkSold={(p) => setSoldModalState({ product: p, cleanupOnly: false })}
@@ -602,6 +616,11 @@ export function ProductListPage({
         product={galleryProduct ? products.find((p) => p.id === galleryProduct.id) || galleryProduct : null}
         onClose={() => setGalleryProduct(null)}
         onUpdated={() => onRefresh()}
+      />
+
+      <UniversalQuickUploadModal
+        product={quickSaveProduct ? products.find((p) => p.id === quickSaveProduct.id) || quickSaveProduct : null}
+        onClose={() => setQuickSaveProduct(null)}
       />
 
       <SoldCleanupModal

@@ -9,10 +9,10 @@ import {
   Plus,
   LogOut,
   Sparkles,
-  Smartphone,
   UserCheck,
 } from 'lucide-react';
 import { BRAND_NAME, type UserProfile } from '../../shared/types';
+import { MobileModeSwitch } from './MobileModeSwitch';
 
 export type StudioMenuKey = 'products' | 'channels' | 'shipping' | 'settings' | 'admin';
 
@@ -42,29 +42,34 @@ export function WorkspaceLayout({
   const navItems: Array<{
     key: StudioMenuKey;
     label: string;
+    shortLabel: string;
     icon: React.ReactNode;
     badge?: number;
   }> = [
     {
       key: 'products',
       label: '내 상품 워크스페이스',
+      shortLabel: '내 상품',
       icon: <Package className="w-4 h-4" />,
       badge: analyzingCount > 0 ? analyzingCount : undefined,
     },
     {
       key: 'channels',
       label: '채널 연동 · 엑셀 출력',
+      shortLabel: '채널·엑셀',
       icon: <Share2 className="w-4 h-4" />,
     },
     {
       key: 'shipping',
       label: '주문 · 배송 · 택배양식',
+      shortLabel: '배송',
       icon: <Truck className="w-4 h-4" />,
       badge: pendingShippingCount > 0 ? pendingShippingCount : undefined,
     },
     {
       key: 'settings',
       label: '상점 · AI 맞춤설정',
+      shortLabel: '설정',
       icon: <Settings className="w-4 h-4" />,
     },
   ];
@@ -73,14 +78,52 @@ export function WorkspaceLayout({
     navItems.push({
       key: 'admin',
       label: '계정관리',
+      shortLabel: '계정',
       icon: <Shield className="w-4 h-4" />,
     });
   }
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row">
-      {/* 좌측 사이드바 */}
-      <aside className="w-full lg:w-64 lg:sticky lg:top-0 lg:h-screen lg:overflow-y-auto bg-white border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col shrink-0">
+      {/* 모바일·태블릿 전용 56px 슬림 상단 바 (데스크톱은 좌측 사이드바 사용) */}
+      <header className="lg:hidden sticky top-0 z-40 h-14 px-3 bg-white/95 backdrop-blur border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="w-7 h-7 rounded-lg bg-emerald-600 text-white flex items-center justify-center font-black text-xs shadow-2xs shrink-0">
+            G
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1 min-w-0">
+              <span className="font-extrabold text-xs text-slate-900 whitespace-nowrap shrink-0">
+                {BRAND_NAME}
+              </span>
+              {user.role === 'admin' && (
+                <span className="px-1 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[9px] font-bold whitespace-nowrap shrink-0">
+                  관리자
+                </span>
+              )}
+            </div>
+            <div className="text-[10px] text-slate-500 truncate leading-tight">
+              {user.shopName || user.username}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <MobileModeSwitch activeMode="studio" tone="light" />
+          <button
+            type="button"
+            onClick={onLogout}
+            aria-label="로그아웃"
+            title={`로그아웃 (${user.username})`}
+            className="min-w-9 min-h-9 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 inline-flex items-center justify-center shrink-0 transition cursor-pointer"
+          >
+            <LogOut className="w-4 h-4 shrink-0" />
+          </button>
+        </div>
+      </header>
+
+      {/* 데스크톱 좌측 사이드바 */}
+      <aside className="hidden lg:flex lg:w-64 lg:sticky lg:top-0 lg:h-screen lg:overflow-y-auto bg-white border-r border-slate-200 flex-col shrink-0">
         <div className="px-4 py-3.5 flex items-center justify-between gap-2 border-b border-slate-100">
           <div className="flex items-center gap-2 min-w-0">
             <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-black text-sm shadow-2xs shrink-0">
@@ -103,13 +146,6 @@ export function WorkspaceLayout({
             </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
-            <a
-              href="/m"
-              className="lg:hidden h-8 inline-flex items-center gap-1 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold whitespace-nowrap shrink-0 transition"
-            >
-              <Smartphone className="w-3.5 h-3.5 shrink-0" />
-              <span>모바일앱</span>
-            </a>
             <button
               type="button"
               onClick={onLogout}
@@ -133,7 +169,7 @@ export function WorkspaceLayout({
           </button>
         </div>
 
-        <nav className="px-3 flex lg:flex-col gap-1.5 overflow-x-auto pb-2.5 lg:pb-3 lg:flex-1">
+        <nav className="px-3 flex flex-col gap-1.5 pb-3 flex-1">
           {navItems.map((item) => {
             const active = activeMenu === item.key;
             return (
@@ -141,7 +177,7 @@ export function WorkspaceLayout({
                 key={item.key}
                 type="button"
                 onClick={() => onSelectMenu(item.key)}
-                className={`group flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl border text-sm whitespace-nowrap shrink-0 lg:shrink lg:w-full transition cursor-pointer ${
+                className={`group flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl border text-sm whitespace-nowrap w-full transition cursor-pointer ${
                   active
                     ? 'bg-emerald-50 border-emerald-200/80 text-emerald-800 font-bold'
                     : 'border-transparent text-slate-600 font-semibold hover:bg-slate-100 hover:text-slate-900'
@@ -164,7 +200,7 @@ export function WorkspaceLayout({
         </nav>
 
         {/* 하단 크레딧 요약 & 스마트폰 QR 버튼 */}
-        <div className="hidden lg:block p-4 border-t border-slate-100 space-y-3 shrink-0">
+        <div className="p-4 border-t border-slate-100 space-y-3 shrink-0">
           <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2">
             <div className="flex items-center justify-between gap-2 text-xs">
               <span className="text-slate-500 font-medium flex items-center gap-1.5 whitespace-nowrap">
@@ -197,8 +233,46 @@ export function WorkspaceLayout({
         </div>
       </aside>
 
-      {/* 우측 본문 */}
-      <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 max-w-[1600px] w-full mx-auto">{children}</main>
+      {/* 우측 본문 (모바일에서는 하단 고정 탭바 높이만큼 하단 여백 확보) */}
+      <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 pb-[calc(5.25rem+env(safe-area-inset-bottom))] lg:pb-8 max-w-[1600px] w-full mx-auto">
+        {children}
+      </main>
+
+      {/* 모바일·태블릿 전용 하단 고정 앱 탭바 */}
+      <nav
+        aria-label="하단 주 메뉴"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur border-t border-slate-200 pb-[calc(0.4rem+env(safe-area-inset-bottom))] pt-1.5 px-2"
+      >
+        <div className={`grid gap-1 ${navItems.length >= 5 ? 'grid-cols-5' : 'grid-cols-4'}`}>
+          {navItems.map((item) => {
+            const active = activeMenu === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => onSelectMenu(item.key)}
+                className={`relative min-h-11 py-1 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 transition cursor-pointer ${
+                  active
+                    ? 'bg-emerald-50 text-emerald-700 font-extrabold'
+                    : 'text-slate-500 hover:bg-slate-50 hover:text-slate-900 font-semibold'
+                }`}
+              >
+                <span className={active ? 'text-emerald-600 shrink-0' : 'text-slate-400 shrink-0'}>
+                  {item.icon}
+                </span>
+                <span className="text-[10px] leading-tight whitespace-nowrap truncate max-w-full">
+                  {item.shortLabel}
+                </span>
+                {item.badge !== undefined && (
+                  <span className="absolute top-1 right-2 min-w-4 h-4 px-1 rounded-full bg-emerald-600 text-white text-[9px] font-extrabold leading-none inline-flex items-center justify-center tabular-nums">
+                    {item.badge > 99 ? '99+' : item.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </nav>
     </div>
   );
 }
