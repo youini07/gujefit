@@ -302,6 +302,7 @@ export interface PlatformConnectionConfig {
     mallId?: string;
     returnAddress?: string;
     shippingFee?: number;
+    deliveryCompany?: string;
     returnDeliveryFee?: number;
     exchangeDeliveryFee?: number;
     releaseAddressNo?: number;

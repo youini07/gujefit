@@ -30,6 +30,20 @@ const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
 const OUTBOUND_IP_CACHE_TTL_MS = 10 * 60 * 1000;
 const MAX_NAVER_IMAGE_COUNT = 10;
 const MAX_NAVER_IMAGE_BYTES = 9 * 1024 * 1024;
+export const DEFAULT_SMARTSTORE_DELIVERY_COMPANY = 'CJGLS';
+
+/**
+ * 네이버 커머스API 기본 택배사 코드(`deliveryCompany`)를 대문자 영숫자/언더스코어(최대 30자)로 정제하고,
+ * 미설정·빈 값이면 기본값(`CJGLS`, CJ대한통운)으로 안전 폴백합니다.
+ */
+export function normalizeSmartStoreDeliveryCompany(raw?: unknown): string {
+  const cleaned = String(raw ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_]/g, '')
+    .slice(0, 30);
+  return cleaned || DEFAULT_SMARTSTORE_DELIVERY_COMPANY;
+}
 
 export interface ServerOutboundIpInfo {
   staticConfigured: boolean;
@@ -791,6 +805,7 @@ export function buildSmartStoreOriginProductPayload(params: {
       : product;
 
   const shippingFee = resolveNonNegativeFee(creds.shippingFee, 3500);
+  const deliveryCompany = normalizeSmartStoreDeliveryCompany(creds.deliveryCompany);
   const returnDeliveryFee = resolveNonNegativeFee(creds.returnDeliveryFee, 3500);
   const exchangeDeliveryFee = resolveNonNegativeFee(creds.exchangeDeliveryFee, 7000);
   const releaseAddressNo = resolvePositiveInt(creds.releaseAddressNo);
@@ -820,6 +835,7 @@ export function buildSmartStoreOriginProductPayload(params: {
     deliveryInfo: {
       deliveryType: 'DELIVERY',
       deliveryAttributeType: 'NORMAL',
+      deliveryCompany,
       // 무료배송(FREE) 시 baseFee/deliveryFeePayType을 함께 보내면 네이버 v2 invalidInputs 거절이 발생할 수 있어 분기합니다.
       deliveryFee:
         shippingFee === 0

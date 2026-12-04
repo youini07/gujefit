@@ -13,10 +13,12 @@ import {
   uploadProductsToGujero,
 } from '../services/platforms/gujeroService.js';
 import {
+  DEFAULT_SMARTSTORE_DELIVERY_COMPANY,
   deleteProductsFromSmartStore,
   encryptSmartStoreSecret,
   getServerOutboundIps,
   maskSmartStoreSecret,
+  normalizeSmartStoreDeliveryCompany,
   sanitizePlatformConnectionForClient,
   testSmartStoreConnection,
   updateSmartStorePrices,
@@ -238,6 +240,11 @@ platformRouter.put(
           shippingFee: hasKey('shippingFee')
             ? parseOptionalNonNegativeInt(incoming.shippingFee)
             : prevCreds.shippingFee,
+          deliveryCompany: hasKey('deliveryCompany')
+            ? normalizeSmartStoreDeliveryCompany(incoming.deliveryCompany)
+            : prevCreds.deliveryCompany
+              ? normalizeSmartStoreDeliveryCompany(prevCreds.deliveryCompany)
+              : DEFAULT_SMARTSTORE_DELIVERY_COMPANY,
           returnDeliveryFee: hasKey('returnDeliveryFee')
             ? parseOptionalNonNegativeInt(incoming.returnDeliveryFee)
             : prevCreds.returnDeliveryFee,

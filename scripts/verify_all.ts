@@ -763,6 +763,11 @@ async function verifyNaverSmartStoreIntegrity(baseUrl: string, token: string): P
     'WEAR 고시에 비표준 중복 별칭 yearMonth가 포함되면 안 됩니다.'
   );
   assert.equal(
+    wearPayload.originProduct.deliveryInfo.deliveryCompany,
+    'CJGLS',
+    '기본 택배사(deliveryCompany) 미지정 시 CJGLS 폴백 실패'
+  );
+  assert.equal(
     wearPayload.originProduct.deliveryInfo.claimDeliveryInfo.shippingAddressId,
     1000123,
     '출고지 주소록 매핑 실패'
@@ -787,7 +792,7 @@ async function verifyNaverSmartStoreIntegrity(baseUrl: string, token: string): P
     '상세 HTML에 네이버 CDN 이미지가 반영되지 않았습니다.'
   );
 
-  // 신발 + 새상품 + 49005 → 49010 + 무료배송(0원)
+  // 신발 + 새상품 + 49005 → 49010 + 무료배송(0원) + 사용자 지정 택배사(HANJIN)
   const shoesPayload = buildSmartStoreOriginProductPayload({
     product: {
       ...baseProd,
@@ -795,10 +800,15 @@ async function verifyNaverSmartStoreIntegrity(baseUrl: string, token: string): P
       condition: '새상품',
       salePrice: 49005,
     },
-    credentials: { shippingFee: 0 },
+    credentials: { shippingFee: 0, deliveryCompany: 'hanjin' },
   });
   assert.equal(shoesPayload.originProduct.saleType, 'NEW', '새상품 saleType은 NEW여야 합니다.');
   assert.equal(shoesPayload.originProduct.salePrice, 49010, '판매가 10원 단위 반올림 실패(49005→49010)');
+  assert.equal(
+    shoesPayload.originProduct.deliveryInfo.deliveryCompany,
+    'HANJIN',
+    '사용자 지정 택배사(deliveryCompany) 대문자 반영 실패'
+  );
   assert.equal(shoesPayload.originProduct.deliveryInfo.deliveryFee.deliveryFeeType, 'FREE');
   assert.equal(
     shoesPayload.originProduct.deliveryInfo.deliveryFee.baseFee,
@@ -858,6 +868,7 @@ async function verifyNaverSmartStoreIntegrity(baseUrl: string, token: string): P
         clientId: testClientId,
         clientSecret: testPlainSecret,
         shippingFee: 3000,
+        deliveryCompany: 'hanjin',
         releaseAddressNo: 1000123,
         returnAddressNo: 1000456,
         deliveryFeeBundleGroupId: 55501,
@@ -886,6 +897,11 @@ async function verifyNaverSmartStoreIntegrity(baseUrl: string, token: string): P
   assert.equal(naverConn.credentials.clientSecretMasked, `••••••••${testPlainSecret.slice(-4)}`);
   assert.equal(naverConn.credentials.clientSecretEnc, undefined);
   assert.equal(naverConn.credentials.clientSecret, undefined);
+  assert.equal(
+    naverConn.credentials.deliveryCompany,
+    'HANJIN',
+    'deliveryCompany 저장·대문자 정제 실패'
+  );
   assert.equal(getConnsJson.adapterStatus.naver_smartstore.ready, true);
 
   // 빈 clientSecret으로 배송비만 재저장해도 기존 시크릿이 유지되어야 합니다.
@@ -912,6 +928,11 @@ async function verifyNaverSmartStoreIntegrity(baseUrl: string, token: string): P
     `••••••••${testPlainSecret.slice(-4)}`
   );
   assert.equal(putPreserveJson.connection.credentials.shippingFee, 0, '무료배송 0원 저장 실패');
+  assert.equal(
+    putPreserveJson.connection.credentials.deliveryCompany,
+    'HANJIN',
+    'deliveryCompany 미전달 시 기존 설정 보존 실패'
+  );
 
   // WebP 이미지는 Jimp 크래시 없이 안전하게 스킵(null)되어야 합니다.
   const fakeWebpBuf = Buffer.from('524946461a0000005745425056503820', 'hex'); // RIFF....WEBP

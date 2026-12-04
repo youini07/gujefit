@@ -44,6 +44,16 @@ interface SmartStoreTestResponse {
   bundleGroups?: SmartStoreBundleGroupItem[];
 }
 
+const SMARTSTORE_DELIVERY_COMPANIES: ReadonlyArray<{ code: string; label: string }> = [
+  { code: 'CJGLS', label: 'CJ대한통운 (기본)' },
+  { code: 'HANJIN', label: '한진택배' },
+  { code: 'HYUNDAI', label: '롯데택배' },
+  { code: 'KGB', label: '로젠택배' },
+  { code: 'EPOST', label: '우체국택배' },
+  { code: 'CVSNET', label: 'GS25편의점택배' },
+  { code: 'CUPOST', label: 'CU편의점택배' },
+];
+
 function parseNonNegativeInt(raw: string): number | undefined {
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
@@ -79,6 +89,7 @@ export function ChannelExportPage({
   const [naverSecretMasked, setNaverSecretMasked] = useState('');
   const [naverClientId, setNaverClientId] = useState('');
   const [naverClientSecret, setNaverClientSecret] = useState('');
+  const [naverDeliveryCompany, setNaverDeliveryCompany] = useState('CJGLS');
   const [naverShippingFee, setNaverShippingFee] = useState('3500');
   const [naverReturnFee, setNaverReturnFee] = useState('3500');
   const [naverExchangeFee, setNaverExchangeFee] = useState('7000');
@@ -119,6 +130,7 @@ export function ChannelExportPage({
         setNaverHasSecret(Boolean(cred.hasClientSecret));
         setNaverSecretMasked(cred.clientSecretMasked || '');
         setNaverClientId(cred.clientId || '');
+        setNaverDeliveryCompany(cred.deliveryCompany || 'CJGLS');
         setNaverShippingFee(cred.shippingFee !== undefined ? String(cred.shippingFee) : '3500');
         setNaverReturnFee(
           cred.returnDeliveryFee !== undefined ? String(cred.returnDeliveryFee) : '3500'
@@ -239,6 +251,7 @@ export function ChannelExportPage({
     try {
       const credentials: Record<string, unknown> = {
         clientId: trimmedId,
+        deliveryCompany: naverDeliveryCompany || 'CJGLS',
         shippingFee: parseNonNegativeInt(naverShippingFee) ?? null,
         returnDeliveryFee: parseNonNegativeInt(naverReturnFee) ?? null,
         exchangeDeliveryFee: parseNonNegativeInt(naverExchangeFee) ?? null,
@@ -620,7 +633,28 @@ export function ChannelExportPage({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div className="space-y-1.5">
+              <label htmlFor="ss-delivery-company" className="block text-xs font-bold text-slate-700">
+                기본 택배사
+              </label>
+              <select
+                id="ss-delivery-company"
+                value={naverDeliveryCompany}
+                onChange={(e) => setNaverDeliveryCompany(e.target.value)}
+                className="w-full min-h-10 px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600/15 focus:border-emerald-600 transition cursor-pointer"
+              >
+                {!SMARTSTORE_DELIVERY_COMPANIES.some((c) => c.code === naverDeliveryCompany) && (
+                  <option value={naverDeliveryCompany}>{naverDeliveryCompany}</option>
+                )}
+                {SMARTSTORE_DELIVERY_COMPANIES.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <div className="space-y-1.5">
               <label htmlFor="ss-ship-fee" className="block text-xs font-bold text-slate-700">
                 기본 배송비 (원)
