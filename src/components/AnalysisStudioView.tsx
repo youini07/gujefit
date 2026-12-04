@@ -524,7 +524,7 @@ function StudioProductCard({
                   ) : (
                     <Search className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                   )}
-                  <span>{researchingPrice ? '시세 조회 중...' : '추천가 검색'}</span>
+                  <span>{researchingPrice ? '시세 조회 중...' : priceResearch ? '시세 재조회' : '추천가 검색'}</span>
                 </button>
 
                 {hasHttpsThumbnail && (
@@ -546,7 +546,7 @@ function StudioProductCard({
               <div className="mt-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-600 flex items-center gap-2">
                 <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-600 shrink-0" />
                 <span>
-                  1순위 케어라벨 품번 · 2순위 Cloud Vision 이미지로 실거래 시세를 조회하고 있습니다...
+                  품번과 이미지로 실거래 시세를 빠르게 조회하고 있습니다...
                 </span>
               </div>
             )}

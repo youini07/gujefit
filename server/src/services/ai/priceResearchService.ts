@@ -1,4 +1,5 @@
 import { google } from 'googleapis';
+import { Jimp } from 'jimp';
 import { parseSafeKrwInteger } from '../../../../shared/priceUtils.js';
 import type {
   PriceResearchResult,
@@ -16,13 +17,15 @@ import {
 
 /**
  * [server/src/services/ai/priceResearchService.ts]
- * 구제핏(GUJEFIT) 2단계 실시간 추천가격 리서치 엔진
+ * 구제핏(GUJEFIT) 고속 병렬 실시간 추천가격 리서치 엔진
  *
- * 왜 2단계(품번 우선 → 이미지 역검색 보강) 파이프라인으로 설계했는가:
- * 1) 빈티지·중고 의류는 상품명 키워드만으로는 연식·라인·소재가 다른 가품/저가 매물이 섞이기 쉬우므로,
- *    1순위로 케어라벨/목택의 품번(Style Code)과 Gemini Google Search Grounding을 결합해 동일 모델 실매물을 정밀 탐색합니다.
- * 2) 라벨이 훼손되었거나 품번 검색 매물이 부족한 경우, 2순위로 Google Cloud Vision WEB_DETECTION 이미지 역검색과
- *    멀티모달 검색 그라운딩을 자동 연동해 유사 모델 시세를 끝까지 찾아냅니다.
+ * 왜 고속 2경로(품번 단건 직행 vs Vision+라벨OCR 병렬 통합) + 22초 Budget Guard로 설계했는가:
+ * 1) 기존 순차 파이프라인(Step 0 → Step 1 → Step 2, 기본 추론 토큰 포함 28~30초 타임아웃)은
+ *    평균 35~83초의 지연이 발생했으므로, 시세 전용 경량 모델(`gemini-3.5-flash-lite` 최우선 + `thinkingBudget: 0`)과
+ *    이미지 768px 경량화, Cloud Vision OAuth2 클라이언트 캐시를 결합해 응답을 5~12초대로 단축합니다.
+ * 2) 품번이 이미 있는 일반 조회(경로 A)는 Step 0을 생략하고 Step 1 단건으로 즉시 확정하며,
+ *    품번 미보유 또는 `forceVision` 요청(경로 B)은 Step 1 중복 호출을 제거하고 Vision + 라벨 OCR을 병렬 준비한 뒤
+ *    단일 통합 검색(Step 2) 1회로 종결합니다.
  * 3) 수집된 시세는 이상치 제거(IQR + 중앙값 비율 필터) 및 컨디션 보정/정가 감가 로직을 거쳐
  *    1,000원 단위 무결성(빠른판매가 < 적정시세가 < 프리미엄가)을 100% 보장해 반환합니다.
  */
@@ -31,6 +34,108 @@ const MIN_VALID_PRICE_KRW = 3_000;
 const MAX_VALID_PRICE_KRW = 50_000_000;
 const MIN_RETAIL_PRICE_KRW = 10_000;
 const MAX_INLINE_IMAGE_BYTES = 3_500_000;
+
+const TOTAL_BUDGET_MS = 22_000;
+const DEFAULT_SEARCH_TIMEOUT_MS = 14_000;
+const STEP0_OCR_TIMEOUT_MS = 5_500;
+const CLOUD_VISION_TIMEOUT_MS = 8_000;
+const MODEL_SWITCH_BACKOFF_MS = 150;
+const RESEARCH_IMAGE_SHRINK_THRESHOLD_BYTES = 250_000;
+const RESEARCH_IMAGE_MAX_DIM = 768;
+const RESEARCH_IMAGE_JPEG_QUALITY = 80;
+
+/**
+ * 시세 검색 전용 404 미지원 모델 네거티브 캐시
+ * - productAiService의 404 캐시와 충돌 없이 연동하면서, 시세 검색에서 확인된 404 모델도 즉시 양쪽에 반영합니다.
+ */
+const unavailablePriceResearchModels = new Set<string>();
+
+/**
+ * Google Cloud Vision OAuth2 클라이언트 모듈 캐시 (키: 서비스 계정 JSON 원문)
+ * - 매 요청마다 `new google.auth.GoogleAuth(...)` 및 토큰 재발급 왕복을 반복하지 않도록 인스턴스를 재사용합니다.
+ *   (`google-auth-library` 내부에서 액세스 토큰 만료 시 자동 갱신 처리)
+ */
+const visionGoogleAuthCache = new Map<string, any>();
+
+function markPriceResearchModelUnavailable(modelName: string): void {
+  const clean = String(modelName || '').trim();
+  if (!clean) return;
+  unavailablePriceResearchModels.add(clean);
+  markGeminiModelUnavailable(clean);
+}
+
+/**
+ * 시세 검색 전용 고속 모델 후보 목록 산출
+ * - 일반 상품분석용 `GEMINI_MODEL`이 무거운 모델(`gemini-3.8-flash` 등)로 지정돼 있더라도
+ *   시세 검색은 `GEMINI_PRICE_MODEL`이 명시된 경우를 제외하면 `gemini-3.5-flash-lite`를 최우선으로 사용합니다.
+ */
+function resolvePriceResearchModelCandidates(options?: { forceLiteFirst?: boolean }): string[] {
+  const envPriceModel = (process.env.GEMINI_PRICE_MODEL || '').trim();
+  const rawList = (
+    options?.forceLiteFirst
+      ? ['gemini-3.5-flash-lite', envPriceModel, 'gemini-3.8-flash', 'gemini-3.6-flash']
+      : [envPriceModel, 'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.6-flash']
+  ).filter((v, idx, arr): v is string => Boolean(v) && arr.indexOf(v) === idx);
+
+  // productAiService 쪽 404 캐시에서 이미 제외된 공용 기본 모델도 함께 걸러 중복 404 왕복을 차단합니다.
+  const globalAvailable = new Set(resolveFastGeminiModelCandidates('grouping'));
+  const sharedDefaults = new Set([
+    'gemini-3.5-flash-lite',
+    'gemini-3.8-flash',
+    'gemini-3.6-flash',
+  ]);
+
+  const available = rawList.filter((m) => {
+    if (unavailablePriceResearchModels.has(m)) return false;
+    if (sharedDefaults.has(m) && !globalAvailable.has(m)) return false;
+    return true;
+  });
+
+  return available.length > 0 ? available : rawList;
+}
+
+/**
+ * Cloud Vision 및 Gemini 멀티모달 전송 전 이미지 경량 리사이즈
+ * - 250KB 초과 원본 이미지를 최대 변 768px 이하 + JPEG(quality 80)로 축소해
+ *   Base64 인코딩 크기와 외부 API 전송 지연 시간을 대폭 줄입니다.
+ * - WebP(jimp@1.6.0 미지원), HEIC, 손상 이미지 등은 예외 시 원본 버퍼를 그대로 반환해 안전 폴백합니다.
+ */
+async function shrinkImageForResearch(
+  buffer: Buffer,
+  mimeType: string
+): Promise<{ buffer: Buffer; mimeType: string }> {
+  const safeMime = mimeType || 'image/jpeg';
+  if (!buffer || buffer.length === 0 || buffer.length <= RESEARCH_IMAGE_SHRINK_THRESHOLD_BYTES) {
+    return { buffer, mimeType: safeMime };
+  }
+
+  const isWebp =
+    safeMime.toLowerCase().includes('webp') ||
+    (buffer.length >= 12 &&
+      buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buffer.subarray(8, 12).toString('ascii') === 'WEBP');
+  if (isWebp) {
+    return { buffer, mimeType: safeMime };
+  }
+
+  try {
+    const img = await Jimp.read(buffer);
+    const width = Number(img.bitmap?.width) || 0;
+    const height = Number(img.bitmap?.height) || 0;
+    if (width > RESEARCH_IMAGE_MAX_DIM || height > RESEARCH_IMAGE_MAX_DIM) {
+      img.scaleToFit({ w: RESEARCH_IMAGE_MAX_DIM, h: RESEARCH_IMAGE_MAX_DIM });
+    }
+    const shrunk = Buffer.from(
+      await img.getBuffer('image/jpeg', { quality: RESEARCH_IMAGE_JPEG_QUALITY })
+    );
+    if (shrunk.length > 0 && shrunk.length < buffer.length) {
+      return { buffer: shrunk, mimeType: 'image/jpeg' };
+    }
+    return { buffer, mimeType: safeMime };
+  } catch {
+    return { buffer, mimeType: safeMime };
+  }
+}
 
 interface GroundingWebChunk {
   title: string;
@@ -51,6 +156,7 @@ interface GeminiSearchOutput {
   groundingChunks: GroundingWebChunk[];
   usedGoogleSearch: boolean;
   usedModel: string;
+  usedModels: string[];
 }
 
 interface CloudVisionWebResult {
@@ -216,14 +322,17 @@ async function fetchWithTimeout(
 }
 
 /**
- * Gemini REST API + 실시간 Google Search Grounding 호출 헬퍼
- * - 일부 Gemini 엔드포인트에서 `tools: [{ googleSearch: {} }]`와 `responseMimeType: 'application/json'` 동시 지정을 거부하므로
- *   순수 JSON 출력 지시 + 균형 중괄호 파서 조합으로 안정성을 확보하고, groundingChunks에서 검증된 실존 URL을 회수합니다.
+ * Gemini REST API + 실시간 Google Search Grounding 고속 호출 헬퍼
+ * - `thinkingBudget: 0` + `maxOutputTokens: 1024`로 추론 토큰 지연을 제거하며,
+ *   HTTP 400으로 `thinkingConfig` 미지원 응답이 오면 대기 0ms로 해당 필드만 제거해 즉시 1회 재시도합니다.
+ * - 1순위 고속 모델(`flash-lite`)이 유효 가격 단서를 하나도 못 찾았고 남은 예산이 충분(>=7초)하면
+ *   다음 후보 모델(`gemini-3.8-flash`)로 자동 폴백해 정확도를 보전합니다.
  */
 async function callGeminiWithGoogleSearch(params: {
   prompt: string;
   inlineImage?: { mimeType: string; base64: string };
   timeoutMs?: number;
+  deadlineAt?: number;
 }): Promise<GeminiSearchOutput> {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) {
@@ -242,40 +351,67 @@ async function callGeminiWithGoogleSearch(params: {
     });
   }
 
-  const modelCandidates = resolveFastGeminiModelCandidates('analysis');
-  const timeoutMs = params.timeoutMs ?? 28_000;
+  const modelCandidates = resolvePriceResearchModelCandidates();
+  const requestedTimeout = params.timeoutMs ?? DEFAULT_SEARCH_TIMEOUT_MS;
+  const respondedModels: string[] = [];
+  let emptyLiteFallback: GeminiSearchOutput | null = null;
   let lastError: any = null;
 
   for (let i = 0; i < modelCandidates.length; i++) {
     const modelName = modelCandidates[i];
+    const effectiveTimeoutMs = params.deadlineAt
+      ? Math.min(requestedTimeout, Math.max(4_000, params.deadlineAt - Date.now()))
+      : requestedTimeout;
+
     try {
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
         modelName
       )}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-      const res = await fetchWithTimeout(
-        endpoint,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts }],
-            tools: [{ googleSearch: {} }],
-            generationConfig: {
-              temperature: 0.15,
-            },
-          }),
-        },
-        timeoutMs
-      );
+      const sendRequest = (includeThinkingConfig: boolean, reqTimeoutMs: number) => {
+        const generationConfig: Record<string, any> = {
+          temperature: 0.15,
+          maxOutputTokens: 1024,
+        };
+        if (includeThinkingConfig) {
+          generationConfig.thinkingConfig = { thinkingBudget: 0 };
+        }
+        return fetchWithTimeout(
+          endpoint,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts }],
+              tools: [{ googleSearch: {} }],
+              generationConfig,
+            }),
+          },
+          reqTimeoutMs
+        );
+      };
+
+      let res = await sendRequest(true, effectiveTimeoutMs);
 
       if (!res.ok) {
-        const errBody = await res.text().catch(() => '');
-        const httpErr: any = new Error(
-          `Gemini Search(${modelName}) HTTP ${res.status}: ${errBody.slice(0, 260)}`
-        );
-        httpErr.status = res.status;
-        throw httpErr;
+        let errBody = await res.text().catch(() => '');
+        // thinkingConfig 미지원 HTTP 400 응답 시 0ms 대기로 해당 필드만 제거해 즉시 1회 재시도
+        if (res.status === 400 && /thinkingConfig|thinking_config|Unknown name/i.test(errBody)) {
+          const retryTimeoutMs = params.deadlineAt
+            ? Math.min(requestedTimeout, Math.max(4_000, params.deadlineAt - Date.now()))
+            : requestedTimeout;
+          res = await sendRequest(false, retryTimeoutMs);
+          if (!res.ok) {
+            errBody = await res.text().catch(() => '');
+          }
+        }
+        if (!res.ok) {
+          const httpErr: any = new Error(
+            `Gemini Search(${modelName}) HTTP ${res.status}: ${errBody.slice(0, 260)}`
+          );
+          httpErr.status = res.status;
+          throw httpErr;
+        }
       }
 
       const data: any = await res.json();
@@ -315,17 +451,46 @@ async function callGeminiWithGoogleSearch(params: {
         throw new Error(`Gemini Search(${modelName}) 응답이 비어 있습니다.`);
       }
 
-      return {
+      if (!respondedModels.includes(modelName)) {
+        respondedModels.push(modelName);
+      }
+
+      const output: GeminiSearchOutput = {
         text: combinedText,
         parsedJson,
         groundingChunks,
         usedGoogleSearch,
         usedModel: modelName,
+        usedModels: [...respondedModels],
       };
+
+      // 정확도 안전장치: 1순위 경량 모델(flash-lite)이 유효 가격 단서를 전혀 못 찾았고
+      // 남은 예산(>=7초)과 다음 후보 모델이 남아 있다면 다음 상위 모델로 자동 폴백합니다.
+      const quickParsed = parseListingsFromAiJson(parsedJson);
+      const isEmptyPriceResult =
+        quickParsed.listings.length === 0 &&
+        quickParsed.retailPriceKrw === 0 &&
+        quickParsed.estimatedMarketPriceKrw === 0;
+      const remainingBudget = params.deadlineAt ? params.deadlineAt - Date.now() : Infinity;
+
+      if (
+        /flash-lite/i.test(modelName) &&
+        isEmptyPriceResult &&
+        i < modelCandidates.length - 1 &&
+        remainingBudget >= 7_000
+      ) {
+        emptyLiteFallback = output;
+        console.warn(
+          `[PriceResearch] ${modelName} 유효 시세 결과 없음(listings/retail/estimated=0, 남은 예산 ${remainingBudget}ms) → 다음 모델(${modelCandidates[i + 1]}) 자동 폴백`
+        );
+        continue;
+      }
+
+      return output;
     } catch (err: any) {
       lastError = err;
       if (isGeminiModelNotFoundError(err)) {
-        markGeminiModelUnavailable(modelName);
+        markPriceResearchModelUnavailable(modelName);
         console.warn(`[PriceResearch] ${modelName} 404 미지원 감지 → 즉시 다음 모델 전환`);
         continue;
       }
@@ -333,28 +498,41 @@ async function callGeminiWithGoogleSearch(params: {
         `[PriceResearch] Gemini Search(${modelName}) #${i + 1}/${modelCandidates.length} 실패:`,
         err?.message || err
       );
+      // 총 예산(22초) 초과를 막기 위해 잔여 시간이 4초 미만이면 추가 모델 전환을 중단합니다.
+      if (params.deadlineAt && params.deadlineAt - Date.now() < 4_000) {
+        break;
+      }
       if (i < modelCandidates.length - 1) {
-        await new Promise((r) => setTimeout(r, 400));
+        await new Promise((r) => setTimeout(r, MODEL_SWITCH_BACKOFF_MS));
       }
     }
+  }
+
+  if (emptyLiteFallback) {
+    return emptyLiteFallback;
   }
 
   throw lastError || new Error('실시간 시세 검색 AI 호출에 실패했습니다.');
 }
 
 /**
- * Step 0: 기존 업로드 상품의 케어라벨·세탁택·목택에서 품번(StyleCode)을 고속 OCR 보강 추출
- * - 이미 `styleCode`가 채워져 있거나 사진이 1장뿐이면 스킵합니다.
- * - 불확실할 때 임의 추측(할루시네이션)을 금지하고, 10초 타임아웃으로 전체 응답 지연을 막습니다.
+ * Step 0: 최초 1회 케어라벨·세탁택·목택 품번(StyleCode) 고속 OCR 보강 추출
+ * - 이미 품번이 있거나, 이전 시세 검색 이력(`product.priceResearch`)이 존재하거나, 이미지가 2장 미만이면 즉시 생략(0ms)합니다.
+ * - 경량 리사이즈(768px JPEG) + `gemini-3.5-flash-lite` 단일 고속 시도(5.5초 제한, 404 시에만 다음 모델 전환)로 지연을 차단합니다.
  */
-async function extractCareLabelStyleCodeFallback(product: ProductItem): Promise<{
+async function extractCareLabelStyleCodeFallback(
+  product: ProductItem,
+  deadlineAt?: number
+): Promise<{
   styleCode: string;
   seasonOrLine: string;
   brandConfirmed: string;
+  usedModel: string;
 }> {
+  const emptyOcr = { styleCode: '', seasonOrLine: '', brandConfirmed: '', usedModel: '' };
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey || product.images.length < 2) {
-    return { styleCode: '', seasonOrLine: '', brandConfirmed: '' };
+  if (!apiKey || product.images.length < 2 || product.priceResearch) {
+    return emptyOcr;
   }
 
   const originals = product.images.filter((im) => im.role === 'original');
@@ -377,11 +555,14 @@ async function extractCareLabelStyleCodeFallback(product: ProductItem): Promise<
   })();
 
   if (selectedImages.length === 0) {
-    return { styleCode: '', seasonOrLine: '', brandConfirmed: '' };
+    return emptyOcr;
   }
 
   const settled = await Promise.allSettled(
-    selectedImages.map((im) => readImageBufferFromUrl(im.url))
+    selectedImages.map(async (im) => {
+      const raw = await readImageBufferFromUrl(im.url);
+      return shrinkImageForResearch(raw.buffer, raw.mimeType);
+    })
   );
   const loadedParts = settled
     .filter(
@@ -396,7 +577,7 @@ async function extractCareLabelStyleCodeFallback(product: ProductItem): Promise<
     }));
 
   if (loadedParts.length === 0) {
-    return { styleCode: '', seasonOrLine: '', brandConfirmed: '' };
+    return emptyOcr;
   }
 
   const ocrPrompt = `첨부된 의류 라벨/디테일 사진에서 케어라벨·세탁택·목택에 실제로 인쇄된 품번(Style Code / Model No / ART NO / LOT / RN 번호)만 판독해 JSON으로 반환하세요.
@@ -411,68 +592,61 @@ async function extractCareLabelStyleCodeFallback(product: ProductItem): Promise<
   "brandConfirmed": "라벨에서 확인된 브랜드명 (없으면 '')"
 }`;
 
-  const modelCandidates = resolveFastGeminiModelCandidates('grouping');
-  for (const modelName of modelCandidates) {
+  const ocrCandidates = resolvePriceResearchModelCandidates({ forceLiteFirst: true });
+  for (const modelName of ocrCandidates) {
+    const reqTimeoutMs = deadlineAt
+      ? Math.min(STEP0_OCR_TIMEOUT_MS, Math.max(2_500, deadlineAt - Date.now()))
+      : STEP0_OCR_TIMEOUT_MS;
+
     try {
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
         modelName
       )}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-      const res = await fetchWithTimeout(
-        endpoint,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts: [{ text: ocrPrompt }, ...loadedParts] }],
-            generationConfig: {
-              responseMimeType: 'application/json',
-              temperature: 0.1,
-              thinkingConfig: { thinkingBudget: 0 },
-            },
-          }),
-        },
-        10_000
-      );
+      const sendOcrRequest = (includeThinkingConfig: boolean, timeoutMs: number) => {
+        const generationConfig: Record<string, any> = {
+          responseMimeType: 'application/json',
+          temperature: 0.1,
+          maxOutputTokens: 256,
+        };
+        if (includeThinkingConfig) {
+          generationConfig.thinkingConfig = { thinkingBudget: 0 };
+        }
+        return fetchWithTimeout(
+          endpoint,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: [{ text: ocrPrompt }, ...loadedParts] }],
+              generationConfig,
+            }),
+          },
+          timeoutMs
+        );
+      };
+
+      let res = await sendOcrRequest(true, reqTimeoutMs);
 
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
         const httpErr: any = new Error(`LabelOCR(${modelName}) HTTP ${res.status}: ${errText.slice(0, 160)}`);
         httpErr.status = res.status;
         if (isGeminiModelNotFoundError(httpErr)) {
-          markGeminiModelUnavailable(modelName);
+          markPriceResearchModelUnavailable(modelName);
           continue;
         }
-        // thinkingConfig 미지원 시 즉시 1회 경량 재시도
-        if (/thinkingConfig|thinking_config|Unknown name/i.test(errText)) {
-          const retryRes = await fetchWithTimeout(
-            endpoint,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                contents: [{ role: 'user', parts: [{ text: ocrPrompt }, ...loadedParts] }],
-                generationConfig: {
-                  responseMimeType: 'application/json',
-                  temperature: 0.1,
-                },
-              }),
-            },
-            10_000
-          );
-          if (!retryRes.ok) continue;
-          const retryData: any = await retryRes.json();
-          const retryText = String(retryData?.candidates?.[0]?.content?.parts?.[0]?.text || '');
-          const retryParsed = extractBalancedJson(retryText);
-          if (retryParsed) {
-            return {
-              styleCode: sanitizeStyleCode(retryParsed.styleCode),
-              seasonOrLine: String(retryParsed.seasonOrLine || '').trim().slice(0, 80),
-              brandConfirmed: String(retryParsed.brandConfirmed || '').trim().slice(0, 80),
-            };
-          }
+        // thinkingConfig 미지원 HTTP 400 시에만 0ms 대기로 1회 재시도
+        if (res.status === 400 && /thinkingConfig|thinking_config|Unknown name/i.test(errText)) {
+          const retryTimeoutMs = deadlineAt
+            ? Math.min(STEP0_OCR_TIMEOUT_MS, Math.max(2_500, deadlineAt - Date.now()))
+            : STEP0_OCR_TIMEOUT_MS;
+          res = await sendOcrRequest(false, retryTimeoutMs);
         }
-        continue;
+        if (!res.ok) {
+          // 404 외 오류에서는 추가 모델 대기를 막기 위해 단일 시도로 종료합니다.
+          break;
+        }
       }
 
       const data: any = await res.json();
@@ -483,18 +657,22 @@ async function extractCareLabelStyleCodeFallback(product: ProductItem): Promise<
           styleCode: sanitizeStyleCode(parsed.styleCode),
           seasonOrLine: String(parsed.seasonOrLine || '').trim().slice(0, 80),
           brandConfirmed: String(parsed.brandConfirmed || '').trim().slice(0, 80),
+          usedModel: modelName,
         };
       }
+      // 정상 응답에서 라벨 코드가 없었던 경우도 단일 고속 시도로 즉시 종료합니다.
+      return { ...emptyOcr, usedModel: modelName };
     } catch (err: any) {
       if (isGeminiModelNotFoundError(err)) {
-        markGeminiModelUnavailable(modelName);
+        markPriceResearchModelUnavailable(modelName);
         continue;
       }
-      console.warn(`[PriceResearch][LabelOCR] ${modelName} 경고:`, err?.message || err);
+      console.warn(`[PriceResearch][LabelOCR] ${modelName} 경고(단일 시도 종료):`, err?.message || err);
+      break;
     }
   }
 
-  return { styleCode: '', seasonOrLine: '', brandConfirmed: '' };
+  return emptyOcr;
 }
 
 /**
@@ -515,6 +693,24 @@ function parseGoogleServiceAccountJson(raw: string): Record<string, any> | null 
   }
 }
 
+function getCachedVisionGoogleAuth(saRaw: string): any | null {
+  const existing = visionGoogleAuthCache.get(saRaw);
+  if (existing) return existing;
+
+  const credentials = parseGoogleServiceAccountJson(saRaw);
+  if (!credentials) return null;
+
+  const auth = new google.auth.GoogleAuth({
+    credentials,
+    scopes: ['https://www.googleapis.com/auth/cloud-vision'],
+  });
+  if (visionGoogleAuthCache.size >= 8) {
+    visionGoogleAuthCache.clear();
+  }
+  visionGoogleAuthCache.set(saRaw, auth);
+  return auth;
+}
+
 /**
  * 대표 이미지 URL 선정 (1순위: 누끼 대표컷 → 2순위: 썸네일 → 3순위: 첫 원본 이미지)
  */
@@ -530,9 +726,13 @@ function selectRepresentativeImageUrl(product: ProductItem): string {
 /**
  * Step 2-A: Google Cloud Vision `WEB_DETECTION` 이미지 역검색
  * - 이미지 바이트를 Base64로 직접 전송해 로컬 `/uploads/` 환경이나 비공개 이미지도 끊김 없이 역검색합니다.
+ * - OAuth2 `GoogleAuth` 인스턴스를 모듈 캐시해 매 요청 인증 지연을 없애고, 8초 타임아웃으로 상한을 보장합니다.
  * - API 키 또는 OAuth2 서비스 계정 권한 미설정/403 오류 시에도 절대 예외를 전파하지 않고 안전 폴백합니다.
  */
-async function runCloudVisionWebDetection(imageBuffer: Buffer): Promise<CloudVisionWebResult> {
+async function runCloudVisionWebDetection(
+  imageBuffer: Buffer,
+  timeoutMs: number = CLOUD_VISION_TIMEOUT_MS
+): Promise<CloudVisionWebResult> {
   const empty: CloudVisionWebResult = {
     ok: false,
     bestGuessLabels: [],
@@ -558,15 +758,11 @@ async function runCloudVisionWebDetection(imageBuffer: Buffer): Promise<CloudVis
     if (apiKey) {
       endpoint = `${endpoint}?key=${encodeURIComponent(apiKey)}`;
     } else {
-      const credentials = parseGoogleServiceAccountJson(saRaw);
-      if (!credentials) {
+      const auth = getCachedVisionGoogleAuth(saRaw);
+      if (!auth) {
         console.warn('[PriceResearch][Vision] 서비스 계정 JSON 파싱에 실패해 이미지 역검색을 건너뜁니다.');
         return empty;
       }
-      const auth = new google.auth.GoogleAuth({
-        credentials,
-        scopes: ['https://www.googleapis.com/auth/cloud-vision'],
-      });
       const authClient = await auth.getClient();
       const tokenRes = await authClient.getAccessToken();
       const accessToken = typeof tokenRes === 'string' ? tokenRes : tokenRes?.token || '';
@@ -577,6 +773,7 @@ async function runCloudVisionWebDetection(imageBuffer: Buffer): Promise<CloudVis
       headers.Authorization = `Bearer ${accessToken}`;
     }
 
+    const effectiveVisionTimeout = Math.min(CLOUD_VISION_TIMEOUT_MS, Math.max(3_000, timeoutMs));
     const res = await fetchWithTimeout(
       endpoint,
       {
@@ -591,7 +788,7 @@ async function runCloudVisionWebDetection(imageBuffer: Buffer): Promise<CloudVis
           ],
         }),
       },
-      12_000
+      effectiveVisionTimeout
     );
 
     if (!res.ok) {
@@ -882,7 +1079,7 @@ function buildVerifiedSources(params: {
 }
 
 /**
- * 구제핏 2단계 실시간 추천가격 리서치 메인 진입점
+ * 구제핏 고속 병렬 실시간 추천가격 리서치 메인 진입점
  */
 export async function researchProductPriceOnServer(params: {
   product: ProductItem;
@@ -890,31 +1087,13 @@ export async function researchProductPriceOnServer(params: {
   forceVision?: boolean;
 }): Promise<{ result: PriceResearchResult; detectedStyleCode: string }> {
   const startedAt = Date.now();
+  const deadlineAt = startedAt + TOTAL_BUDGET_MS;
   const { product } = params;
   const visionConfigured = isCloudVisionConfigured();
 
-  // ───────────────────────────────────────────────────────────────────────────
-  // Step 0: 케어라벨 품번 OCR 보강 (기존에 품번이 비어 있는 상품 대상)
-  // ───────────────────────────────────────────────────────────────────────────
   let workingStyleCode = sanitizeStyleCode(params.overrideStyleCode || product.styleCode);
   let ocrSeasonOrLine = '';
   let ocrBrandConfirmed = '';
-
-  if (!workingStyleCode && product.images.length >= 2) {
-    try {
-      const ocr = await extractCareLabelStyleCodeFallback(product);
-      if (ocr.styleCode) workingStyleCode = ocr.styleCode;
-      if (ocr.seasonOrLine) ocrSeasonOrLine = ocr.seasonOrLine;
-      if (ocr.brandConfirmed) ocrBrandConfirmed = ocr.brandConfirmed;
-    } catch (ocrErr: any) {
-      console.warn('[PriceResearch][Step0] 라벨 OCR 폴백 무시:', ocrErr?.message || ocrErr);
-    }
-  }
-
-  const effectiveBrand =
-    product.brand && product.brand !== 'Unknown'
-      ? product.brand
-      : ocrBrandConfirmed || product.brand || '';
 
   const allListings: ParsedSearchListing[] = [];
   const allGroundingChunks: GroundingWebChunk[] = [];
@@ -925,70 +1104,6 @@ export async function researchProductPriceOnServer(params: {
   let ranLabelSearch = false;
   let step1ValidUsedCount = 0;
 
-  // ───────────────────────────────────────────────────────────────────────────
-  // Step 1: 1순위 — 케어라벨 품번(StyleCode) + Gemini Google Search Grounding
-  // ───────────────────────────────────────────────────────────────────────────
-  if (workingStyleCode) {
-    ranLabelSearch = true;
-    const step1Prompt = `당신은 한국 빈티지·중고 의류 시세 리서치 전문가입니다.
-Google Search 도구를 사용해 아래 케어라벨 품번과 일치하는 실제 중고 매물 가격을 우선 조회하세요.
-
-[상품 정보]
-- 브랜드: ${effectiveBrand || '미상'}
-- 케어라벨 품번(최우선 검색키): ${workingStyleCode}
-- 상품명: ${product.productName || ''}
-- 카테고리: ${product.category || ''}
-- 색상/소재: ${[product.color, product.material].filter(Boolean).join(' / ') || '미상'}
-- 사이즈/컨디션: ${product.size || '미상'} / ${product.condition || '사용감 적음'}
-${ocrSeasonOrLine ? `- 라벨 시즌/라인: ${ocrSeasonOrLine}` : ''}
-
-[검색 전략]
-1. "${effectiveBrand} ${workingStyleCode}" 및 "${workingStyleCode}" 키워드로 한국 중고거래 플랫폼(번개장터, 후르츠패밀리, 크림 KREAM, 당근, 중고나라, 네이버 중고/빈티지샵)의 실제 판매가·거래가를 최우선 검색하세요.
-2. 중고 매물이 적으면 공식몰·무신사·29CM·SSENSE 등의 신품 정가(KRW)도 함께 조회하고 해당 항목은 isNewRetail: true로 구분하세요.
-3. 해외 시세(USD/JPY/EUR)만 확인되면 원화로 환산(1 USD=1380원, 1 JPY=9.2원, 1 EUR=1500원)해 priceKrw에 정수 원화로 기입하세요.
-4. 가품·소품 등 턱없이 낮은 가격이나 관련 없는 상품은 제외하세요.
-
-반드시 마크다운 백틱이나 부연 설명 없이 아래 순수 JSON 객체만 반환하세요:
-{
-  "identifiedModel": "확인된 정확한 모델명",
-  "listings": [
-    {
-      "title": "검색된 매물 제목",
-      "url": "https://실제URL",
-      "priceKrw": 85000,
-      "marketplace": "번개장터",
-      "isNewRetail": false
-    }
-  ],
-  "retailPriceKrw": 0,
-  "estimatedMarketPriceKrw": 0,
-  "summary": "품번 기준 중고 시세 요약 (한국어 1~2문장, 키/체형 추천 문장 금지)"
-}`;
-
-    try {
-      const step1Out = await callGeminiWithGoogleSearch({
-        prompt: step1Prompt,
-        timeoutMs: 28_000,
-      });
-      if (step1Out.usedGoogleSearch) usedGoogleSearchGrounding = true;
-      allGroundingChunks.push(...step1Out.groundingChunks);
-
-      const parsed1 = parseListingsFromAiJson(step1Out.parsedJson);
-      allListings.push(...parsed1.listings);
-      if (parsed1.retailPriceKrw > 0) retailCandidates.push(parsed1.retailPriceKrw);
-      if (parsed1.estimatedMarketPriceKrw > 0) aiEstimatedMarket = parsed1.estimatedMarketPriceKrw;
-      if (parsed1.aiSummary) aiSummaryCandidate = parsed1.aiSummary;
-
-      step1ValidUsedCount = parsed1.listings.filter((l) => !l.isNewRetail).length;
-    } catch (step1Err: any) {
-      console.warn('[PriceResearch][Step1] 품번 시세 검색 경고:', step1Err?.message || step1Err);
-    }
-  }
-
-  // ───────────────────────────────────────────────────────────────────────────
-  // Step 2: 2순위 — Google Cloud Vision WEB_DETECTION 이미지 역검색 + Gemini Grounding
-  // ───────────────────────────────────────────────────────────────────────────
-  const shouldRunStep2 = Boolean(params.forceVision) || !workingStyleCode || step1ValidUsedCount < 2;
   let visionResult: CloudVisionWebResult = {
     ok: false,
     bestGuessLabels: [],
@@ -997,22 +1112,52 @@ ${ocrSeasonOrLine ? `- 라벨 시즌/라인: ${ocrSeasonOrLine}` : ''}
   };
   let usedVisionWebDetection = false;
 
-  if (shouldRunStep2) {
+  // 단계별 타이밍 계측 및 실제 사용 모델 추적
+  let step0Ms = 0;
+  let visionMs = 0;
+  let step1Ms = 0;
+  let step2Ms = 0;
+  const usedModels: string[] = [];
+  const recordUsedModel = (modelName?: string) => {
+    const clean = String(modelName || '').trim();
+    if (clean && !usedModels.includes(clean)) {
+      usedModels.push(clean);
+    }
+  };
+
+  const getEffectiveBrand = () =>
+    product.brand && product.brand !== 'Unknown'
+      ? product.brand
+      : ocrBrandConfirmed || product.brand || '';
+
+  const prepareRepresentativeImageAndVision = async (
+    visionTimeoutMs: number = CLOUD_VISION_TIMEOUT_MS
+  ): Promise<{ buffer: Buffer; mimeType: string } | null> => {
     let repImage: { buffer: Buffer; mimeType: string } | null = null;
     const repUrl = selectRepresentativeImageUrl(product);
     if (repUrl) {
       try {
-        repImage = await readImageBufferFromUrl(repUrl);
+        const rawImage = await readImageBufferFromUrl(repUrl);
+        repImage = await shrinkImageForResearch(rawImage.buffer, rawImage.mimeType);
       } catch (imgErr: any) {
         console.warn('[PriceResearch][Step2] 대표 이미지 로드 실패:', imgErr?.message || imgErr);
       }
     }
 
     if (repImage && visionConfigured) {
-      visionResult = await runCloudVisionWebDetection(repImage.buffer);
+      const visionStart = Date.now();
+      visionResult = await runCloudVisionWebDetection(repImage.buffer, visionTimeoutMs);
+      visionMs = Date.now() - visionStart;
       usedVisionWebDetection = visionResult.ok;
     }
 
+    return repImage;
+  };
+
+  const runUnifiedStep2Search = async (
+    repImage: { buffer: Buffer; mimeType: string } | null
+  ): Promise<void> => {
+    const effectiveBrand = getEffectiveBrand();
     const visionBestGuessText = visionResult.bestGuessLabels.join(', ');
     const visionEntitiesText = visionResult.webEntities.join(', ');
     const visionPagesText = visionResult.pages
@@ -1028,7 +1173,7 @@ Google Search 도구를 사용해 아래 상품(이미지 역검색 단서 및 �
 - 카테고리: ${product.category || ''}
 - 색상/소재: ${[product.color, product.material].filter(Boolean).join(' / ') || '미상'}
 - 스타일/사이즈/컨디션: ${[product.style, product.size, product.condition].filter(Boolean).join(' / ')}
-${workingStyleCode ? `- 케어라벨 품번: ${workingStyleCode}` : ''}
+${workingStyleCode ? `- 케어라벨 품번(최우선 검색키): ${workingStyleCode}` : ''}
 ${ocrSeasonOrLine ? `- 시즌/라인: ${ocrSeasonOrLine}` : ''}
 
 [이미지 역검색(Cloud Vision) 단서]
@@ -1037,7 +1182,11 @@ ${ocrSeasonOrLine ? `- 시즌/라인: ${ocrSeasonOrLine}` : ''}
 ${visionPagesText ? `- 유사 웹페이지 목록:\n${visionPagesText}` : ''}
 
 [검색 지시]
-1. 한국 중고거래 플랫폼(번개장터, 후르츠패밀리, 크림 KREAM, 당근, 네이버 중고/빈티지샵)에서 동일 또는 가장 유사한 모델의 실매물 가격을 3~6건 찾으세요.
+1. ${
+      workingStyleCode
+        ? `"${effectiveBrand} ${workingStyleCode}" 품번 검색과 이미지·Vision 단서를 결합해 `
+        : ''
+    }한국 중고거래 플랫폼(번개장터, 후르츠패밀리, 크림 KREAM, 당근, 네이버 중고/빈티지샵)에서 동일 또는 가장 유사한 모델의 실매물 가격을 3~5건 찾으세요.
 2. 한국 매물이 부족하면 Grailed, eBay, Mercari 등 해외 중고 시세를 원화로 환산(1 USD=1380원, 1 JPY=9.2원)해 보강하세요.
 3. 중고 매물이 거의 없는 희귀/신상 상품이면 신품 정가(KRW)를 조사해 retailPriceKrw와 isNewRetail: true로 표시하세요.
 4. 첨부된 이미지가 있다면 Vision 단서와 실제 의류 디자인(로고, 디테일, 핏, 소재)을 교차 검증해 엉뚱한 고가·저가 모델이 섞이지 않게 하세요.
@@ -1059,6 +1208,7 @@ ${visionPagesText ? `- 유사 웹페이지 목록:\n${visionPagesText}` : ''}
   "summary": "유사 모델 중고 시세 요약 (한국어 1~2문장, 키/체형 추천 문장 금지)"
 }`;
 
+    const step2Start = Date.now();
     try {
       const inlineImage =
         repImage && repImage.buffer.length <= MAX_INLINE_IMAGE_BYTES
@@ -1071,9 +1221,11 @@ ${visionPagesText ? `- 유사 웹페이지 목록:\n${visionPagesText}` : ''}
       const step2Out = await callGeminiWithGoogleSearch({
         prompt: step2Prompt,
         inlineImage,
-        timeoutMs: 30_000,
+        timeoutMs: DEFAULT_SEARCH_TIMEOUT_MS,
+        deadlineAt,
       });
 
+      step2Out.usedModels.forEach(recordUsedModel);
       if (step2Out.usedGoogleSearch) usedGoogleSearchGrounding = true;
       allGroundingChunks.push(...step2Out.groundingChunks);
 
@@ -1090,7 +1242,130 @@ ${visionPagesText ? `- 유사 웹페이지 목록:\n${visionPagesText}` : ''}
       }
     } catch (step2Err: any) {
       console.warn('[PriceResearch][Step2] 이미지/키워드 시세 검색 경고:', step2Err?.message || step2Err);
+    } finally {
+      step2Ms = Date.now() - step2Start;
     }
+  };
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // 실행 경로 분기:
+  // - 경로 A (품번 이미 확보 + !forceVision): Step 0 생략 → Step 1 단건 직행 → 실패·빈결과 + 여유 예산(>=7초)일 때만 Step 2 폴백
+  // - 경로 B (품번 미확보 또는 forceVision=true): Step 1 중복 생략 → [Vision + 조건부 Step 0] 병렬 준비 → Step 2 단일 통합 조회
+  // ───────────────────────────────────────────────────────────────────────────
+  if (workingStyleCode && !params.forceVision) {
+    // 경로 A: 품번 기반 단일 고속 검색
+    ranLabelSearch = true;
+    const effectiveBrand = getEffectiveBrand();
+    const step1Prompt = `당신은 한국 빈티지·중고 의류 시세 리서치 전문가입니다.
+Google Search 도구를 사용해 아래 케어라벨 품번과 일치하는 실제 중고 매물 가격을 우선 조회하세요.
+
+[상품 정보]
+- 브랜드: ${effectiveBrand || '미상'}
+- 케어라벨 품번(최우선 검색키): ${workingStyleCode}
+- 상품명: ${product.productName || ''}
+- 카테고리: ${product.category || ''}
+- 색상/소재: ${[product.color, product.material].filter(Boolean).join(' / ') || '미상'}
+- 사이즈/컨디션: ${product.size || '미상'} / ${product.condition || '사용감 적음'}
+
+[검색 전략]
+1. "${effectiveBrand} ${workingStyleCode}" 및 "${workingStyleCode}" 키워드로 한국 중고거래 플랫폼(번개장터, 후르츠패밀리, 크림 KREAM, 당근, 중고나라, 네이버 중고/빈티지샵)의 실제 판매가·거래가를 3~5건 최우선 검색하세요.
+2. 중고 매물이 적으면 공식몰·무신사·29CM·SSENSE 등의 신품 정가(KRW)도 함께 조회하고 해당 항목은 isNewRetail: true로 구분하세요.
+3. 해외 시세(USD/JPY/EUR)만 확인되면 원화로 환산(1 USD=1380원, 1 JPY=9.2원, 1 EUR=1500원)해 priceKrw에 정수 원화로 기입하세요.
+4. 가품·소품 등 턱없이 낮은 가격이나 관련 없는 상품은 제외하세요.
+
+반드시 마크다운 백틱이나 부연 설명 없이 아래 순수 JSON 객체만 반환하세요:
+{
+  "identifiedModel": "확인된 정확한 모델명",
+  "listings": [
+    {
+      "title": "검색된 매물 제목",
+      "url": "https://실제URL",
+      "priceKrw": 85000,
+      "marketplace": "번개장터",
+      "isNewRetail": false
+    }
+  ],
+  "retailPriceKrw": 0,
+  "estimatedMarketPriceKrw": 0,
+  "summary": "품번 기준 중고 시세 요약 (한국어 1~2문장, 키/체형 추천 문장 금지)"
+}`;
+
+    const step1Start = Date.now();
+    try {
+      const step1Out = await callGeminiWithGoogleSearch({
+        prompt: step1Prompt,
+        timeoutMs: DEFAULT_SEARCH_TIMEOUT_MS,
+        deadlineAt,
+      });
+      step1Out.usedModels.forEach(recordUsedModel);
+      if (step1Out.usedGoogleSearch) usedGoogleSearchGrounding = true;
+      allGroundingChunks.push(...step1Out.groundingChunks);
+
+      const parsed1 = parseListingsFromAiJson(step1Out.parsedJson);
+      allListings.push(...parsed1.listings);
+      if (parsed1.retailPriceKrw > 0) retailCandidates.push(parsed1.retailPriceKrw);
+      if (parsed1.estimatedMarketPriceKrw > 0) aiEstimatedMarket = parsed1.estimatedMarketPriceKrw;
+      if (parsed1.aiSummary) aiSummaryCandidate = parsed1.aiSummary;
+
+      step1ValidUsedCount = parsed1.listings.filter((l) => !l.isNewRetail).length;
+    } catch (step1Err: any) {
+      console.warn('[PriceResearch][Step1] 품번 시세 검색 경고:', step1Err?.message || step1Err);
+    } finally {
+      step1Ms = Date.now() - step1Start;
+    }
+
+    // Step 1에서 유효 매물 1건 이상, 또는 (정가 후보 + AI 추정 시세) 확보, 또는 15초 초과 시 Step 2 없이 즉시 확정합니다.
+    const step1HasRetail =
+      retailCandidates.length > 0 || allListings.some((l) => l.isNewRetail);
+    const step1Sufficient =
+      step1ValidUsedCount >= 1 || (step1HasRetail && aiEstimatedMarket > 0);
+    const elapsedAfterStep1 = Date.now() - startedAt;
+    const remainingAfterStep1 = deadlineAt - Date.now();
+
+    if (!step1Sufficient && elapsedAfterStep1 <= 15_000 && remainingAfterStep1 >= 7_000) {
+      // 폴백 Step 2가 총 예산(22초)을 넘기지 않도록 Vision 상한을 잔여 예산 기준으로 안전하게 클램프합니다.
+      const fallbackVisionTimeout = Math.min(
+        CLOUD_VISION_TIMEOUT_MS,
+        Math.max(3_000, remainingAfterStep1 - 4_500)
+      );
+      const repImage = await prepareRepresentativeImageAndVision(fallbackVisionTimeout);
+      if (deadlineAt - Date.now() >= 4_000) {
+        await runUnifiedStep2Search(repImage);
+      }
+    }
+  } else {
+    // 경로 B: Step 1 생략 + [대표 이미지 경량화/Cloud Vision] & [최초 1회 조건부 Step 0 라벨 OCR] 병렬 준비 → Step 2 단일 통합 조회
+    const shouldRunStep0 =
+      !workingStyleCode && !product.priceResearch && product.images.length >= 2;
+
+    const step0Task = shouldRunStep0
+      ? (async () => {
+          const step0Start = Date.now();
+          try {
+            const ocr = await extractCareLabelStyleCodeFallback(product, deadlineAt);
+            if (ocr.usedModel) recordUsedModel(ocr.usedModel);
+            return ocr;
+          } catch (ocrErr: any) {
+            console.warn('[PriceResearch][Step0] 라벨 OCR 폴백 무시:', ocrErr?.message || ocrErr);
+            return null;
+          } finally {
+            step0Ms = Date.now() - step0Start;
+          }
+        })()
+      : Promise.resolve(null);
+
+    const [repImage, ocrOutcome] = await Promise.all([
+      prepareRepresentativeImageAndVision(CLOUD_VISION_TIMEOUT_MS),
+      step0Task,
+    ]);
+
+    if (ocrOutcome) {
+      if (ocrOutcome.styleCode && !workingStyleCode) workingStyleCode = ocrOutcome.styleCode;
+      if (ocrOutcome.seasonOrLine) ocrSeasonOrLine = ocrOutcome.seasonOrLine;
+      if (ocrOutcome.brandConfirmed) ocrBrandConfirmed = ocrOutcome.brandConfirmed;
+    }
+
+    await runUnifiedStep2Search(repImage);
   }
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -1155,11 +1430,14 @@ ${visionPagesText ? `- 유사 웹페이지 목록:\n${visionPagesText}` : ''}
   quickSellPrice = Math.max(3_000, Math.min(marketPrice - 1_000, quickSellPrice));
   premiumPrice = Math.max(marketPrice + 1_000, premiumPrice);
 
-  // 매칭 전략 판정
+  // 매칭 전략 판정 (경로 B에서 품번과 Vision을 함께 쓴 경우에도 hybrid_label_and_vision으로 정확히 분류)
   let matchStrategy: PriceResearchResult['matchStrategy'];
-  if (ranLabelSearch && usedVisionWebDetection) {
+  if (workingStyleCode && usedVisionWebDetection) {
     matchStrategy = 'hybrid_label_and_vision';
-  } else if (ranLabelSearch && (step1ValidUsedCount >= 2 || step1ValidUsedCount > 0)) {
+  } else if (
+    workingStyleCode &&
+    (step1ValidUsedCount > 0 || trimmedUsed.length > 0 || (ranLabelSearch && (trimmedRetail.length > 0 || aiEstimatedMarket > 0)))
+  ) {
     matchStrategy = 'care_label_code';
   } else if (usedVisionWebDetection) {
     matchStrategy = 'cloud_vision_web';
@@ -1215,15 +1493,16 @@ ${visionPagesText ? `- 유사 웹페이지 목록:\n${visionPagesText}` : ''}
     searchedAt: new Date().toISOString(),
   };
 
+  const totalMs = Date.now() - startedAt;
   const safeCode = product.productCode.trim() || String(product.seqNum || product.id);
   console.log(
     `[PriceResearch] Product#${safeCode} strategy=${matchStrategy} code=${
       workingStyleCode || '-'
     } vision=${usedVisionWebDetection} search=${usedGoogleSearchGrounding} used=${
       trimmedUsed.length
-    } retail=${trimmedRetail.length} -> quick=${quickSellPrice} market=${marketPrice} premium=${premiumPrice} elapsed=${
-      Date.now() - startedAt
-    }ms`
+    } retail=${trimmedRetail.length} -> quick=${quickSellPrice} market=${marketPrice} premium=${premiumPrice} models=${
+      usedModels.join(',') || '-'
+    } step0=${step0Ms}ms vision=${visionMs}ms step1=${step1Ms}ms step2=${step2Ms}ms elapsed=${totalMs}ms`
   );
 
   return {
