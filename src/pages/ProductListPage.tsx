@@ -19,6 +19,15 @@ import {
 } from '../components/WorkspaceChannelBar';
 import { useToast } from '../components/ToastContext';
 
+type UploadFilterKey = 'all' | 'none' | 'uploaded' | 'partial';
+
+function countRegisteredChannels(p: ProductItem): number {
+  return WORKSPACE_CHANNELS.reduce(
+    (acc, ch) => acc + (isProductRegisteredOnChannel(p, ch.key) ? 1 : 0),
+    0
+  );
+}
+
 interface ProductListPageProps {
   products: ProductItem[];
   analyzingCount: number;
@@ -37,6 +46,7 @@ export function ProductListPage({
 }: ProductListPageProps) {
   const toast = useToast();
   const [statusFilter, setStatusFilter] = useState<'onsale' | 'sold' | 'all'>('onsale');
+  const [uploadFilter, setUploadFilter] = useState<UploadFilterKey>('all');
   const [query, setQuery] = useState('');
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [codeDrafts, setCodeDrafts] = useState<Record<number, string>>({});
@@ -83,7 +93,7 @@ export function ProductListPage({
   const formatProductLabel = (p: ProductItem) =>
     p.productCode ? `${p.productCode} (#${p.seqNum})` : `코드 #${p.seqNum}`;
 
-  const filtered = useMemo(() => {
+  const baseFiltered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return products.filter((p) => {
       if (statusFilter === 'onsale' && p.status === 'sold') return false;
@@ -98,6 +108,46 @@ export function ProductListPage({
       );
     });
   }, [products, statusFilter, query]);
+
+  const uploadFilterCounts = useMemo(() => {
+    let none = 0;
+    let uploaded = 0;
+    let partial = 0;
+    const totalChannels = WORKSPACE_CHANNELS.length;
+    for (const p of baseFiltered) {
+      const cnt = countRegisteredChannels(p);
+      if (cnt === 0) none += 1;
+      else {
+        uploaded += 1;
+        if (cnt < totalChannels) partial += 1;
+      }
+    }
+    return { all: baseFiltered.length, none, uploaded, partial };
+  }, [baseFiltered]);
+
+  const filtered = useMemo(() => {
+    if (uploadFilter === 'all') return baseFiltered;
+    const totalChannels = WORKSPACE_CHANNELS.length;
+    return baseFiltered.filter((p) => {
+      const cnt = countRegisteredChannels(p);
+      if (uploadFilter === 'none') return cnt === 0;
+      if (uploadFilter === 'uploaded') return cnt >= 1;
+      return cnt >= 1 && cnt < totalChannels;
+    });
+  }, [baseFiltered, uploadFilter]);
+
+  // 필터·검색으로 화면에서 숨겨진 상품이 체크된 채 업로드·삭제되지 않도록 선택 목록에서 자동 해제합니다.
+  useEffect(() => {
+    const visibleIds = new Set(filtered.map((p) => p.id));
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Set<number>();
+      prev.forEach((id) => {
+        if (visibleIds.has(id)) next.add(id);
+      });
+      return prev.size !== next.size ? next : prev;
+    });
+  }, [filtered]);
 
   const toggleSelect = (id: number) => {
     setSelectedIds((prev) => {
@@ -394,41 +444,84 @@ export function ProductListPage({
       </div>
 
       {/* 필터 바 */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-3 sm:px-3.5 sm:py-3 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 shadow-2xs">
-        <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-1.5">
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 sm:bg-transparent sm:p-0 sm:flex sm:items-center sm:gap-1.5">
-            {[
-              { key: 'onsale', label: `판매중 (${onsaleCount})` },
-              { key: 'sold', label: `판매완료 (${soldCount})` },
-              { key: 'all', label: `전체 (${products.length})` },
-            ].map((tab) => (
-              <button key={tab.key} type="button" onClick={() => setStatusFilter(tab.key as any)} className={`h-8 px-1.5 sm:px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center whitespace-nowrap tabular-nums transition cursor-pointer ${statusFilter === tab.key ? 'bg-slate-900 text-white shadow-2xs sm:shadow-none' : 'text-slate-600 hover:text-slate-900 sm:bg-slate-100 sm:hover:bg-slate-200'}`}>
-                {tab.label}
+      <div className="bg-white rounded-2xl border border-slate-200 p-3 sm:px-3.5 sm:py-3 flex flex-col gap-2.5 shadow-2xs">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-1.5">
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 sm:bg-transparent sm:p-0 sm:flex sm:items-center sm:gap-1.5">
+              {[
+                { key: 'onsale', label: `판매중 (${onsaleCount})` },
+                { key: 'sold', label: `판매완료 (${soldCount})` },
+                { key: 'all', label: `전체 (${products.length})` },
+              ].map((tab) => (
+                <button key={tab.key} type="button" onClick={() => setStatusFilter(tab.key as any)} className={`h-8 px-1.5 sm:px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center whitespace-nowrap tabular-nums transition cursor-pointer ${statusFilter === tab.key ? 'bg-slate-900 text-white shadow-2xs sm:shadow-none' : 'text-slate-600 hover:text-slate-900 sm:bg-slate-100 sm:hover:bg-slate-200'}`}>
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {selectedIds.size > 0 && (
+              <button
+                type="button"
+                onClick={() => void handleBulkDelete()}
+                className="h-9 sm:h-8 w-full sm:w-auto sm:ml-1 px-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-600 hover:bg-rose-100 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                <span>선택 삭제 ({selectedIds.size})</span>
               </button>
-            ))}
+            )}
           </div>
 
-          {selectedIds.size > 0 && (
-            <button
-              type="button"
-              onClick={() => void handleBulkDelete()}
-              className="h-9 sm:h-8 w-full sm:w-auto sm:ml-1 px-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-600 hover:bg-rose-100 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5 shrink-0" />
-              <span>선택 삭제 ({selectedIds.size})</span>
-            </button>
-          )}
+          <div className="relative sm:w-80">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="코드, 관리품번, 케어라벨 품번, 상품명, 브랜드 검색..."
+              className="w-full h-10 sm:h-9 pl-9 pr-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
+            />
+          </div>
         </div>
 
-        <div className="relative sm:w-80">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="코드, 관리품번, 케어라벨 품번, 상품명, 브랜드 검색..."
-            className="w-full h-10 sm:h-9 pl-9 pr-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
-          />
+        {/* 2행: 5대 채널 업로드 여부 4단 필터 */}
+        <div className="pt-2.5 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center gap-2">
+          <span className="hidden sm:inline text-xs font-bold text-slate-500 whitespace-nowrap shrink-0">
+            업로드 상태
+          </span>
+          <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-slate-100 sm:bg-transparent sm:p-0 sm:flex sm:items-center sm:gap-1.5">
+            {(
+              [
+                { key: 'all', label: '전체', count: uploadFilterCounts.all },
+                { key: 'none', label: '미업로드', count: uploadFilterCounts.none },
+                { key: 'uploaded', label: '업로드됨', count: uploadFilterCounts.uploaded },
+                { key: 'partial', label: '일부누락', count: uploadFilterCounts.partial },
+              ] as const
+            ).map((opt) => {
+              const active = uploadFilter === opt.key;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setUploadFilter(opt.key)}
+                  className={`h-8 px-1 sm:px-3 rounded-lg text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-0.5 sm:gap-1 whitespace-nowrap tabular-nums transition cursor-pointer ${
+                    active
+                      ? 'bg-slate-900 text-white shadow-2xs sm:shadow-none'
+                      : 'text-slate-600 hover:text-slate-900 sm:bg-slate-100 sm:hover:bg-slate-200'
+                  }`}
+                >
+                  <span>{opt.label}</span>
+                  <span
+                    className={`sm:hidden text-[10px] font-extrabold ${
+                      active ? 'text-emerald-300' : 'text-slate-400'
+                    }`}
+                  >
+                    {opt.count}
+                  </span>
+                  <span className="hidden sm:inline">({opt.count})</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
@@ -447,23 +540,46 @@ export function ProductListPage({
 
       {/* 빈 화면 가이드 또는 상품 목록 */}
       {filtered.length === 0 ? (
-        <div className="bg-white rounded-3xl border border-slate-200 p-14 text-center">
-          <div className="w-12 h-12 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-center mx-auto mb-3">
-            <Package className="w-6 h-6 text-slate-400" />
-          </div>
-          <div className="text-base font-extrabold text-slate-900">등록된 상품이 없습니다</div>
-          <p className="text-xs text-slate-500 mt-1 mb-5">
-            대량 의류 사진을 올리면 정면·브랜드택·소재 라벨 기준으로 자동 분류합니다.
-          </p>
-          <div className="flex flex-wrap justify-center gap-2.5">
-            <button type="button" onClick={() => onOpenUploadModal('checklist')} className="h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold inline-flex items-center gap-2 shadow-2xs whitespace-nowrap shrink-0 transition cursor-pointer">
-              <Plus className="w-4 h-4 shrink-0" /><span>새 상품 대량 등록하기</span>
+        products.length > 0 ? (
+          <div className="bg-white rounded-3xl border border-slate-200 p-12 text-center">
+            <div className="w-12 h-12 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-center mx-auto mb-3">
+              <Package className="w-6 h-6 text-slate-400" />
+            </div>
+            <div className="text-base font-extrabold text-slate-900">조건에 맞는 상품이 없습니다</div>
+            <p className="text-xs text-slate-500 mt-1 mb-4">
+              선택한 상태·업로드 필터 또는 검색어를 초기화해 전체 목록을 확인하세요.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setUploadFilter('all');
+                setQuery('');
+              }}
+              className="h-9 px-4 rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+              <span>업로드 필터 · 검색 초기화</span>
             </button>
-            <button type="button" onClick={() => onOpenUploadModal('sample')} className="h-10 px-4 rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 text-sm font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer">
-              <ImageIcon className="w-4 h-4 text-slate-500 shrink-0" /><span>샘플 이미지로 체험하기</span>
-            </button>
           </div>
-        </div>
+        ) : (
+          <div className="bg-white rounded-3xl border border-slate-200 p-14 text-center">
+            <div className="w-12 h-12 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-center mx-auto mb-3">
+              <Package className="w-6 h-6 text-slate-400" />
+            </div>
+            <div className="text-base font-extrabold text-slate-900">등록된 상품이 없습니다</div>
+            <p className="text-xs text-slate-500 mt-1 mb-5">
+              대량 의류 사진을 올리면 정면·브랜드택·소재 라벨 기준으로 자동 분류합니다.
+            </p>
+            <div className="flex flex-wrap justify-center gap-2.5">
+              <button type="button" onClick={() => onOpenUploadModal('checklist')} className="h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold inline-flex items-center gap-2 shadow-2xs whitespace-nowrap shrink-0 transition cursor-pointer">
+                <Plus className="w-4 h-4 shrink-0" /><span>새 상품 대량 등록하기</span>
+              </button>
+              <button type="button" onClick={() => onOpenUploadModal('sample')} className="h-10 px-4 rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 text-sm font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer">
+                <ImageIcon className="w-4 h-4 text-slate-500 shrink-0" /><span>샘플 이미지로 체험하기</span>
+              </button>
+            </div>
+          </div>
+        )
       ) : viewMode === 'studio' ? (
         <AnalysisStudioView
           products={filtered}

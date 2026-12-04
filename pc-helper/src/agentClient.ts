@@ -22,10 +22,11 @@ import {
   MARKET_KO_NAMES,
   cancelAllActiveUploads,
   executeSingleJobPayload,
+  preScanLiveStoreForUploadJob,
   resolveResourceLockForJob,
 } from './jobExecutor';
 
-const HELPER_VERSION = '1.0.3';
+const HELPER_VERSION = '1.0.4';
 const POLL_INTERVAL_MS = 4000;
 const ITEM_SAFE_DELAY_MS = 2500;
 
@@ -219,13 +220,15 @@ async function reportJobProgressSafely(
     jobCompleted?: boolean;
     jobStatus?: PcHelperJob['status'];
   }
-): Promise<{ ok: boolean; cancelRequested: boolean }> {
+): Promise<{ ok: boolean; cancelRequested: boolean; pidSaved: boolean }> {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const res = await postAgentApi(cfg, 'report', payload, 15000);
       return {
         ok: true,
         cancelRequested: Boolean(res?.cancelRequested),
+        // 신버전 서버가 pidSaved: false를 내려주면 false로 존중하여 로컬 중복 방지 원장을 보존합니다.
+        pidSaved: res?.pidSaved !== false && Boolean(res?.pidSaved ?? true),
       };
     } catch (e: any) {
       if (attempt === 2) {
@@ -235,7 +238,7 @@ async function reportJobProgressSafely(
       }
     }
   }
-  return { ok: false, cancelRequested: false };
+  return { ok: false, cancelRequested: false, pidSaved: false };
 }
 
 async function runClaimedJob(job: PcHelperJob, cfg: HelperConfig): Promise<void> {
@@ -262,6 +265,8 @@ async function runClaimedJob(job: PcHelperJob, cfg: HelperConfig): Promise<void>
 
   try {
     await withMarketResourceLock(lockKey, async () => {
+      const liveStoreScan = await preScanLiveStoreForUploadJob(job, cfg.fruitsMode, (m) => emitUiLog(m));
+
       for (let idx = 0; idx < payloads.length; idx++) {
         const item = payloads[idx];
         const codeTag = item.warehouseCode ? `#${item.seqNum}(${item.warehouseCode})` : `#${item.seqNum}`;
@@ -306,6 +311,7 @@ async function runClaimedJob(job: PcHelperJob, cfg: HelperConfig): Promise<void>
           serverUrl: cfg.serverUrl,
           defaultFruitsMode: cfg.fruitsMode,
           startEpoch,
+          liveStoreScan,
           onLog: (m) => emitUiLog(m),
         });
 
@@ -327,9 +333,13 @@ async function runClaimedJob(job: PcHelperJob, cfg: HelperConfig): Promise<void>
             pid: outcome.pid,
             logLine: doneMsg,
           });
-          // 서버 DB 반영이 성공하면 로컬 안전망 원장은 정리하여 추후 웹에서 상태 초기화 시 걸리지 않게 유지
-          if (rep.ok && job.action === 'upload') {
+          // 서버 DB 반영(pidSaved)이 최종 확정된 경우에만 로컬 안전망 원장을 정리합니다.
+          if (rep.ok && rep.pidSaved && job.action === 'upload') {
             clearUploadedPidInLedger(job.market, item.slotKey);
+          } else if (rep.ok && !rep.pidSaved && job.action === 'upload' && outcome.pid) {
+            emitUiLog(
+              `[원장 보존] [${marketLabel}] ${codeTag} 서버 DB PID 저장 미확정(pidSaved=false) → 중복 업로드 방지 원장을 유지합니다.`
+            );
           }
           if (rep.cancelRequested) {
             await cancelAllActiveUploads();

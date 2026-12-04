@@ -331,7 +331,7 @@ export function PcHelperLaunchModal({
                 </div>
                 <p className="text-xs leading-relaxed text-amber-900/90">
                   구제핏 PC 헬퍼가 설치되어 있지 않거나 실행되지 않았습니다.
-                  번개장터·중고나라·후르츠·차란 자동 업로드를 사용하려면 PC 헬퍼(v1.0.3) 설치가
+                  번개장터·중고나라·후르츠·차란 자동 업로드를 사용하려면 PC 헬퍼(v1.0.4) 설치가
                   필요합니다.
                 </p>
                 <div className="pt-1 border-t border-amber-200/80 text-xs font-bold text-amber-800 tabular-nums">

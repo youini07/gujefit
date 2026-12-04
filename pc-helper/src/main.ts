@@ -1,6 +1,6 @@
 /**
  * [pc-helper/src/main.ts]
- * 구제핏 PC 헬퍼 (Gujefit PC Helper v1.0.3) Electron 메인 프로세스 엔트리
+ * 구제핏 PC 헬퍼 (Gujefit PC Helper v1.0.4) Electron 메인 프로세스 엔트리
  */
 
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, shell, Tray } from 'electron';
@@ -20,7 +20,7 @@ import {
   triggerImmediateHeartbeat,
 } from './agentClient';
 
-const HELPER_APP_VERSION = '1.0.3';
+const HELPER_APP_VERSION = '1.0.4';
 const PROTOCOL_SCHEME = 'gujefit-helper';
 
 let mainWindow: BrowserWindow | null = null;

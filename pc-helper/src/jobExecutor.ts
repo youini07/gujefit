@@ -16,11 +16,14 @@ import type {
   PcHelperJob,
 } from './types';
 import {
+  findMatchingPidInLiveStoreScan,
   formatMarketTitleWithCode,
   isDeletedMarketPid,
+  isRegisteredMarketPid,
   normalizeConditionForPythonApp,
   parseStrictMarketPrice,
   validateVerifiedMarketPid,
+  type LiveStoreScanResult,
 } from './marketCoreUtils';
 import {
   cleanupTempImageDir,
@@ -42,6 +45,7 @@ import {
   cancelActiveBunjangUpload,
   checkBunjangSession,
   deleteFromBunjang,
+  scanBunjangSellingStore,
   updateBunjangProductPrice,
   uploadToBunjang,
 } from './bunjangUploader';
@@ -50,12 +54,14 @@ import {
   cancelActiveJoongnaUpload,
   checkJoongnaSession,
   deleteFromJoongna,
+  scanJoongnaSellingStore,
   updateJoongnaProductPrice,
   uploadToJoongna,
 } from './joongnaUploader';
 import {
   cancelActiveFruitsWebUpload,
   checkFruitsSession,
+  scanFruitsWebSellingStore,
   tryRecoverFruitsPidFromWebSession,
   uploadToFruitsWeb,
 } from './fruitsWebUploader';
@@ -154,6 +160,53 @@ function getExistingPidForMarket(payload: NormalizedMarketPayload, market: AutoU
 }
 
 /**
+ * 신규 업로드 작업 진입 직후 실제 오픈마켓 내 상점(판매중)을 1회 사전 스캔합니다.
+ * - DB에 PID가 누락(미저장/삭제 마커)되었으나 실제로는 이미 등록돼 있는 상품을 업로드 전에 탐지·복구합니다.
+ * - Fail-Open: 스캔 중 예외가 발생해도 null을 반환해 본 업로드 흐름이 막히지 않도록 보호합니다.
+ */
+export async function preScanLiveStoreForUploadJob(
+  job: PcHelperJob,
+  defaultFruitsMode: FruitsUploadMode,
+  onLog: (msg: string) => void
+): Promise<LiveStoreScanResult | null> {
+  if (job.action !== 'upload') return null;
+
+  const payloads = Array.isArray(job.payloads) ? job.payloads : [];
+  const hasUploadCandidate = payloads.some((p) => {
+    const existing = getExistingPidForMarket(p, job.market);
+    return !existing || isDeletedMarketPid(existing) || !isRegisteredMarketPid(existing);
+  });
+
+  if (!hasUploadCandidate) {
+    return null;
+  }
+
+  const label = MARKET_KO_NAMES[job.market] || job.market;
+
+  try {
+    let res: LiveStoreScanResult | null = null;
+    if (job.market === 'bunjang') {
+      res = await scanBunjangSellingStore(onLog);
+    } else if (job.market === 'joongna') {
+      res = await scanJoongnaSellingStore(onLog);
+    } else if (job.market === 'fruits') {
+      const mode: FruitsUploadMode = job.fruitsMode || defaultFruitsMode || 'web';
+      if (mode === 'web') {
+        res = await scanFruitsWebSellingStore(onLog);
+      }
+    }
+
+    if (res) {
+      onLog(`[사전 스캔] ${label} 내 상점 판매중 ${res.items.length}건 대조 준비 완료`);
+    }
+    return res;
+  } catch (err: any) {
+    onLog(`[사전 스캔] ${label} 상점 사전 스캔 생략(정상 업로드 진행): ${err?.message || String(err)}`);
+    return null;
+  }
+}
+
+/**
  * 단일 상품(NormalizedMarketPayload)에 대해 지정된 마켓 작업을 실행합니다.
  * (상위 호출부가 withMarketResourceLock 안에서 순차 호출합니다.)
  */
@@ -163,9 +216,10 @@ export async function executeSingleJobPayload(params: {
   serverUrl: string;
   defaultFruitsMode: FruitsUploadMode;
   startEpoch: number;
+  liveStoreScan?: LiveStoreScanResult | null;
   onLog: (msg: string) => void;
 }): Promise<ItemExecutionOutcome> {
-  const { job, payload, serverUrl, defaultFruitsMode, startEpoch, onLog } = params;
+  const { job, payload, serverUrl, defaultFruitsMode, startEpoch, liveStoreScan, onLog } = params;
   const { market, action } = job;
   const existingPid = getExistingPidForMarket(payload, market);
   const displayLabel = payload.warehouseCode ? `#${payload.seqNum}(${payload.warehouseCode})` : `#${payload.seqNum}`;
@@ -192,6 +246,26 @@ export async function executeSingleJobPayload(params: {
         pid: dup.existingPid,
         error: dup.reason || '이미 등록된 상품입니다.',
       };
+    }
+
+    if (liveStoreScan && liveStoreScan.items.length > 0) {
+      const foundPid = findMatchingPidInLiveStoreScan(
+        market,
+        liveStoreScan,
+        payload.titleCode,
+        payload.baseTitle
+      );
+      if (foundPid) {
+        recordUploadedPidInLedger(market, payload.slotKey, payload.productId, foundPid);
+        onLog(
+          `[사전 스캔 복구] [${MARKET_KO_NAMES[market]}] ${displayLabel} 실제 상점에 이미 등록됨(PID: ${foundPid}) → 중복 등록 차단 및 DB 복구`
+        );
+        return {
+          status: 'success',
+          pid: foundPid,
+          recoveredFromLedger: true,
+        };
+      }
     }
 
     let tempDir = '';

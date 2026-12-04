@@ -12,6 +12,7 @@ import {
   warmPcHelperPairToken,
 } from '../lib/pcHelperLauncher';
 import { usePwaInstall } from '../lib/usePwaInstall';
+import { isActiveMarketplacePid } from '../../shared/autoUploadPayload';
 import { formatMarketTitleWithCode } from '../../shared/priceUtils';
 import type {
   AutoUploadAction, AutoUploadMarket, FruitsUploadMode, PcHelperJob, PcHelperStatusResponse, ProductItem,
@@ -61,12 +62,6 @@ const ITEM_STATUS_META: Record<string, { text: string; cls: string }> = {
 
 const PID_FIELD_MAP: Record<AutoUploadMarket, 'bunjangPid' | 'joongnaPid' | 'fruitsPid' | 'charanPid'> = {
   bunjang: 'bunjangPid', joongna: 'joongnaPid', fruits: 'fruitsPid', charan: 'charanPid',
-};
-
-// 삭제 마커('d_...', '삭제됨', '미등록')를 제외하고 실제 마켓에 살아있는 PID만 등록 상태로 판별합니다.
-const isActiveMarketPid = (rawPid?: string) => {
-  const pid = (rawPid || '').trim();
-  return Boolean(pid && pid !== '삭제됨' && pid !== '미등록' && !/^d/i.test(pid));
 };
 
 const getMarketPid = (p: ProductItem, market: AutoUploadMarket) => p[PID_FIELD_MAP[market]] || '';
@@ -172,7 +167,7 @@ export function PcHelperPage({ products, onRefresh, publicDownloadOnly = false }
     if (autoSelectedKeyRef.current === key) return;
     autoSelectedKeyRef.current = key;
     const defaults = onsaleProducts
-      .filter((p) => p.salePrice >= 1000 && !isActiveMarketPid(getMarketPid(p, selectedMarket)))
+      .filter((p) => p.salePrice >= 1000 && !isActiveMarketplacePid(getMarketPid(p, selectedMarket)))
       .map((p) => p.id);
     setSelectedIds(new Set(defaults));
   }, [publicDownloadOnly, selectedMarket, onsaleProducts]);
@@ -180,7 +175,7 @@ export function PcHelperPage({ products, onRefresh, publicDownloadOnly = false }
   const filteredProducts = useMemo(() => {
     const q = query.trim().toLowerCase();
     return onsaleProducts.filter((p) => {
-      const registered = isActiveMarketPid(getMarketPid(p, selectedMarket));
+      const registered = isActiveMarketplacePid(getMarketPid(p, selectedMarket));
       if (regFilter === 'unregistered' && registered) return false;
       if (regFilter === 'registered' && !registered) return false;
       if (!q) return true;
@@ -192,8 +187,21 @@ export function PcHelperPage({ products, onRefresh, publicDownloadOnly = false }
     });
   }, [onsaleProducts, selectedMarket, regFilter, query]);
 
+  // 필터·검색으로 화면에서 숨겨진 상품이 체크된 채 업로드·삭제되지 않도록 선택 목록에서 자동 해제합니다.
+  useEffect(() => {
+    const visibleIds = new Set(filteredProducts.map((p) => p.id));
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Set<number>();
+      prev.forEach((id) => {
+        if (visibleIds.has(id)) next.add(id);
+      });
+      return prev.size !== next.size ? next : prev;
+    });
+  }, [filteredProducts]);
+
   const unregisteredCount = useMemo(
-    () => onsaleProducts.filter((p) => !isActiveMarketPid(getMarketPid(p, selectedMarket))).length,
+    () => onsaleProducts.filter((p) => !isActiveMarketplacePid(getMarketPid(p, selectedMarket))).length,
     [onsaleProducts, selectedMarket]
   );
   const registeredCount = onsaleProducts.length - unregisteredCount;
@@ -297,7 +305,7 @@ export function PcHelperPage({ products, onRefresh, publicDownloadOnly = false }
   };
 
   const downloadHref = statusData?.downloadUrl || '/api/pc-helper/download';
-  const installerVersion = statusData?.installerVersion || '1.0.3';
+  const installerVersion = statusData?.installerVersion || '1.0.4';
   const mobileAppUrl =
     typeof window !== 'undefined' ? `${window.location.origin}/m` : 'https://www.gujefit.com/m';
 
@@ -787,7 +795,7 @@ export function PcHelperPage({ products, onRefresh, publicDownloadOnly = false }
                               <div className="flex items-center gap-1 flex-wrap">
                                 {MARKET_META.map((m) => {
                                   const pid = getMarketPid(p, m.key);
-                                  if (!isActiveMarketPid(pid))
+                                  if (!isActiveMarketplacePid(pid))
                                     return (
                                       <span
                                         key={m.key}

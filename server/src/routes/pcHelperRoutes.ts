@@ -23,6 +23,7 @@ import {
 } from '../storage/storageService.js';
 import {
   buildNormalizedMarketPayload,
+  formatDeletedMarketplacePid,
   isActiveMarketplacePid,
 } from '../../../shared/autoUploadPayload.js';
 import {
@@ -56,9 +57,9 @@ import {
 
 export const pcHelperRouter = Router();
 
-const DEFAULT_INSTALLER_VERSION = '1.0.3';
+const DEFAULT_INSTALLER_VERSION = '1.0.4';
 const DEFAULT_DOWNLOAD_URL =
-  'https://img.gujefit.com/releases/Gujefit-PC-Helper-Setup-1.0.3.exe';
+  'https://img.gujefit.com/releases/Gujefit-PC-Helper-Setup-1.0.4.exe';
 const HEARTBEAT_TTL_MS = 15_000;
 const MAX_RELEASE_BINARY_BYTES = 300 * 1024 * 1024; // 300MB 상한
 
@@ -184,6 +185,25 @@ export async function enqueueMarketHelperJob(params: {
   const jobItems: PcHelperJobItemResult[] = [];
   const skippedReasons: string[] = [];
 
+  // 동일 마켓의 대기(queued)·실행(running) 중인 업로드 큐에 이미 포함된 상품 ID를 사전 수집해 연타 중복 등록을 원천 차단합니다.
+  const inflightUploadProductIds = new Set<number>();
+  if (params.action === 'upload') {
+    const recentJobs = await dbStore.listPcHelperJobs(params.userId, 50);
+    for (const existingJob of recentJobs) {
+      if (
+        (existingJob.status === 'queued' || existingJob.status === 'running') &&
+        existingJob.market === params.market &&
+        existingJob.action === 'upload'
+      ) {
+        for (const item of existingJob.items || []) {
+          if (item.status === 'pending' || item.status === 'running') {
+            inflightUploadProductIds.add(item.productId);
+          }
+        }
+      }
+    }
+  }
+
   for (const productId of orderedProductIds) {
     const product = productById.get(productId);
     if (!product) {
@@ -195,6 +215,21 @@ export async function enqueueMarketHelperJob(params: {
     const hasActivePid = isActiveMarketplacePid(existingPid);
 
     if (params.action === 'upload') {
+      // 1차 가드: 판매완료 상품은 어떤 경우에도 재업로드 큐에 진입할 수 없도록 차단합니다.
+      if (product.status === 'sold') {
+        skippedReasons.push(
+          `[#${product.seqNum}] ${product.productName || '상품'}: 판매완료 상태 상품은 재업로드할 수 없습니다`
+        );
+        continue;
+      }
+      // 2차 가드: 이미 동일 마켓 업로드 대기·실행 중인 상품은 중복 큐 생성을 차단합니다.
+      if (inflightUploadProductIds.has(product.id)) {
+        skippedReasons.push(
+          `[#${product.seqNum}] ${product.productName || '상품'}: 이미 ${marketLabel} 업로드 대기·실행 중입니다 (중복 차단)`
+        );
+        continue;
+      }
+      // 3차 가드: 기등록 활성 PID 보유 상품 차단 (dior-... 등 d-슬러그 포함)
       if (!forceReupload && hasActivePid) {
         skippedReasons.push(
           `[#${product.seqNum}] ${product.productName || '상품'}: 이미 ${marketLabel}에 등록된 상품입니다 (PID: ${existingPid})`
@@ -1295,18 +1330,26 @@ pcHelperRouter.post(
 
       // 업로드·상단업·삭제 성공 시 상품 원장(PID 및 채널별 이벤트 메타)을 먼저 확정 반영합니다.
       // (마지막 상품 보고와 jobCompleted=true가 한 요청으로 함께 들어와도 2단계 순환 큐가 최신 'd_...' PID를 읽도록 선행 실행)
+      let pidSaved = false;
       if (productId && itemStatus === 'success') {
         const pidField = PID_FIELD_BY_MARKET[updatedJob.market];
         if (updatedJob.action === 'upload' && pid) {
-          await dbStore.updateProduct(user.id, productId, {
+          const savedProd = await dbStore.updateProduct(user.id, productId, {
             [pidField]: pid,
           });
-          await dbStore.recordProductMarketEvent(
-            user.id,
-            productId,
-            updatedJob.market,
-            updatedJob.isRotationFollowUp ? 'rotated' : 'uploaded'
-          );
+          pidSaved = Boolean(savedProd);
+          if (!savedProd) {
+            console.warn(
+              `[PcHelper] 업로드 PID 원장 저장 실패 (user#${user.id}, product#${productId}, market=${updatedJob.market}, pid=${pid})`
+            );
+          } else {
+            await dbStore.recordProductMarketEvent(
+              user.id,
+              productId,
+              updatedJob.market,
+              updatedJob.isRotationFollowUp ? 'rotated' : 'uploaded'
+            );
+          }
         } else if (updatedJob.action === 'bump') {
           await dbStore.recordProductMarketEvent(
             user.id,
@@ -1316,18 +1359,15 @@ pcHelperRouter.post(
           );
         } else if (updatedJob.action === 'delete') {
           if (pid) {
-            const deletedPid = /^d/i.test(pid) ? pid : `d_${pid}`;
+            // d-시작 실물 슬러그(예: dior-...)가 삭제 마커로 오인되지 않도록 공용 포매터로 'd_' 접두어를 통일합니다.
+            const deletedPid = formatDeletedMarketplacePid(pid);
             await dbStore.updateProduct(user.id, productId, {
               [pidField]: deletedPid,
             });
           } else {
             const currentProd = await dbStore.getProductById(user.id, productId);
             const prevPid = String(currentProd?.[pidField] || '').trim();
-            const deletedPid = prevPid
-              ? /^d/i.test(prevPid)
-                ? prevPid
-                : `d_${prevPid}`
-              : '';
+            const deletedPid = prevPid ? formatDeletedMarketplacePid(prevPid) : '';
             await dbStore.updateProduct(user.id, productId, {
               [pidField]: deletedPid,
             });
@@ -1357,6 +1397,7 @@ pcHelperRouter.post(
         success: true,
         job: updatedJob,
         cancelRequested: updatedJob.status === 'cancelled',
+        pidSaved,
         ...(followUpJob ? { followUpJobId: followUpJob.id } : {}),
       });
     } catch (err: any) {

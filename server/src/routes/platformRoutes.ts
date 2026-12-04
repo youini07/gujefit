@@ -184,9 +184,46 @@ platformRouter.post('/gujero/upload', requireAuth, async (req: AuthenticatedRequ
     const allProducts = await dbStore.listProducts(userId);
     const selected = ids.length > 0 ? allProducts.filter((p) => ids.includes(p.id)) : allProducts;
 
+    // 최신 DB 상태 기준으로 판매완료·기등록 상품을 사전 제외해 중복 업로드 및 품절 상품 재등록을 차단합니다.
+    const soldSkipped: ProductItem[] = [];
+    const alreadyRegisteredSkipped: ProductItem[] = [];
+    const eligible: ProductItem[] = [];
+
+    for (const p of selected) {
+      if (p.status === 'sold') {
+        soldSkipped.push(p);
+      } else if (p.gujeroStatus === '등록완료') {
+        alreadyRegisteredSkipped.push(p);
+      } else {
+        eligible.push(p);
+      }
+    }
+
+    const skippedTotal = soldSkipped.length + alreadyRegisteredSkipped.length;
+    if (eligible.length === 0) {
+      const reasonParts: string[] = [];
+      if (alreadyRegisteredSkipped.length > 0) {
+        reasonParts.push(`이미 구제로에 등록된 상품 ${alreadyRegisteredSkipped.length}건`);
+      }
+      if (soldSkipped.length > 0) {
+        reasonParts.push(`판매완료 ${soldSkipped.length}건`);
+      }
+      const errorMessage =
+        reasonParts.length > 0
+          ? `${reasonParts.join(', ')}이 제외되어 업로드할 상품이 없습니다.`
+          : '구제로 업로드 가능한 상품이 없습니다.';
+      res.status(400).json({
+        success: false,
+        uploadedIds: [],
+        skippedCount: selected.length,
+        error: errorMessage,
+      });
+      return;
+    }
+
     const result = await uploadProductsToGujero({
       user: stripUserSecret(user),
-      products: selected,
+      products: eligible,
     });
 
     if (!result.success || result.uploadedIds.length === 0) {
@@ -204,7 +241,16 @@ platformRouter.post('/gujero/upload', requireAuth, async (req: AuthenticatedRequ
       await dbStore.recordProductMarketEvent(userId, pid, 'gujero', 'uploaded');
     }
 
-    res.json(result);
+    const finalMessage =
+      skippedTotal > 0
+        ? `${result.message} (이미 등록·판매완료 ${skippedTotal}건 자동 패스)`
+        : result.message;
+
+    res.json({
+      ...result,
+      message: finalMessage,
+      skippedCount: skippedTotal,
+    });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || '구제로 업로드 처리 실패' });
   }

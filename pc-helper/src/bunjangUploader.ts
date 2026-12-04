@@ -32,6 +32,8 @@ import {
   parseStrictMarketPrice,
   validateVerifiedMarketPid,
   detectBumpLimitMessage,
+  type LiveStoreScanItem,
+  type LiveStoreScanResult,
 } from './marketCoreUtils';
 
 const BUNJANG_CDP_PORT = MARKET_CDP_PORTS.bunjang; // 9322
@@ -365,6 +367,115 @@ async function verifyBunjangPostInManage(
     return foundPid || '';
   } catch {
     return '';
+  }
+}
+
+/**
+ * 번개장터 내 상품 관리(SELLING 탭)를 1회 사전 스캔하여 현재 판매중 상품 목록을 수집합니다.
+ * - 왜 Fail-Open으로 설계하는가: 일시적 네트워크 지연이나 세션 만료로 사전 스캔이 실패하더라도
+ *   본 업로드 파이프라인 자체가 멈추지 않고 정상 진행되어야 하기 때문입니다. (절대 throw 금지)
+ */
+export async function scanBunjangSellingStore(
+  onLog?: (msg: string) => void
+): Promise<LiveStoreScanResult> {
+  const scannedAt = Date.now();
+  let context: any = null;
+  let page: any = null;
+  try {
+    const browser = await connectBunjangBrowser(onLog);
+    context = browser.contexts().length > 0 ? browser.contexts()[0] : await browser.newContext();
+    await restoreMarketSessionIfNeeded(context, 'bunjang');
+    page = await acquireSingleMarketPage(context);
+    activePage = page;
+
+    const itemMap = new Map<string, string>();
+    const MAX_PAGES = 2; // 최대 200건 (100건 × 2페이지)
+
+    for (let pageIdx = 0; pageIdx < MAX_PAGES; pageIdx++) {
+      const manageUrl = `https://m.bunjang.co.kr/products/manage?tab=SELLING&size=100&page=${pageIdx}`;
+      await page.goto(manageUrl, { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
+
+      if (pageIdx === 0) {
+        await ensureBunjangLoggedIn(page, context, manageUrl);
+        if (String(page.url() || '').includes('/login')) {
+          onLog?.('[사전 스캔] 번개장터 로그인이 확인되지 않아 사전 스캔을 건너뜁니다.');
+          return { items: [], scannedAt: Date.now() };
+        }
+      }
+
+      await page.waitForSelector('a[href*="/products/"]', { timeout: 6000 }).catch(() => {});
+      await page.waitForTimeout(1000);
+
+      const pageItems: LiveStoreScanItem[] = await page
+        .evaluate(() => {
+          const soldOrDeletedRe = /판매\s*완료|삭제된\s*상품|\bsold\s*out\b/i;
+          const results: Array<{ pid: string; title: string }> = [];
+          const seen = new Map<string, string>();
+
+          const anchors = Array.from(document.querySelectorAll('a[href*="/products/"]')) as HTMLAnchorElement[];
+          for (const a of anchors) {
+            const href = a.getAttribute('href') || a.href || '';
+            const m = href.match(/\/products\/(\d{4,})/);
+            if (!m) continue;
+            const targetId = m[1];
+
+            let cardEl: HTMLElement = a;
+            let cur: HTMLElement | null = a.parentElement;
+            for (let depth = 0; depth < 6 && cur && cur !== document.body; depth++) {
+              const innerLinks = Array.from(cur.querySelectorAll('a[href*="/products/"]'));
+              const distinctPids = new Set<string>();
+              for (const link of innerLinks) {
+                const lh = link.getAttribute('href') || (link as HTMLAnchorElement).href || '';
+                const lm = lh.match(/\/products\/(\d{4,})/);
+                if (lm) distinctPids.add(lm[1]);
+              }
+              if (distinctPids.size > 1) break;
+              cardEl = cur;
+              cur = cur.parentElement;
+            }
+
+            const cardText = `${a.innerText || a.textContent || ''} ${cardEl.innerText || cardEl.textContent || ''}`
+              .replace(/\s+/g, ' ')
+              .trim();
+            if (!cardText || soldOrDeletedRe.test(cardText)) continue;
+
+            const prev = seen.get(targetId);
+            if (!prev || cardText.length > prev.length) {
+              seen.set(targetId, cardText);
+            }
+          }
+
+          seen.forEach((title, pid) => {
+            results.push({ pid, title });
+          });
+          return results;
+        })
+        .catch(() => []);
+
+      for (const it of pageItems) {
+        const prev = itemMap.get(it.pid);
+        if (!prev || it.title.length > prev.length) {
+          itemMap.set(it.pid, it.title);
+        }
+      }
+
+      // 1페이지가 95건 미만이면 추가 페이지가 없으므로 조기 종료합니다.
+      if (pageItems.length < 95) {
+        break;
+      }
+    }
+
+    await persistMarketSession(context, 'bunjang').catch(() => {});
+    const items: LiveStoreScanItem[] = Array.from(itemMap.entries()).map(([pid, title]) => ({ pid, title }));
+    return { items, scannedAt: Date.now() };
+  } catch (err: any) {
+    onLog?.(`[사전 스캔] 번개장터 상점 목록 조회 중 경고(건너뜀): ${err?.message || String(err)}`);
+    return { items: [], scannedAt };
+  } finally {
+    activePage = null;
+    if (context && page) {
+      await safeCloseMarketPage(context, page, BUNJANG_HOME_URL).catch(() => {});
+    }
   }
 }
 

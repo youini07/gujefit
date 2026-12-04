@@ -51,6 +51,21 @@ interface PreparedPhotoFile {
   blobUrl: string;
 }
 
+// 실측 치수와 제품번호(관리품번 우선, 미입력 시 시스템 코드)를 한 번에 붙여넣을 수 있도록 조합합니다.
+function buildMeasurementWithCodeText(realSize: string, code: string): string {
+  const realParts = String(realSize || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (realParts.length >= 2) {
+    return `실측사이즈\n가슴(허리)단면 : ${realParts[0]}cm\n총장 : ${realParts[1]}cm\n제품번호 : ${code}`;
+  }
+  if (realParts.length === 1) {
+    return `실측사이즈 : ${realParts[0]}\n제품번호 : ${code}`;
+  }
+  return `제품번호 : ${code}`;
+}
+
 // iOS Safari는 <a download>만으로 사진 앱에 자동 저장되지 않으므로 OS 공유 시트('이미지 저장') 경로를 분기합니다.
 const isIosDevice = () =>
   /iPad|iPhone|iPod/.test(navigator.userAgent) ||
@@ -159,14 +174,7 @@ export function UniversalQuickUploadModal({
         )
       : product.productName;
 
-  const realParts = product.realSize
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const measurementText =
-    realParts.length >= 2
-      ? `가슴(허리)단면 : ${realParts[0]}cm / 총장 : ${realParts[1]}cm`
-      : realParts[0] || '';
+  const measurementText = buildMeasurementWithCodeText(product.realSize, safeCode);
 
   const bodyText =
     preset === 'instagram'
@@ -475,8 +483,8 @@ export function UniversalQuickUploadModal({
             </button>
             <button
               type="button"
-              onClick={() => void copyText('size', '실측 사이즈', measurementText)}
-              className={`min-w-0 min-h-11 py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap border transition cursor-pointer ${
+              onClick={() => void copyText('size', '실측 · 제품번호', measurementText)}
+              className={`min-w-0 min-h-11 py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap tabular-nums border transition cursor-pointer ${
                 copiedKeys.has('size')
                   ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
                   : 'bg-slate-700 hover:bg-slate-600 border-transparent text-slate-100'
@@ -487,7 +495,9 @@ export function UniversalQuickUploadModal({
               ) : (
                 <Ruler className="w-3.5 h-3.5 text-slate-300 shrink-0" />
               )}
-              <span>{copiedKeys.has('size') ? '실측 복사됨' : '실측 복사'}</span>
+              <span className="truncate">
+                {copiedKeys.has('size') ? '실측·품번 복사됨' : `실측·품번 (#${safeCode})`}
+              </span>
             </button>
             <button
               type="button"

@@ -16,10 +16,28 @@ export type MarketPricePlatform = GuardedMarketPlatform | 'common';
 
 export const REGISTERED_PLACEHOLDER_PID = '등록됨';
 
+/**
+ * 삭제 완료 마커 판별 정규식:
+ * - 구제핏/기존 규약의 삭제 마커(`d_12345`, `d_f_slug`, `d12345`)만 삭제 상태로 인정합니다.
+ * - 과거 `startsWith('d')` 검사는 후르츠패밀리의 `dior-...`, `denim-...`, `dickies-...` 같은
+ *   정상 영문 슬러그까지 삭제 상태로 오판하는 결함이 있어 엄격한 경계 패턴으로 교체합니다.
+ */
+export const DELETED_MARKET_PID_REGEX = /^(?:d_|d\d+$)/i;
+
 export interface MarketPidValidationResult {
   valid: boolean;
   normalizedPid: string;
   reason?: string;
+}
+
+export interface LiveStoreScanItem {
+  pid: string;
+  title: string;
+}
+
+export interface LiveStoreScanResult {
+  items: LiveStoreScanItem[];
+  scannedAt: number;
 }
 
 function escapeRegExp(str: string): string {
@@ -205,7 +223,7 @@ export function validateVerifiedMarketPid(
     upper === 'FALSE' ||
     upper === 'NULL' ||
     upper === 'UNDEFINED' ||
-    upper.startsWith('D') ||
+    isDeletedMarketPid(raw) ||
     upper.startsWith('#')
   ) {
     return { valid: false, normalizedPid: '', reason: `유효하지 않은 상태값/플레이스홀더 PID입니다 (${raw}).` };
@@ -245,15 +263,73 @@ export function validateVerifiedMarketPid(
 }
 
 export function isRegisteredMarketPid(pid: unknown): boolean {
-  const t = String(pid ?? '').trim().toUpperCase();
-  if (!t) return false;
-  if (t.startsWith('D') || t.startsWith('#')) return false;
-  return t !== 'FALSE' && t !== '삭제됨' && t !== '미등록' && t !== '개발중' && t !== '등록됨';
+  const raw = String(pid ?? '').trim();
+  if (!raw) return false;
+  if (isDeletedMarketPid(raw)) return false;
+  const upper = raw.toUpperCase();
+  if (upper.startsWith('#')) return false;
+  return (
+    upper !== 'FALSE' &&
+    upper !== 'NULL' &&
+    upper !== 'UNDEFINED' &&
+    raw !== '삭제됨' &&
+    raw !== '미등록' &&
+    raw !== '개발중' &&
+    raw !== REGISTERED_PLACEHOLDER_PID
+  );
 }
 
 export function isDeletedMarketPid(pid: unknown): boolean {
   const t = String(pid ?? '').trim();
-  return t.startsWith('d') || t.startsWith('D') || t === '삭제됨';
+  return t === '삭제됨' || DELETED_MARKET_PID_REGEX.test(t);
+}
+
+/**
+ * 마켓 1회 사전 실물 스캔 결과에서 현재 상품과 일치하는 판매중 PID를 찾아 검증 후 반환합니다.
+ * - 1순위: titleCode가 있으면 경계 정규식(matchesExactProdCodeInText) 정확 일치 대조
+ * - 2순위: titleCode가 비어 있으면 buildNormalizedTitleNeedle(baseTitle)(4자 이상) 정규화 접두어 일치 대조
+ */
+export function findMatchingPidInLiveStoreScan(
+  platform: GuardedMarketPlatform,
+  scan: LiveStoreScanResult | null | undefined,
+  titleCode: string,
+  baseTitle: string
+): string {
+  if (!scan || !Array.isArray(scan.items) || scan.items.length === 0) {
+    return '';
+  }
+
+  const cleanCode = cleanNormalizedCode(titleCode);
+  if (cleanCode) {
+    for (const item of scan.items) {
+      if (!item || !item.title || !item.pid) continue;
+      if (matchesExactProdCodeInText(item.title, cleanCode)) {
+        const check = validateVerifiedMarketPid(platform, item.pid);
+        if (check.valid) return check.normalizedPid;
+      }
+    }
+    return '';
+  }
+
+  const needle = buildNormalizedTitleNeedle(baseTitle);
+  if (!needle) return '';
+
+  for (const item of scan.items) {
+    if (!item || !item.title || !item.pid) continue;
+    const rawTitle = String(item.title);
+    const normalizedTitle = rawTitle
+      .replace(/(?:\s*\(No-[^)]+\))+\s*$/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+    const normalizedCard = rawTitle.replace(/\s+/g, ' ').trim().toLowerCase();
+    if (normalizedTitle.startsWith(needle) || normalizedCard.includes(needle)) {
+      const check = validateVerifiedMarketPid(platform, item.pid);
+      if (check.valid) return check.normalizedPid;
+    }
+  }
+
+  return '';
 }
 
 /**

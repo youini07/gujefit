@@ -34,6 +34,8 @@ import {
   parseFruitsGraphqlProductSlug,
   DEFAULT_FRUITS_CATEGORIES,
   mapFruitsCategoryPure,
+  type LiveStoreScanItem,
+  type LiveStoreScanResult,
 } from './marketCoreUtils';
 
 const FRUITS_HOME_URL = 'https://fruitsfamily.com/';
@@ -573,6 +575,125 @@ export async function tryRecoverFruitsPidFromWebSession(
   } finally {
     if (page) {
       await page.close().catch(() => {});
+    }
+  }
+}
+
+/**
+ * 후르츠패밀리 웹 판매자 상점 페이지를 1회 사전 스캔하여 현재 판매중 상품 목록을 수집합니다.
+ * - Fail-Open 원칙: 세션 만료/네트워크 오류 등 어떤 예외가 발생해도 절대 throw하지 않고 빈 목록을 반환합니다.
+ */
+export async function scanFruitsWebSellingStore(
+  onLog?: (msg: string) => void
+): Promise<LiveStoreScanResult> {
+  const scannedAt = Date.now();
+  let context: any = null;
+  let page: any = null;
+  try {
+    const browser = await connectFruitsBrowser(onLog);
+    context = browser.contexts().length > 0 ? browser.contexts()[0] : await browser.newContext();
+    await restoreMarketSessionIfNeeded(context, 'fruits');
+    page = await acquireSingleMarketPage(context);
+    activeFruitsPage = page;
+
+    await page.goto(FRUITS_HOME_URL, { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
+    const loggedIn = await ensureFruitsLoggedIn(page, context, FRUITS_HOME_URL);
+    if (!loggedIn || String(page.url() || '').includes('/login')) {
+      onLog?.('[사전 스캔] 후르츠패밀리 웹 로그인이 확인되지 않아 사전 스캔을 건너뜁니다.');
+      return { items: [], scannedAt: Date.now() };
+    }
+
+    await page.waitForTimeout(1200);
+    let sellerHref = await page
+      .evaluate(() => {
+        const link = document.querySelector('a[href^="/seller/"]') as HTMLAnchorElement | null;
+        return link ? link.getAttribute('href') || '' : '';
+      })
+      .catch(() => '');
+
+    if (!sellerHref) {
+      await page.waitForTimeout(1200);
+      sellerHref = await page
+        .evaluate(() => {
+          const link = document.querySelector('a[href^="/seller/"]') as HTMLAnchorElement | null;
+          return link ? link.getAttribute('href') || '' : '';
+        })
+        .catch(() => '');
+    }
+
+    if (!sellerHref) {
+      onLog?.('[사전 스캔] 후르츠패밀리 판매자 상점 링크를 찾지 못해 사전 스캔을 건너뜁니다.');
+      return { items: [], scannedAt: Date.now() };
+    }
+
+    const fullShopUrl = sellerHref.startsWith('http') ? sellerHref : `https://fruitsfamily.com${sellerHref}`;
+    await page.goto(fullShopUrl, { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
+    await page.waitForSelector('a[href*="/product/"]', { timeout: 6000 }).catch(() => {});
+    await page.waitForTimeout(1000);
+
+    // 최대 3회 하단 스크롤로 최근 판매중 상품 카드들을 추가 로드합니다.
+    let prevLinkCount = 0;
+    for (let s = 0; s < 3; s++) {
+      const curCount = await page.locator('a[href*="/product/"]').count().catch(() => 0);
+      if (s > 0 && curCount <= prevLinkCount) break;
+      prevLinkCount = curCount;
+      await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight)).catch(() => {});
+      await page.waitForTimeout(900);
+    }
+
+    const items: LiveStoreScanItem[] = await page
+      .evaluate(() => {
+        const soldOrDeletedRe = /판매\s*완료|삭제된\s*상품|\bsold\s*out\b/i;
+        const reservedSlugRe = /^(edit|new|upload|login|seller)$/i;
+        const seen = new Map<string, string>();
+
+        const anchors = Array.from(document.querySelectorAll('a[href*="/product/"]')) as HTMLAnchorElement[];
+        for (const a of anchors) {
+          const href = a.getAttribute('href') || a.href || '';
+          const m = href.match(/\/product\/([a-z0-9_-]+)/i);
+          if (!m || !m[1] || reservedSlugRe.test(m[1])) continue;
+          const targetSlug = m[1];
+          const normalizedPid = `f_${targetSlug}`;
+
+          let cardEl: HTMLElement = a;
+          let cur: HTMLElement | null = a.parentElement;
+          for (let depth = 0; depth < 6 && cur && cur !== document.body; depth++) {
+            const innerLinks = Array.from(cur.querySelectorAll('a[href*="/product/"]'));
+            const distinctSlugs = new Set<string>();
+            for (const link of innerLinks) {
+              const lh = link.getAttribute('href') || (link as HTMLAnchorElement).href || '';
+              const lm = lh.match(/\/product\/([a-z0-9_-]+)/i);
+              if (lm && lm[1] && !reservedSlugRe.test(lm[1])) distinctSlugs.add(lm[1]);
+            }
+            if (distinctSlugs.size > 1) break;
+            cardEl = cur;
+            cur = cur.parentElement;
+          }
+
+          const cardText = `${a.innerText || a.textContent || ''} ${cardEl.innerText || cardEl.textContent || ''}`
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (!cardText || soldOrDeletedRe.test(cardText)) continue;
+
+          const prev = seen.get(normalizedPid);
+          if (!prev || cardText.length > prev.length) {
+            seen.set(normalizedPid, cardText);
+          }
+        }
+
+        return Array.from(seen.entries()).map(([pid, title]) => ({ pid, title }));
+      })
+      .catch(() => []);
+
+    await persistMarketSession(context, 'fruits').catch(() => {});
+    return { items, scannedAt: Date.now() };
+  } catch (err: any) {
+    onLog?.(`[사전 스캔] 후르츠패밀리 상점 목록 조회 중 경고(건너뜀): ${err?.message || String(err)}`);
+    return { items: [], scannedAt };
+  } finally {
+    activeFruitsPage = null;
+    if (context && page) {
+      await safeCloseMarketPage(context, page, FRUITS_HOME_URL).catch(() => {});
     }
   }
 }

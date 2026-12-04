@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Camera,
   Package,
@@ -26,12 +26,25 @@ import {
   type UserProfile,
 } from '../../shared/types';
 import { MobileModeSwitch } from '../components/MobileModeSwitch';
+import {
+  isProductRegisteredOnChannel,
+  WORKSPACE_CHANNELS,
+} from '../components/WorkspaceChannelBar';
 import { MobileShootStage, type DraftShootPhoto } from './MobileShootStage';
 import { UniversalQuickUploadModal } from './UniversalQuickUploadModal';
 import { AiFittingModal } from '../components/AiFittingModal';
 import { PwaInstallGuideModal } from '../components/PwaInstallGuideModal';
 import { usePwaInstall } from '../lib/usePwaInstall';
 import { useToast } from '../components/ToastContext';
+
+type RecentUploadFilterKey = 'all' | 'none' | 'uploaded' | 'partial';
+
+function countRegisteredChannels(p: ProductItem): number {
+  return WORKSPACE_CHANNELS.reduce(
+    (acc, ch) => acc + (isProductRegisteredOnChannel(p, ch.key) ? 1 : 0),
+    0
+  );
+}
 
 interface MobileAppProps {
   user: UserProfile;
@@ -55,6 +68,7 @@ export function MobileApp({
   const { isInstalled, isIos, isInAppBrowser, promptInstall } = usePwaInstall();
 
   const [tab, setTab] = useState<'shoot' | 'recent'>('shoot');
+  const [recentUploadFilter, setRecentUploadFilter] = useState<RecentUploadFilterKey>('all');
   const [draftPhotos, setDraftPhotos] = useState<DraftShootPhoto[]>([]);
   const [nukkiDataUrl, setNukkiDataUrl] = useState('');
   const [isRemovingBg, setIsRemovingBg] = useState(false);
@@ -193,7 +207,38 @@ export function MobileApp({
     }
   };
 
-  const onsaleItems = products.filter((p) => p.status !== 'sold');
+  const onsaleItems = useMemo(
+    () => products.filter((p) => p.status !== 'sold'),
+    [products]
+  );
+
+  const recentUploadCounts = useMemo(() => {
+    let none = 0;
+    let uploaded = 0;
+    let partial = 0;
+    const totalChannels = WORKSPACE_CHANNELS.length;
+    for (const p of onsaleItems) {
+      const cnt = countRegisteredChannels(p);
+      if (cnt === 0) none += 1;
+      else {
+        uploaded += 1;
+        if (cnt < totalChannels) partial += 1;
+      }
+    }
+    return { all: onsaleItems.length, none, uploaded, partial };
+  }, [onsaleItems]);
+
+  const filteredRecentItems = useMemo(() => {
+    if (recentUploadFilter === 'all') return onsaleItems;
+    const totalChannels = WORKSPACE_CHANNELS.length;
+    return onsaleItems.filter((p) => {
+      const cnt = countRegisteredChannels(p);
+      if (recentUploadFilter === 'none') return cnt === 0;
+      if (recentUploadFilter === 'uploaded') return cnt >= 1;
+      return cnt >= 1 && cnt < totalChannels;
+    });
+  }, [onsaleItems, recentUploadFilter]);
+
   const creditLabel = user.role === 'admin' ? '무제한' : `${user.analysisCredits}`;
 
   return (
@@ -384,6 +429,47 @@ export function MobileApp({
             상세 편집 · 5대 마켓 업로드 · 배송 관리는 상단 [스튜디오] 탭에서 이용할 수 있습니다.
           </div>
 
+          {/* 5대 채널 업로드 여부 4단 필터 */}
+          <div
+            role="tablist"
+            aria-label="업로드 상태 필터"
+            className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-slate-900 border border-slate-800"
+          >
+            {(
+              [
+                { key: 'all', label: '전체', count: recentUploadCounts.all },
+                { key: 'none', label: '미업로드', count: recentUploadCounts.none },
+                { key: 'uploaded', label: '업로드됨', count: recentUploadCounts.uploaded },
+                { key: 'partial', label: '일부누락', count: recentUploadCounts.partial },
+              ] as const
+            ).map((opt) => {
+              const active = recentUploadFilter === opt.key;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setRecentUploadFilter(opt.key)}
+                  className={`min-h-10 px-1 rounded-lg text-[11px] font-bold flex flex-col items-center justify-center leading-tight whitespace-nowrap tabular-nums transition cursor-pointer ${
+                    active
+                      ? 'bg-white text-slate-950'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/70'
+                  }`}
+                >
+                  <span>{opt.label}</span>
+                  <span
+                    className={`text-[10px] font-extrabold mt-0.5 ${
+                      active ? 'text-emerald-700' : 'text-slate-500'
+                    }`}
+                  >
+                    {opt.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
           {onsaleItems.length === 0 ? (
             <div className="p-10 rounded-2xl bg-slate-900 border border-slate-800 text-center">
               <Package className="w-8 h-8 text-slate-600 mx-auto mb-2" />
@@ -392,11 +478,32 @@ export function MobileApp({
                 [연속 촬영] 탭에서 사진을 올려 상품을 추가하세요.
               </p>
             </div>
+          ) : filteredRecentItems.length === 0 ? (
+            <div className="p-8 rounded-2xl bg-slate-900 border border-slate-800 text-center space-y-2.5">
+              <div className="text-sm font-bold text-slate-200">
+                해당 업로드 상태의 상품이 없습니다
+              </div>
+              <button
+                type="button"
+                onClick={() => setRecentUploadFilter('all')}
+                className="min-h-10 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200 transition cursor-pointer"
+              >
+                전체 보기 ({recentUploadCounts.all})
+              </button>
+            </div>
           ) : (
             <div className="space-y-2.5">
-              {onsaleItems.map((p) => {
+              {filteredRecentItems.map((p) => {
                 const isAnalyzing = p.analysisStatus === 'analyzing';
                 const isFailed = p.analysisStatus === 'failed';
+                const regCount = countRegisteredChannels(p);
+                const totalChannels = WORKSPACE_CHANNELS.length;
+                const channelBadgeCls =
+                  regCount === 0
+                    ? 'bg-slate-800 border-slate-700 text-slate-400'
+                    : regCount >= totalChannels
+                      ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                      : 'bg-amber-500/15 border-amber-500/30 text-amber-300';
                 return (
                   <div
                     key={p.id}
@@ -436,8 +543,17 @@ export function MobileApp({
                         <div className="text-sm font-bold text-white line-clamp-1 mt-1">
                           {p.productName || (isAnalyzing ? 'AI가 상품 정보를 분석하고 있습니다...' : '상품명 미입력')}
                         </div>
-                        <div className="text-xs font-extrabold text-slate-300 mt-0.5 tabular-nums">
-                          {p.salePrice > 0 ? `${p.salePrice.toLocaleString()}원` : '가격 미입력'}
+                        <div className="flex items-center justify-between gap-2 mt-0.5">
+                          <div className="text-xs font-extrabold text-slate-300 tabular-nums truncate">
+                            {p.salePrice > 0 ? `${p.salePrice.toLocaleString()}원` : '가격 미입력'}
+                          </div>
+                          <span
+                            className={`px-1.5 py-0.5 rounded-md border text-[10px] font-bold whitespace-nowrap shrink-0 tabular-nums ${channelBadgeCls}`}
+                          >
+                            {regCount === 0
+                              ? `0/${totalChannels} 미등록`
+                              : `${regCount}/${totalChannels} 등록`}
+                          </span>
                         </div>
                       </div>
 

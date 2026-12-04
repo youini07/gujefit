@@ -15,6 +15,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { isActiveMarketplacePid } from '../../shared/autoUploadPayload';
 import type {
   AutoUploadBatchAction,
   AutoUploadMarket,
@@ -76,10 +77,9 @@ function getJobDisplayActionLabel(job: PcHelperJob): string {
   return CHANNEL_ACTION_LABELS[job.action] || job.action;
 }
 
-// 삭제 마커('d_...', '삭제됨', '미등록')를 제외하고 실제 마켓에 살아있는 PID만 등록 상태로 판별합니다.
+// 삭제 마커('d_...', 'd숫자', '삭제됨', '미등록')를 제외하고 실제 마켓에 살아있는 PID만 등록 상태로 판별합니다.
 export function isActiveMarketPid(rawPid?: string): boolean {
-  const pid = (rawPid || '').trim();
-  return Boolean(pid && pid !== '삭제됨' && pid !== '미등록' && !/^d/i.test(pid));
+  return isActiveMarketplacePid(rawPid);
 }
 
 export function isProductRegisteredOnChannel(

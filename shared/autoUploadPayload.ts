@@ -20,13 +20,44 @@ import type {
 const VALID_TARGET_GROUPS: readonly TargetGroup[] = ['여성', '남성', '유니섹스', '키즈'];
 
 /**
+ * 삭제 완료 마커 정규식:
+ * - 구제핏/밴드어드민 삭제 마커('d_...', 'd12345')만 삭제로 판별하고,
+ *   후르츠패밀리의 'dior-...', 'denim-...', 'dickies-...' 같은 d 시작 실물 슬러그는 정상 PID로 보호합니다.
+ */
+export const DELETED_MARKETPLACE_PID_PATTERN = /^(?:d_|d\d+$)/i;
+
+export function isDeletedMarketplacePid(pid?: string): boolean {
+  const clean = String(pid ?? '').trim();
+  if (!clean) return false;
+  return clean === '삭제됨' || DELETED_MARKETPLACE_PID_PATTERN.test(clean);
+}
+
+export function formatDeletedMarketplacePid(pid?: string): string {
+  const clean = String(pid ?? '').trim();
+  if (!clean) return '';
+  return isDeletedMarketplacePid(clean) ? clean : `d_${clean}`;
+}
+
+/**
  * 저장된 마켓 PID가 현재 활성 등록 상태인지 판별합니다.
- * - 빈 문자열이거나 삭제 마커('d...' / 'd_...')로 시작하는 값은 미등록(재업로드 가능) 상태로 간주합니다.
+ * - 빈 문자열, 상태 플레이스홀더, 삭제 마커('d_...' / 'd숫자' / '삭제됨')만 미등록(재업로드 가능) 상태로 간주합니다.
  */
 export function isActiveMarketplacePid(pid?: string): boolean {
   const clean = String(pid ?? '').trim();
   if (!clean) return false;
-  if (/^d/i.test(clean)) return false;
+  if (
+    clean === '미등록' ||
+    clean === '등록됨' ||
+    clean === '개발중' ||
+    clean.startsWith('#')
+  ) {
+    return false;
+  }
+  const upper = clean.toUpperCase();
+  if (upper === 'FALSE' || upper === 'NULL' || upper === 'UNDEFINED') {
+    return false;
+  }
+  if (isDeletedMarketplacePid(clean)) return false;
   return true;
 }
 

@@ -31,6 +31,8 @@ import {
   parseStrictMarketPrice,
   validateVerifiedMarketPid,
   detectBumpLimitMessage,
+  type LiveStoreScanItem,
+  type LiveStoreScanResult,
 } from './marketCoreUtils';
 
 const JOONGNA_HOME_URL = 'https://web.joongna.com/';
@@ -500,6 +502,119 @@ async function verifyJoongnaPostInMyStore(
     return matchedId || '';
   } catch {
     return '';
+  }
+}
+
+/**
+ * 중고나라 내 가게(mystore)를 1회 사전 스캔하여 현재 판매중 상품 목록을 수집합니다.
+ * - Fail-Open 원칙: 세션 만료/네트워크 타임아웃 등 어떤 오류가 나더라도 절대 throw하지 않고 빈 목록을 반환합니다.
+ */
+export async function scanJoongnaSellingStore(
+  onLog?: (msg: string) => void
+): Promise<LiveStoreScanResult> {
+  const scannedAt = Date.now();
+  let context: any = null;
+  let page: any = null;
+  try {
+    const browser = await connectJoongnaBrowser(onLog);
+    context = browser.contexts().length > 0 ? browser.contexts()[0] : await browser.newContext();
+    await restoreMarketSessionIfNeeded(context, 'joongna');
+    page = await acquireSingleMarketPage(context);
+    activeJoongnaPage = page;
+
+    const myStoreUrl = 'https://web.joongna.com/mystore';
+    await page.goto(myStoreUrl, { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
+    await page.waitForTimeout(1800);
+
+    if (await isOnJoongnaSignInPage(page)) {
+      const loggedIn = await ensureJoongnaLoggedIn(page, context, myStoreUrl);
+      if (!loggedIn || (await isOnJoongnaSignInPage(page))) {
+        onLog?.('[사전 스캔] 중고나라 로그인이 확인되지 않아 사전 스캔을 건너뜁니다.');
+        return { items: [], scannedAt: Date.now() };
+      }
+    }
+
+    if (!String(page.url() || '').includes('/store/') && !String(page.url() || '').includes('/mystore')) {
+      const myStoreLink = page.locator('a[href*="/store/"], a:has-text("내 가게")').first();
+      if ((await myStoreLink.count().catch(() => 0)) > 0) {
+        await myStoreLink.click({ force: true }).catch(() => {});
+        await page.waitForTimeout(2000);
+      }
+    }
+
+    // 판매중 탭이 존재하면 선택하여 판매완료 노이즈를 줄입니다 (없어도 무방).
+    try {
+      const sellingTab = page.locator('button, a, li').filter({ hasText: /^판매중(\s*\(\d+\))?$/ }).first();
+      if ((await sellingTab.count()) > 0 && (await sellingTab.isVisible().catch(() => false))) {
+        await sellingTab.click({ force: true }).catch(() => {});
+        await page.waitForTimeout(1000);
+      }
+    } catch {}
+
+    await page.waitForSelector('a[href*="/product/"]', { timeout: 6000 }).catch(() => {});
+
+    // 무한스크롤/지연로드 상품까지 넉넉히 수집하기 위해 최대 3회 하단 스크롤합니다.
+    let prevLinkCount = 0;
+    for (let s = 0; s < 3; s++) {
+      const curCount = await page.locator('a[href*="/product/"]').count().catch(() => 0);
+      if (s > 0 && curCount <= prevLinkCount) break;
+      prevLinkCount = curCount;
+      await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight)).catch(() => {});
+      await page.waitForTimeout(900);
+    }
+
+    const items: LiveStoreScanItem[] = await page
+      .evaluate(() => {
+        const soldOrDeletedRe = /판매\s*완료|거래\s*완료|삭제된\s*상품|\bsold\s*out\b/i;
+        const seen = new Map<string, string>();
+        const anchors = Array.from(document.querySelectorAll('a[href*="/product/"]')) as HTMLAnchorElement[];
+
+        for (const a of anchors) {
+          const href = a.getAttribute('href') || a.href || '';
+          const m = href.match(/\/product\/(\d{4,})/);
+          if (!m) continue;
+          const targetId = m[1];
+
+          let cardEl: HTMLElement = a;
+          let cur: HTMLElement | null = a.parentElement;
+          for (let depth = 0; depth < 6 && cur && cur !== document.body; depth++) {
+            const innerLinks = Array.from(cur.querySelectorAll('a[href*="/product/"]'));
+            const distinctPids = new Set<string>();
+            for (const link of innerLinks) {
+              const lh = link.getAttribute('href') || (link as HTMLAnchorElement).href || '';
+              const lm = lh.match(/\/product\/(\d{4,})/);
+              if (lm) distinctPids.add(lm[1]);
+            }
+            if (distinctPids.size > 1) break;
+            cardEl = cur;
+            cur = cur.parentElement;
+          }
+
+          const cardText = `${a.innerText || a.textContent || ''} ${cardEl.innerText || cardEl.textContent || ''}`
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (!cardText || soldOrDeletedRe.test(cardText)) continue;
+
+          const prev = seen.get(targetId);
+          if (!prev || cardText.length > prev.length) {
+            seen.set(targetId, cardText);
+          }
+        }
+
+        return Array.from(seen.entries()).map(([pid, title]) => ({ pid, title }));
+      })
+      .catch(() => []);
+
+    await persistMarketSession(context, 'joongna').catch(() => {});
+    return { items, scannedAt: Date.now() };
+  } catch (err: any) {
+    onLog?.(`[사전 스캔] 중고나라 상점 목록 조회 중 경고(건너뜀): ${err?.message || String(err)}`);
+    return { items: [], scannedAt };
+  } finally {
+    activeJoongnaPage = null;
+    if (context && page) {
+      await safeCloseMarketPage(context, page, JOONGNA_HOME_URL).catch(() => {});
+    }
   }
 }
 
