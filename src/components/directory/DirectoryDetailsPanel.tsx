@@ -9,7 +9,19 @@
  *   어두운 버튼(bg-slate-900)과 흰 테두리 보조 버튼만 사용합니다.
  */
 
-import { Edit3, Folder, FolderOpen, Home, ImageOff, Inbox, Layers, Pin, Settings2 } from 'lucide-react';
+import {
+  CheckCircle2,
+  Edit3,
+  Folder,
+  FolderOpen,
+  Home,
+  ImageOff,
+  Inbox,
+  Layers,
+  Pin,
+  Settings2,
+  Trash2,
+} from 'lucide-react';
 import type { ProductCodeSettings, ProductFolder, ProductItem } from '../../../shared/types';
 import {
   buildFolderCodePrefix,
@@ -46,6 +58,7 @@ interface DirectoryDetailsPanelProps {
   commands: DirCommandMap;
   onEditProduct: (product: ProductItem) => void;
   onOpenFolder: (folderId: number) => void;
+  onRequestMarkSold?: (product: ProductItem) => void;
 }
 
 const STATUS_LABELS: Record<ProductItem['status'], string> = {
@@ -190,6 +203,7 @@ export function DirectoryDetailsPanel({
   commands,
   onEditProduct,
   onOpenFolder,
+  onRequestMarkSold,
 }: DirectoryDetailsPanelProps) {
   const { folderIds, productIds } = splitItemKeys(selected);
   const selectedTotal = folderIds.length + productIds.length;
@@ -332,14 +346,40 @@ export function DirectoryDetailsPanel({
             <MetaRow label="수정한 날짜" value={formatDateTime(product.updatedAt)} />
           </dl>
 
-          <button
-            type="button"
-            onClick={() => onEditProduct(product)}
-            className="w-full h-9 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0"
-          >
-            <Edit3 className="w-3.5 h-3.5 shrink-0" />
-            <span>상세 편집 열기</span>
-          </button>
+          <div className="flex flex-col gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onEditProduct(product)}
+              className={
+                onRequestMarkSold && (product.status !== 'sold' || regChannels.length > 0)
+                  ? `${BTN_SECONDARY} w-full`
+                  : 'w-full h-9 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0'
+              }
+            >
+              <Edit3 className="w-3.5 h-3.5 shrink-0" />
+              <span>상세 편집 열기</span>
+            </button>
+            {onRequestMarkSold && product.status !== 'sold' && (
+              <button
+                type="button"
+                onClick={() => onRequestMarkSold(product)}
+                className="w-full h-9 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span>판매완료 처리</span>
+              </button>
+            )}
+            {onRequestMarkSold && product.status === 'sold' && regChannels.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onRequestMarkSold(product)}
+                className="w-full h-9 px-3 rounded-xl border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                <span>타 마켓 잔여 삭제 ({regChannels.length})</span>
+              </button>
+            )}
+          </div>
         </aside>
       );
     }

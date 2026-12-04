@@ -474,6 +474,16 @@ export async function uploadProductsToGujero(params: {
   };
 }
 
+/**
+ * 단일 품번을 구제로 마스터코드(`vendorId-코드`) 형식으로 정규화합니다.
+ * 이미 `vendorId-` 접두어가 포함된 경우에는 중복 부착하지 않습니다.
+ */
+function toGujeroMasterCode(rawCode: string, vendorId: string): string {
+  const trimmed = String(rawCode || '').trim();
+  if (!trimmed) return '';
+  return trimmed.startsWith(`${vendorId}-`) ? trimmed : `${vendorId}-${trimmed}`;
+}
+
 export async function syncProductChangeToGujero(params: {
   user: UserProfile;
   product: ProductItem;
@@ -485,47 +495,76 @@ export async function syncProductChangeToGujero(params: {
   try {
     const vendorId = (params.user.gujeroVendorId || params.user.username).trim();
     const rawCode = resolveEffectiveProductCode(params.product);
-    const masterCode = rawCode.startsWith(`${vendorId}-`) ? rawCode : `${vendorId}-${rawCode}`;
+    const masterCode = toGujeroMasterCode(rawCode, vendorId);
     const discountedPrice = computeSafeGujeroDiscountedPrice(
       params.product.salePrice,
       params.user.gujeroDiscountPercent
     );
     const stock = params.product.status === 'sold' ? 'Sold Out' : 'onsale';
 
-    await fetch(`https://www.gujero.com/api/vendor/products/${encodeURIComponent(masterCode)}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        loginId: vendorId,
-        price: discountedPrice > 0 ? String(discountedPrice) : undefined,
-        stock,
-      }),
-    }).catch(() => {});
+    // 폴더 이동·품번 재발급 이후 품절(sold) 전환 시 옛 마스터코드(codeHistory)에도 함께 Sold Out을 동기화해 오판매를 방지합니다.
+    const targetMasterCodes = new Set<string>();
+    if (masterCode) {
+      targetMasterCodes.add(masterCode);
+    }
+    if (params.product.status === 'sold' && Array.isArray(params.product.codeHistory)) {
+      for (const rawOldCode of params.product.codeHistory) {
+        const oldMaster = toGujeroMasterCode(String(rawOldCode || '').trim(), vendorId);
+        if (oldMaster) {
+          targetMasterCodes.add(oldMaster);
+        }
+      }
+    }
+
+    const requestBody = JSON.stringify({
+      loginId: vendorId,
+      price: discountedPrice > 0 ? String(discountedPrice) : undefined,
+      stock,
+    });
+
+    await Promise.allSettled(
+      Array.from(targetMasterCodes).map((code) => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8_000);
+        return fetch(`https://www.gujero.com/api/vendor/products/${encodeURIComponent(code)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: requestBody,
+          signal: controller.signal,
+        })
+          .catch(() => {})
+          .finally(() => clearTimeout(timer));
+      })
+    );
   } catch (err) {
     console.warn('[Gujero Live Sync 경고]:', err);
   }
 }
 
 /**
- * 업로드 이후 셀러가 관리품번(productCode)을 수정했더라도 구제로 시트(`홈페이지!A:A`) 행을 놓치지 않고
- * 찾아 삭제할 수 있도록 후보 마스터코드 집합을 구성합니다.
+ * 업로드 이후 셀러가 관리품번(productCode)을 수정하거나 폴더 이동으로 품번이 재발급(`codeHistory`)됐더라도
+ * 구제로 시트(`홈페이지!A:A`) 행을 놓치지 않고 찾아 삭제할 수 있도록 후보 마스터코드 집합을 구성합니다.
  */
-function buildGujeroCandidateMasterCodes(product: ProductItem, vendorId: string): Set<string> {
+export function buildGujeroCandidateMasterCodes(product: ProductItem, vendorId: string): Set<string> {
   const candidates = new Set<string>();
-  const effectiveCode = resolveEffectiveProductCode(product);
-  if (effectiveCode) {
-    candidates.add(
-      effectiveCode.startsWith(`${vendorId}-`) ? effectiveCode : `${vendorId}-${effectiveCode}`
-    );
+  const effectiveMaster = toGujeroMasterCode(resolveEffectiveProductCode(product), vendorId);
+  if (effectiveMaster) {
+    candidates.add(effectiveMaster);
   }
 
-  const trimmedProductCode = String(product.productCode || '').trim();
-  if (trimmedProductCode) {
-    candidates.add(
-      trimmedProductCode.startsWith(`${vendorId}-`)
-        ? trimmedProductCode
-        : `${vendorId}-${trimmedProductCode}`
-    );
+  const productMaster = toGujeroMasterCode(String(product.productCode || '').trim(), vendorId);
+  if (productMaster) {
+    candidates.add(productMaster);
+  }
+
+  // 폴더 이동·품번 재발급 이전의 옛 관리품번 이력도 후보에 포함해 시트 행 삭제 누락을 차단합니다.
+  if (Array.isArray(product.codeHistory)) {
+    for (const rawOldCode of product.codeHistory) {
+      const oldMaster = toGujeroMasterCode(String(rawOldCode || '').trim(), vendorId);
+      if (oldMaster) {
+        candidates.add(oldMaster);
+      }
+    }
   }
 
   if (product.seqNum) {

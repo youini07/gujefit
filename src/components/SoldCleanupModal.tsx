@@ -34,6 +34,8 @@ interface SoldCleanupResponse {
   gujeroDeleted: boolean;
   queuedDeleteMarkets: AutoUploadMarket[];
   skippedChannels: string[];
+  failedChannels?: string[];
+  skippedDetails?: string[];
   message: string;
 }
 
@@ -42,6 +44,7 @@ interface SoldCleanupModalProps {
   cleanupOnly?: boolean;
   helperConnected: boolean;
   fruitsMode: FruitsUploadMode;
+  isMobileContext?: boolean;
   onClose: () => void;
   onCompleted: () => void;
 }
@@ -49,12 +52,14 @@ interface SoldCleanupModalProps {
 /**
  * 판매완료 처리 및 타 마켓 중복 게시물 일괄 삭제 모달
  * - 판매된 마켓을 선택하면 나머지 등록 채널을 자동으로 삭제 대상에 체크해 오판매를 방지합니다.
+ * - 모바일 웹앱(`/m`)에서는 PC 헬퍼 프로토콜 실행 대신 즉시 삭제 대기열 예약 흐름으로 동작합니다.
  */
 export function SoldCleanupModal({
   product,
   cleanupOnly = false,
   helperConnected,
   fruitsMode,
+  isMobileContext = false,
   onClose,
   onCompleted,
 }: SoldCleanupModalProps) {
@@ -72,22 +77,27 @@ export function SoldCleanupModal({
     [product]
   );
 
-  // 모달이 열릴 때 페어링 토큰을 미리 캐싱하고, 등록된 첫 번째 채널을 판매처 기본값으로 둡니다.
+  // 이미 판매완료 상태인 상품은 호출부가 cleanupOnly를 생략해도 잔여 타 마켓 정리 모드로 고정합니다.
+  const effectiveCleanupOnly = Boolean(cleanupOnly || product?.status === 'sold');
+
+  // 모달이 열릴 때(PC 환경만) 페어링 토큰을 미리 캐싱하고, 등록된 첫 번째 채널을 판매처 기본값으로 둡니다.
   useEffect(() => {
     if (!product) return;
-    void warmPcHelperPairToken();
+    if (!isMobileContext) {
+      void warmPcHelperPairToken();
+    }
     setLaunchModalOpen(false);
     const reg = WORKSPACE_CHANNELS.filter((ch) => isProductRegisteredOnChannel(product, ch.key));
     const initialOrigin: SoldOriginKey = reg.length > 0 ? reg[0].key : 'bunjang';
     setSoldOrigin(initialOrigin);
     setDeleteTargets(
       new Set(
-        cleanupOnly
+        effectiveCleanupOnly
           ? reg.map((ch) => ch.key)
           : reg.filter((ch) => ch.key !== initialOrigin).map((ch) => ch.key)
       )
     );
-  }, [product?.id, cleanupOnly]);
+  }, [product?.id, effectiveCleanupOnly, isMobileContext]);
 
   useEffect(() => {
     if (!product) return;
@@ -101,7 +111,7 @@ export function SoldCleanupModal({
   if (!product) return null;
 
   const registeredKeySet = new Set<WorkspaceChannelKey>(registeredChannels.map((c) => c.key));
-  const deletableChannels = cleanupOnly
+  const deletableChannels = effectiveCleanupOnly
     ? registeredChannels
     : registeredChannels.filter((ch) => ch.key !== soldOrigin);
 
@@ -121,18 +131,20 @@ export function SoldCleanupModal({
     });
   };
 
-  const checkedList = Array.from(deleteTargets);
+  const checkedChannelsOrdered = WORKSPACE_CHANNELS.filter((ch) => deleteTargets.has(ch.key));
+  const checkedList = checkedChannelsOrdered.map((ch) => ch.key);
+  const checkedTargetNames = checkedChannelsOrdered.map((ch) => ch.label).join(' · ');
+  const soldOriginMeta =
+    SOLD_ORIGIN_OPTIONS.find((opt) => opt.key === soldOrigin) || SOLD_ORIGIN_OPTIONS[1];
   const hasFourMarketDelete = checkedList.some((ch) => ch !== 'gujero');
-  const fourMarketDeleteNames = checkedList
-    .filter((ch) => ch !== 'gujero')
-    .map((ch) => WORKSPACE_CHANNELS.find((c) => c.key === ch)?.label || ch)
+  const fourMarketDeleteNames = checkedChannelsOrdered
+    .filter((ch) => ch.key !== 'gujero')
+    .map((ch) => ch.label)
     .join(' · ');
 
   const executeCleanup = async () => {
     if (submitting) return;
-    const originMeta =
-      SOLD_ORIGIN_OPTIONS.find((opt) => opt.key === soldOrigin) || SOLD_ORIGIN_OPTIONS[1];
-    const soldChannelKey: WorkspaceChannelKey | 'other' | undefined = cleanupOnly
+    const soldChannelKey: WorkspaceChannelKey | 'other' | undefined = effectiveCleanupOnly
       ? undefined
       : soldOrigin === 'smartstore_cafe24' || soldOrigin === 'other'
         ? 'other'
@@ -145,11 +157,11 @@ export function SoldCleanupModal({
         {
           method: 'POST',
           body: JSON.stringify({
-            salePlatform: cleanupOnly ? '오픈마켓' : originMeta.salePlatform,
+            salePlatform: effectiveCleanupOnly ? '오픈마켓' : soldOriginMeta.salePlatform,
             soldChannelKey,
             deleteChannels: checkedList,
             fruitsMode: checkedList.includes('fruits') ? fruitsMode : undefined,
-            cleanupOnly,
+            cleanupOnly: effectiveCleanupOnly,
           }),
         }
       );
@@ -166,14 +178,30 @@ export function SoldCleanupModal({
         extraNotes.push(`제외 ${res.skippedChannels.length}건`);
       }
 
-      toast.success(
-        cleanupOnly ? '타 마켓 잔여 삭제 요청 완료' : '판매완료 및 마켓 정리 완료',
-        res.message || extraNotes.join(' / ')
-      );
+      const failedCount = res.failedChannels?.length ?? 0;
+      const skippedDetails = (res.skippedDetails || []).filter(Boolean);
+
+      // 일부라도 실패·제외가 발생하면 초록 성공으로 덮지 않고 정확한 원인을 경고합니다.
+      if (failedCount > 0) {
+        toast.error(
+          '일부 마켓 삭제에 실패했습니다',
+          skippedDetails.join(' / ') || res.message
+        );
+      } else if (skippedDetails.length > 0) {
+        toast.info(
+          effectiveCleanupOnly ? '타 마켓 삭제 일부 제외' : '판매완료 처리 (일부 마켓 제외)',
+          skippedDetails.join(' / ')
+        );
+      } else {
+        toast.success(
+          effectiveCleanupOnly ? '타 마켓 잔여 삭제 요청 완료' : '판매완료 및 마켓 정리 완료',
+          res.message || extraNotes.join(' / ')
+        );
+      }
       onCompleted();
       onClose();
     } catch (err: any) {
-      toast.error(cleanupOnly ? '타 마켓 삭제 실패' : '판매완료 처리 실패', err?.message);
+      toast.error(effectiveCleanupOnly ? '타 마켓 삭제 실패' : '판매완료 처리 실패', err?.message);
     } finally {
       setSubmitting(false);
     }
@@ -181,13 +209,14 @@ export function SoldCleanupModal({
 
   const handleSubmit = async () => {
     if (submitting) return;
-    if (cleanupOnly && checkedList.length === 0) {
+    if (effectiveCleanupOnly && checkedList.length === 0) {
       toast.info('삭제할 마켓을 1곳 이상 선택해 주세요.');
       return;
     }
 
-    // 4대 마켓 삭제가 포함되어 있고 PC 헬퍼가 오프라인이면 await 없이 클릭 0ms 시점에 즉시 프로토콜을 발사합니다.
-    if (hasFourMarketDelete && !helperConnected) {
+    // PC 환경에서만 오프라인 PC 헬퍼 자동 실행 프로토콜을 발사합니다.
+    // 모바일 브라우저에서는 Windows 프로토콜을 실행할 수 없으므로 즉시 삭제 대기열에 예약합니다.
+    if (!isMobileContext && hasFourMarketDelete && !helperConnected) {
       launchPcHelperSync();
       setLaunchModalOpen(true);
       return;
@@ -198,7 +227,7 @@ export function SoldCleanupModal({
 
   const primaryCtaLabel = submitting
     ? '처리 중...'
-    : cleanupOnly
+    : effectiveCleanupOnly
       ? `선택 마켓 ${checkedList.length}곳 일괄 삭제`
       : checkedList.length > 0
         ? `판매완료 + 타 마켓 ${checkedList.length}곳 삭제`
@@ -213,17 +242,17 @@ export function SoldCleanupModal({
         }}
       >
       <div
-        className="bg-white w-full max-w-lg rounded-2xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+        className="bg-white text-slate-900 w-full max-w-lg rounded-2xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* 헤더 */}
         <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
           <div className="min-w-0">
             <h3 className="text-base font-extrabold text-slate-900 truncate">
-              {cleanupOnly ? '판매완료 상품 — 타 마켓 잔여 삭제' : '판매완료 처리 · 타 마켓 정리'}
+              {effectiveCleanupOnly ? '판매완료 상품 — 타 마켓 잔여 삭제' : '판매완료 처리 · 타 마켓 정리'}
             </h3>
             <p className="text-xs text-slate-500 mt-0.5 truncate">
-              {cleanupOnly
+              {effectiveCleanupOnly
                 ? '남아 있는 타 마켓 등록 게시물을 선택해 일괄 삭제합니다.'
                 : '판매 마켓을 기록하고 다른 마켓 중복 게시물을 정리합니다.'}
             </p>
@@ -272,7 +301,7 @@ export function SoldCleanupModal({
           </div>
 
           {/* 섹션 1: 판매처 선택 (cleanupOnly 모드에서는 숨김) */}
-          {!cleanupOnly && (
+          {!effectiveCleanupOnly && (
             <div className="space-y-2">
               <div className="text-xs font-extrabold text-slate-800">어디서 판매되었나요?</div>
               <div className="flex flex-wrap gap-1.5">
@@ -287,7 +316,7 @@ export function SoldCleanupModal({
                       key={opt.key}
                       type="button"
                       onClick={() => handleSelectSoldOrigin(opt.key)}
-                      className={`h-8 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 border transition cursor-pointer ${
+                      className={`min-h-10 sm:min-h-0 sm:h-8 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 border transition cursor-pointer ${
                         isSelected
                           ? 'bg-slate-900 border-slate-900 text-white'
                           : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50 hover:border-slate-300'
@@ -328,7 +357,7 @@ export function SoldCleanupModal({
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {registeredChannels.map((ch) => {
-                  const isSoldOrigin = !cleanupOnly && ch.key === soldOrigin;
+                  const isSoldOrigin = !effectiveCleanupOnly && ch.key === soldOrigin;
                   const checked = deleteTargets.has(ch.key);
                   if (isSoldOrigin) {
                     return (
@@ -350,7 +379,7 @@ export function SoldCleanupModal({
                       key={ch.key}
                       type="button"
                       onClick={() => toggleDeleteTarget(ch.key)}
-                      className={`px-3 py-2.5 rounded-xl border text-left flex items-center justify-between gap-2 transition cursor-pointer ${
+                      className={`min-h-10 px-3 py-2.5 rounded-xl border text-left flex items-center justify-between gap-2 transition cursor-pointer ${
                         checked
                           ? 'bg-rose-50/70 border-rose-300 text-rose-900'
                           : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
@@ -385,33 +414,70 @@ export function SoldCleanupModal({
               <div className="flex items-start gap-2 px-3 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-snug">
                 <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                 <span>
-                  현재 PC 헬퍼가 오프라인입니다. 버튼을 누르면 PC 헬퍼 자동 실행을 먼저 시도하며,
-                  미설치 시 설치 페이지로 안내합니다.
+                  {isMobileContext
+                    ? '현재 PC 헬퍼가 오프라인입니다. 완료 버튼을 누르면 삭제 대기열에 즉시 예약되며, PC 헬퍼가 켜질 때 타 마켓 게시물이 자동으로 삭제됩니다.'
+                    : '현재 PC 헬퍼가 오프라인입니다. 버튼을 누르면 PC 헬퍼 자동 실행을 먼저 시도하며, 미설치 시 설치 페이지로 안내합니다.'}
                 </span>
               </div>
             )}
           </div>
         </div>
 
+        {/* 최종 실행 전 확인 요약 스트립 (푸터 버튼 바로 위) */}
+        <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 text-xs space-y-1.5 shrink-0">
+          {!effectiveCleanupOnly && (
+            <div className="flex items-start gap-2 text-slate-700 leading-snug">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <span className="font-bold text-slate-500">유지(판매처): </span>
+                <span className="font-extrabold text-slate-900">{soldOriginMeta.label}</span>
+              </div>
+            </div>
+          )}
+          <div className="flex items-start gap-2 leading-snug">
+            <Trash2
+              className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
+                checkedList.length > 0 ? 'text-rose-600' : 'text-slate-400'
+              }`}
+            />
+            <div className="min-w-0">
+              {checkedList.length > 0 ? (
+                <>
+                  <span className="font-bold text-rose-700 tabular-nums">
+                    자동 삭제 예정 ({checkedList.length}곳):{' '}
+                  </span>
+                  <span className="font-extrabold text-rose-900">{checkedTargetNames}</span>
+                </>
+              ) : (
+                <span className="font-semibold text-slate-500">
+                  {effectiveCleanupOnly
+                    ? '삭제할 마켓을 1곳 이상 선택해 주세요.'
+                    : '삭제할 타 마켓 없음 — 구제핏 판매완료만 기록됩니다'}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+
         {/* 푸터 */}
-        <div className="px-5 py-3.5 border-t border-slate-100 bg-white flex items-center justify-end gap-2">
+        <div className="px-4 sm:px-5 py-3.5 border-t border-slate-100 bg-white flex items-center justify-end gap-2 shrink-0">
           <button
             type="button"
             disabled={submitting}
             onClick={onClose}
-            className="h-10 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-55 text-xs font-bold text-slate-700 whitespace-nowrap shrink-0 transition cursor-pointer"
+            className="h-10 px-3.5 sm:px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-55 text-xs font-bold text-slate-700 whitespace-nowrap shrink-0 transition cursor-pointer"
           >
             취소
           </button>
           <button
             type="button"
-            disabled={submitting || (cleanupOnly && checkedList.length === 0)}
+            disabled={submitting || (effectiveCleanupOnly && checkedList.length === 0)}
             onClick={() => void handleSubmit()}
-            className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-55 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
+            className="h-10 px-3.5 sm:px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-55 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
           >
             {submitting ? (
               <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
-            ) : cleanupOnly ? (
+            ) : effectiveCleanupOnly ? (
               <Trash2 className="w-3.5 h-3.5 shrink-0" />
             ) : (
               <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
@@ -422,20 +488,22 @@ export function SoldCleanupModal({
       </div>
       </div>
 
-      <PcHelperLaunchModal
-        isOpen={launchModalOpen}
-        actionTitle={`${fourMarketDeleteNames || '4대 마켓'} 중복 게시물 삭제`}
-        alreadyLaunched
-        onClose={() => setLaunchModalOpen(false)}
-        onConnected={() => {
-          setLaunchModalOpen(false);
-          void executeCleanup();
-        }}
-        onProceedQueued={() => {
-          setLaunchModalOpen(false);
-          void executeCleanup();
-        }}
-      />
+      {!isMobileContext && (
+        <PcHelperLaunchModal
+          isOpen={launchModalOpen}
+          actionTitle={`${fourMarketDeleteNames || '4대 마켓'} 중복 게시물 삭제`}
+          alreadyLaunched
+          onClose={() => setLaunchModalOpen(false)}
+          onConnected={() => {
+            setLaunchModalOpen(false);
+            void executeCleanup();
+          }}
+          onProceedQueued={() => {
+            setLaunchModalOpen(false);
+            void executeCleanup();
+          }}
+        />
+      )}
     </>
   );
 }

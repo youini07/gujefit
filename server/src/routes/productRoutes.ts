@@ -782,6 +782,8 @@ productRouter.post(
       let gujeroDeleted = false;
       const queuedDeleteMarkets: AutoUploadMarket[] = [];
       const skippedChannels: WorkspaceChannelKey[] = [];
+      const failedChannels: WorkspaceChannelKey[] = [];
+      const skippedDetails: string[] = [];
 
       const user = await dbStore.findUserById(userId);
       const deleteSet = new Set<WorkspaceChannelKey>(deleteChannels);
@@ -797,10 +799,14 @@ productRouter.post(
             await dbStore.updateProduct(userId, productId, { gujeroStatus: '삭제됨' });
             gujeroDeleted = true;
           } else {
-            skippedChannels.push('gujero');
+            failedChannels.push('gujero');
+            skippedDetails.push(
+              `구제로: ${delRes.error || delRes.message || '삭제 연동 실패'}`
+            );
           }
         } else {
           skippedChannels.push('gujero');
+          skippedDetails.push('구제로: 현재 미등록 상태');
         }
       } else if (
         !cleanupOnly &&
@@ -821,9 +827,10 @@ productRouter.post(
         const pidField = PID_FIELD_BY_AUTO_MARKET[market];
         if (!isActiveMarketplacePid(currentProduct[pidField])) {
           skippedChannels.push(market);
+          skippedDetails.push(`${WORKSPACE_CHANNEL_LABELS[market]}: 현재 미등록/삭제 상태`);
           continue;
         }
-        const { job } = await enqueueMarketHelperJob({
+        const { job, skippedReasons } = await enqueueMarketHelperJob({
           userId,
           market,
           action: 'delete',
@@ -835,6 +842,11 @@ productRouter.post(
           queuedDeleteMarkets.push(market);
         } else {
           skippedChannels.push(market);
+          if (skippedReasons.length > 0) {
+            skippedDetails.push(...skippedReasons);
+          } else {
+            skippedDetails.push(`${WORKSPACE_CHANNEL_LABELS[market]}: 삭제 큐 등록 제외`);
+          }
         }
       }
 
@@ -848,12 +860,18 @@ productRouter.post(
         const labels = queuedDeleteMarkets.map((m) => WORKSPACE_CHANNEL_LABELS[m]).join('·');
         summaryParts.push(`${labels} 삭제 큐 등록`);
       }
+      if (failedChannels.length > 0) {
+        const labels = failedChannels.map((c) => WORKSPACE_CHANNEL_LABELS[c]).join('·');
+        summaryParts.push(`${labels} 삭제 실패`);
+      }
 
       const baseMsg = cleanupOnly ? '타 마켓 정리 처리 완료' : '판매완료 처리 완료';
       const message =
         summaryParts.length > 0
           ? `${baseMsg} (${summaryParts.join(' / ')})`
-          : `${baseMsg} (추가 삭제할 활성 등록 마켓 없음)`;
+          : skippedDetails.length > 0
+            ? `${baseMsg} (제외: ${skippedDetails[0]})`
+            : `${baseMsg} (추가 삭제할 활성 등록 마켓 없음)`;
 
       res.json({
         success: true,
@@ -861,6 +879,8 @@ productRouter.post(
         gujeroDeleted,
         queuedDeleteMarkets,
         skippedChannels,
+        failedChannels,
+        skippedDetails,
         message,
       });
     } catch (err: any) {

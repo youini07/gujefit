@@ -8,6 +8,7 @@
  */
 
 import {
+  CheckCircle2,
   ClipboardPaste,
   FolderInput,
   FolderOpen,
@@ -19,8 +20,15 @@ import {
   Trash2,
   type LucideIcon,
 } from 'lucide-react';
-import { MAX_FOLDER_DEPTH } from '../../../shared/productCodeRules';
-import { isFolderKey, splitItemKeys, type DirLocation } from './directoryModel';
+import { collectDescendantFolderIds, MAX_FOLDER_DEPTH } from '../../../shared/productCodeRules';
+import type { ProductFolder, ProductItem } from '../../../shared/types';
+import {
+  countRegisteredChannels,
+  isFolderKey,
+  productFolderId,
+  splitItemKeys,
+  type DirLocation,
+} from './directoryModel';
 
 export type DirCommandId =
   | 'open'
@@ -28,6 +36,7 @@ export type DirCommandId =
   | 'cut'
   | 'paste'
   | 'rename'
+  | 'markSold'
   | 'delete'
   | 'move'
   | 'setActive'
@@ -47,6 +56,8 @@ export type DirCommandMap = Record<DirCommandId, DirCommand>;
 interface CommandContext {
   location: DirLocation;
   selectedKeys: Set<string>;
+  selectedProduct: ProductItem | null;
+  canMarkSold: boolean;
   clipboardCount: number;
   currentDepth: number;
   activeFolderId: number | null;
@@ -65,6 +76,13 @@ export function buildDirectoryCommands(ctx: CommandContext): DirCommandMap {
   const count = ctx.selectedKeys.size;
   const single = count === 1 ? Array.from(ctx.selectedKeys)[0] : null;
   const folderTarget = resolveFolderTarget(ctx.location, ctx.selectedKeys);
+  const soldProduct = ctx.canMarkSold ? ctx.selectedProduct : null;
+  const remainingMarketCount =
+    soldProduct && soldProduct.status === 'sold' ? countRegisteredChannels(soldProduct) : 0;
+  const markSoldEnabled = Boolean(
+    soldProduct && (soldProduct.status !== 'sold' || remainingMarketCount > 0)
+  );
+  const markSoldIsCleanup = Boolean(soldProduct && soldProduct.status === 'sold' && remainingMarketCount > 0);
 
   const make = (
     id: DirCommandId,
@@ -89,6 +107,13 @@ export function buildDirectoryCommands(ctx: CommandContext): DirCommandMap {
     // 전체 상품은 폴더 구분 없는 평면 모아보기이므로 붙여넣기를 비활성화합니다.
     paste: make('paste', '붙여넣기', ClipboardPaste, ctx.location.kind !== 'all' && ctx.clipboardCount > 0),
     rename: make('rename', single && !isFolderKey(single) ? '상세 편집' : '이름 바꾸기', PencilLine, single !== null),
+    markSold: make(
+      'markSold',
+      markSoldIsCleanup ? `타 마켓 잔여 삭제 (${remainingMarketCount})` : '판매완료 처리',
+      markSoldIsCleanup ? Trash2 : CheckCircle2,
+      markSoldEnabled,
+      markSoldIsCleanup
+    ),
     delete: make('delete', '삭제', Trash2, count > 0, true),
     move: make('move', '이동', FolderInput, count > 0),
     setActive: make(
@@ -99,5 +124,78 @@ export function buildDirectoryCommands(ctx: CommandContext): DirCommandMap {
     ),
     // 대상 폴더가 없으면(내 폴더·미분류·전체 상품·여러 개 선택) 계정 공통 품번 규칙 창을 엽니다.
     folderSettings: make('folderSettings', '폴더 설정', Settings2, true),
+  };
+}
+
+export interface DirectoryUploadScope {
+  /** 사용자가 폴더·상품을 1개 이상 명시적으로 선택했는지 여부 (빈 폴더 선택 시 현재 위치 상품 오작동 방지) */
+  hasExplicitSelection: boolean;
+  /** 선택한 상품 IDs (폴더 선택 시 해당 폴더 및 모든 하위 폴더 내 현재 표시 상품 포함, 중복 제거) */
+  selectedProductIds: number[];
+  /** 선택 요약 라벨 (예: "선택 2건 (테스트1)", "선택 0건 (빈폴더)", "선택 2건", null = 선택 없음) */
+  selectionLabel: string | null;
+  /** 선택이 없을 때 현재 폴더/화면의 기본 대상 상품 목록 */
+  scopeProducts: ProductItem[];
+  /** 현재 위치 이름 (예: "테스트1", "미분류", "내 폴더", "전체 상품") */
+  scopeLabel: string;
+}
+
+/**
+ * 디렉토리 뷰의 현재 선택(상품 + 선택한 폴더와 하위 폴더 포함) 및 현재 위치 범위를
+ * 상단 5대 채널 업로드 바 · 번개장터 엑셀 연동용 스코프로 변환합니다.
+ */
+export function resolveDirectoryUploadScope(params: {
+  selected: Set<string>;
+  products: ProductItem[];
+  folders: ProductFolder[];
+  folderById: Map<number, ProductFolder>;
+  sortedProducts: ProductItem[];
+  scopeLabel: string;
+}): DirectoryUploadScope {
+  const { selected, products, folders, folderById, sortedProducts, scopeLabel } = params;
+  const { folderIds, productIds } = splitItemKeys(selected);
+
+  // 상단 필터로 이미 걸러진 products에 포함된 상품만 선택 대상으로 인정해 숨김 상품 오업로드를 막습니다.
+  const visibleProductIds = new Set(products.map((p) => p.id));
+  const idSet = new Set<number>();
+  for (const pid of productIds) {
+    if (visibleProductIds.has(pid)) idSet.add(pid);
+  }
+
+  if (folderIds.length > 0) {
+    const descendantIds = new Set<number>();
+    for (const fid of folderIds) {
+      collectDescendantFolderIds(folders, fid).forEach((id) => descendantIds.add(id));
+    }
+    for (const p of products) {
+      const fid = productFolderId(p, folderById);
+      if (fid !== null && descendantIds.has(fid)) idSet.add(p.id);
+    }
+  }
+
+  const hasExplicitSelection = selected.size > 0;
+  const selectedProductIds = Array.from(idSet);
+  let selectionLabel: string | null = null;
+  if (hasExplicitSelection) {
+    if (folderIds.length === 1 && productIds.length === 0) {
+      const folderName = folderById.get(folderIds[0])?.name;
+      selectionLabel = folderName
+        ? `선택 ${selectedProductIds.length}건 (${folderName})`
+        : `선택 ${selectedProductIds.length}건`;
+    } else if (selectedProductIds.length === 0) {
+      selectionLabel = '선택 0건';
+    } else if (folderIds.length > 0) {
+      selectionLabel = `선택 ${selectedProductIds.length}건 (폴더 ${folderIds.length}개 포함)`;
+    } else {
+      selectionLabel = `선택 ${selectedProductIds.length}건`;
+    }
+  }
+
+  return {
+    hasExplicitSelection,
+    selectedProductIds,
+    selectionLabel,
+    scopeProducts: sortedProducts,
+    scopeLabel,
   };
 }

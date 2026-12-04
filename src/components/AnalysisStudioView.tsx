@@ -18,6 +18,7 @@ import {
   ExternalLink,
   ScanSearch,
   Download,
+  Trash2,
 } from 'lucide-react';
 import { apiFetch, apiFetchBlob } from '../lib/api';
 import { removeBackgroundInBrowser } from '../lib/imageTools';
@@ -29,7 +30,7 @@ import type {
   ProductItem,
   TargetGroup,
 } from '../../shared/types';
-import { ProductChannelChips, type WorkspaceChannelKey } from './WorkspaceChannelBar';
+import { isProductRegisteredOnChannel, ProductChannelChips, WORKSPACE_CHANNELS, type WorkspaceChannelKey } from './WorkspaceChannelBar';
 import { useToast } from './ToastContext';
 
 interface AnalysisStudioViewProps {
@@ -276,6 +277,8 @@ function StudioProductCard({
         },
       ]
     : [];
+
+  const remainingRegCount = WORKSPACE_CHANNELS.filter((c) => isProductRegisteredOnChannel(product, c.key)).length;
 
   return (
     <div className="bg-white rounded-2xl border border-slate-200/95 p-3.5 sm:p-4 shadow-2xs hover:shadow-xs transition">
@@ -895,6 +898,10 @@ function StudioProductCard({
             {product.status !== 'sold' && onRequestMarkSold ? (
               <button type="button" onClick={() => onRequestMarkSold(product)} className="h-8 sm:h-7 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer sm:order-last sm:ml-auto">
                 <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" /><span>판매완료</span>
+              </button>
+            ) : product.status === 'sold' && onRequestMarkSold && remainingRegCount > 0 ? (
+              <button type="button" onClick={() => onRequestMarkSold(product)} className="h-8 sm:h-7 px-2.5 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-[11px] font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer sm:order-last sm:ml-auto">
+                <Trash2 className="w-3 h-3 shrink-0" /><span>타 마켓 삭제 ({remainingRegCount})</span>
               </button>
             ) : (
               <span className="text-[11px] text-slate-400 whitespace-nowrap sm:order-last sm:ml-auto">미등록 클릭 시 업로드 · 등록됨 클릭 시 관리</span>

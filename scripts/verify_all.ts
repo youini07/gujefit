@@ -4,6 +4,8 @@ import path from 'node:path';
 import * as XLSX from 'xlsx';
 import { Jimp } from 'jimp';
 import { createServerApp } from '../server/src/index.js';
+import { buildGujeroCandidateMasterCodes } from '../server/src/services/platforms/gujeroService.js';
+import { buildNormalizedMarketPayload } from '../shared/autoUploadPayload.js';
 import {
   computeSafeGujeroDiscountedPrice,
   parseSafeKrwInteger,
@@ -11,6 +13,7 @@ import {
 import {
   INITIAL_FREE_ANALYSIS_CREDITS,
   INITIAL_FREE_FITTING_CREDITS,
+  type ProductItem,
 } from '../shared/types.js';
 
 /**
@@ -247,6 +250,10 @@ async function main() {
     assert.equal(hanjinRows[0][4], '04782', '한진택배 우편번호 5자리 0패딩 검증 실패');
     console.log('   ✅ 판매완료 주문 생성 · 운송장 · 한진/CJ 등 5대 택배사 엑셀 검증 통과');
 
+    console.log('🔍 [6+/6] 판매완료 타 마켓 자동 삭제 무결성(삭제 페이로드 · 구제로 옛 품번 · 판매처 보호 · 중복 큐 차단) 검증...');
+    await verifySoldCleanupIntegrity(baseUrl, token, sampleBuf.toString('base64'));
+    console.log('   ✅ 삭제 전용 페이로드 · 구제로 codeHistory 후보 · 판매처 강제 보호 · 인플라이트 삭제 중복 차단 통과');
+
     // 프로덕션 정적 번들(/ 및 /m 모바일 PWA 라우트) 응답 검증
     const rootHtmlRes = await fetch(`${baseUrl}/`, { headers: { Connection: 'close' } });
     assert.equal(rootHtmlRes.status, 200);
@@ -410,4 +417,171 @@ async function verifyFolderProductCodeRules(
 
   // 다음 검증 단계에 영향이 없도록 작업 폴더를 미분류로 되돌립니다.
   await expectOk('PUT', '/api/folders/active', { folderId: null });
+}
+
+/**
+ * 판매완료 타 마켓 자동 삭제 무결성 회귀 검증
+ * 1) buildNormalizedMarketPayload 삭제 모드 완화 (가격 0원 · 이미지 0장 · 빈 상품명 · 분석중)
+ * 2) 구제로 후보 마스터코드에 폴더 이동 전 codeHistory(옛 품번) 포함 여부
+ * 3) POST /api/products/:id/mark-sold-and-cleanup 판매처 강제 보호 + 0원 상품 삭제 큐 진입 + 연타 중복 큐 차단
+ */
+async function verifySoldCleanupIntegrity(
+  baseUrl: string,
+  token: string,
+  sampleBase64: string
+): Promise<void> {
+  // 1) buildNormalizedMarketPayload 단위 검증
+  const emptyProduct: ProductItem = {
+    id: 9999,
+    userId: 1,
+    username: 'tester',
+    productCode: '1218001',
+    codeHistory: ['1217001', 'shop1-1216001'],
+    seqNum: 99,
+    analysisStatus: 'analyzing',
+    status: 'onsale',
+    gender: '남성',
+    targetGroup: '남성',
+    color: '',
+    material: '',
+    brand: '',
+    styleCode: '',
+    authenticity: '정가품모름',
+    category: '',
+    productName: '',
+    size: '',
+    realSize: '',
+    condition: '사용감 적음',
+    defect: '',
+    originalPrice: 0,
+    salePrice: 0,
+    shortDescription: '',
+    marketDescription: '',
+    snsCaption: '',
+    hashtags: '',
+    style: '',
+    season: '',
+    nameEN: '',
+    nameTH: '',
+    descEN: '',
+    descTH: '',
+    images: [],
+    thumbnailUrl: '',
+    gujeroStatus: '등록완료',
+    naverProductNo: '',
+    cafe24ProductNo: '',
+    bunjangExportedAt: '',
+    bunjangPid: '111111',
+    joongnaPid: '222222',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+
+  const uploadRes = buildNormalizedMarketPayload(emptyProduct, { mode: 'upload' });
+  assert.equal(uploadRes.ok, false, '업로드 모드는 가격 0원·이미지 0장·빈 상품명을 거부해야 합니다.');
+
+  const doneEmptyProduct: ProductItem = { ...emptyProduct, analysisStatus: 'done' };
+  const uploadDoneRes = buildNormalizedMarketPayload(doneEmptyProduct, { mode: 'upload' });
+  assert.equal(uploadDoneRes.ok, false, '분석완료라도 가격 0원·이미지 0장·빈 상품명은 업로드 모드에서 거부되어야 합니다.');
+
+  const deleteRes = buildNormalizedMarketPayload(emptyProduct, { mode: 'delete' });
+  assert.equal(deleteRes.ok, true, '삭제 모드는 가격 0원·이미지 0장·빈 상품명·분석중 상품도 허용해야 합니다.');
+  if (deleteRes.ok) {
+    assert.equal(deleteRes.payload.price, 0);
+    assert.equal(deleteRes.payload.imageUrls.length, 0);
+    assert.equal(deleteRes.payload.baseTitle, '상품 #99');
+  }
+
+  // 2) 구제로 후보 마스터코드에 옛 품번(codeHistory) 포함 여부 단위 검증
+  const gujeroCandidates = buildGujeroCandidateMasterCodes(emptyProduct, 'shop1');
+  assert.ok(gujeroCandidates.has('shop1-1218001'), '현재 관리품번 마스터코드 누락');
+  assert.ok(gujeroCandidates.has('shop1-1217001'), 'codeHistory 옛 품번 마스터코드 누락');
+  assert.ok(gujeroCandidates.has('shop1-1216001'), '접두어 포함 codeHistory 옛 품번 처리 오류');
+  assert.ok(gujeroCandidates.has('shop1-99'), 'seqNum 폴백 마스터코드 누락');
+
+  // 3) POST /api/products/:id/mark-sold-and-cleanup 통합 검증
+  const createRes = await fetch(`${baseUrl}/api/products`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      skipAi: true,
+      productName: '판매완료 삭제 테스트 상품',
+      salePrice: 0,
+      base64Photos: [{ base64: sampleBase64, mimeType: 'image/jpeg', role: 'original' }],
+    }),
+  });
+  const createJson: any = await createRes.json();
+  assert.equal(createRes.status, 201, `삭제 테스트 상품 생성 실패: ${JSON.stringify(createJson)}`);
+  const soldTestId: number = createJson.product.id;
+
+  // 가격 0원 · 빈 상품명 · 이미지 0장 · 활성 PID(번장/중고나라) 설정
+  const patchRes = await fetch(`${baseUrl}/api/products/${soldTestId}`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      salePrice: 0,
+      productName: '',
+      images: [],
+      bunjangPid: '111111',
+      joongnaPid: '222222',
+    }),
+  });
+  assert.equal(patchRes.status, 200, '삭제 테스트 상품 PID/0원 설정 실패');
+
+  // 1차 호출: 번개장터 판매완료 + deleteChannels에 ['bunjang', 'joongna'] 전달 -> bunjang 강제 제외, joongna만 삭제 큐 등록
+  const cleanup1Res = await fetch(`${baseUrl}/api/products/${soldTestId}/mark-sold-and-cleanup`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      soldChannelKey: 'bunjang',
+      salePlatform: '번개장터',
+      deleteChannels: ['bunjang', 'joongna'],
+    }),
+  });
+  const cleanup1Json: any = await cleanup1Res.json();
+  assert.equal(cleanup1Res.status, 200, `1차 판매완료 정리 실패: ${JSON.stringify(cleanup1Json)}`);
+  assert.equal(cleanup1Json.success, true);
+  assert.equal(cleanup1Json.product.status, 'sold');
+  assert.deepEqual(
+    cleanup1Json.queuedDeleteMarkets,
+    ['joongna'],
+    `판매처 bunjang 강제 제외 및 0원 상품 joongna 삭제 큐 진입 실패: ${JSON.stringify(cleanup1Json)}`
+  );
+  assert.ok(Array.isArray(cleanup1Json.failedChannels), 'failedChannels 배열 누락');
+  assert.ok(Array.isArray(cleanup1Json.skippedDetails), 'skippedDetails 배열 누락');
+
+  // 2차 연타 호출: cleanupOnly + joongna 재요청 -> 인플라이트 중복 차단
+  const cleanup2Res = await fetch(`${baseUrl}/api/products/${soldTestId}/mark-sold-and-cleanup`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      cleanupOnly: true,
+      deleteChannels: ['joongna'],
+    }),
+  });
+  const cleanup2Json: any = await cleanup2Res.json();
+  assert.equal(cleanup2Res.status, 200, `2차 연타 정리 응답 실패: ${JSON.stringify(cleanup2Json)}`);
+  assert.equal(cleanup2Json.success, true);
+  assert.equal(
+    cleanup2Json.queuedDeleteMarkets.length,
+    0,
+    `삭제 인플라이트 중복 큐가 차단되지 않았습니다: ${JSON.stringify(cleanup2Json)}`
+  );
+  assert.ok(
+    Array.isArray(cleanup2Json.skippedDetails) &&
+      cleanup2Json.skippedDetails.some((detail: string) => detail.includes('중복 차단')),
+    `skippedDetails에 중복 차단 사유가 없습니다: ${JSON.stringify(cleanup2Json)}`
+  );
 }

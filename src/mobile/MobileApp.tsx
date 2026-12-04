@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Camera,
   Package,
@@ -21,6 +21,7 @@ import {
 } from '../lib/imageTools';
 import {
   BRAND_NAME,
+  type PcHelperStatusResponse,
   type ProductItem,
   type ShippingOrderItem,
   type UserProfile,
@@ -33,6 +34,7 @@ import {
 import { MobileShootStage, type DraftShootPhoto } from './MobileShootStage';
 import { UniversalQuickUploadModal } from './UniversalQuickUploadModal';
 import { AiFittingModal } from '../components/AiFittingModal';
+import { SoldCleanupModal } from '../components/SoldCleanupModal';
 import { PwaInstallGuideModal } from '../components/PwaInstallGuideModal';
 import { usePwaInstall } from '../lib/usePwaInstall';
 import { useToast } from '../components/ToastContext';
@@ -88,7 +90,25 @@ export function MobileApp({
 
   const [quickUploadItem, setQuickUploadItem] = useState<ProductItem | null>(null);
   const [fittingItem, setFittingItem] = useState<ProductItem | null>(null);
+  const [soldModalProduct, setSoldModalProduct] = useState<ProductItem | null>(null);
+  const [helperConnected, setHelperConnected] = useState(false);
   const [installGuideOpen, setInstallGuideOpen] = useState(false);
+
+  // 최근 상품 탭 진입 또는 판매완료 정리 모달 오픈 시 PC 헬퍼 연결 상태를 경량 조회합니다.
+  useEffect(() => {
+    if (tab !== 'recent' && !soldModalProduct) return;
+    let cancelled = false;
+    apiFetch<PcHelperStatusResponse>('/api/pc-helper/status')
+      .then((res) => {
+        if (!cancelled) setHelperConnected(Boolean(res?.connected));
+      })
+      .catch(() => {
+        if (!cancelled) setHelperConnected(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, soldModalProduct?.id]);
 
   const handlePwaInstall = async () => {
     const res = await promptInstall();
@@ -197,20 +217,6 @@ export function MobileApp({
       toast.error('등록 실패', err?.message);
     } finally {
       setUploading(false);
-    }
-  };
-
-  const handleMarkSoldMobile = async (p: ProductItem) => {
-    try {
-      await apiFetch(`/api/products/${p.id}`, {
-        method: 'PUT',
-        body: JSON.stringify({ status: 'sold', salePlatform: '모바일마켓' }),
-      });
-      const codeLabel = `코드 #${p.seqNum}${p.productCode?.trim() ? ` · ${p.productCode.trim()}` : ''}`;
-      toast.success(`${codeLabel} 판매완료 처리됨 (구제로 품절 반영)`);
-      onRefreshAll();
-    } catch (err: any) {
-      toast.error('처리 실패', err?.message);
     }
   };
 
@@ -584,9 +590,9 @@ export function MobileApp({
                         </button>
                         <button
                           type="button"
-                          onClick={() => void handleMarkSoldMobile(p)}
+                          onClick={() => setSoldModalProduct(p)}
                           aria-label="판매완료 처리"
-                          title="판매완료"
+                          title="판매완료 · 타 마켓 정리"
                           className="min-h-10 min-w-10 py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-bold inline-flex items-center justify-center shrink-0 transition cursor-pointer"
                         >
                           <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -644,6 +650,24 @@ export function MobileApp({
         product={fittingItem ? products.find((p) => p.id === fittingItem.id) || fittingItem : null}
         onClose={() => setFittingItem(null)}
         onApplied={() => onRefreshAll()}
+      />
+      <SoldCleanupModal
+        product={
+          soldModalProduct
+            ? products.find((p) => p.id === soldModalProduct.id) || soldModalProduct
+            : null
+        }
+        cleanupOnly={
+          (soldModalProduct
+            ? products.find((p) => p.id === soldModalProduct.id) || soldModalProduct
+            : null
+          )?.status === 'sold'
+        }
+        helperConnected={helperConnected}
+        fruitsMode="web"
+        isMobileContext
+        onClose={() => setSoldModalProduct(null)}
+        onCompleted={() => onRefreshAll()}
       />
       <PwaInstallGuideModal
         isOpen={installGuideOpen}

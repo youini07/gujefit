@@ -132,20 +132,27 @@ function normalizeConditionsByMarket(
 
 /**
  * 단일 ProductItem을 4대 마켓 PC 헬퍼 실행용 NormalizedMarketPayload로 검증 및 변환합니다.
+ * - mode='upload'(기본): 판매가(>=1,000원)·이미지(>=1장)·상품명·분석완료 상태를 엄격히 검증합니다.
+ * - mode='delete': 삭제 작업에는 활성 PID만 있으면 되므로 가격·이미지·상품명·분석상태가 비어 있어도
+ *   안전 기본값으로 페이로드를 생성해 오판매 방지용 타 마켓 삭제 큐 진입을 보장합니다.
  */
 export function buildNormalizedMarketPayload(
-  product: ProductItem
+  product: ProductItem,
+  options?: { mode?: 'upload' | 'delete' }
 ): { ok: true; payload: NormalizedMarketPayload } | { ok: false; error: string } {
+  const isDeleteMode = options?.mode === 'delete';
+
   if (!product || typeof product !== 'object') {
     return { ok: false, error: '유효하지 않은 상품 데이터입니다.' };
   }
 
-  if (product.analysisStatus === 'analyzing') {
+  if (!isDeleteMode && product.analysisStatus === 'analyzing') {
     return { ok: false, error: 'AI 분석이 아직 진행 중인 상품입니다.' };
   }
 
-  const price = parseSafeKrwInteger(product.salePrice);
-  if (price < 1000) {
+  const parsedPrice = parseSafeKrwInteger(product.salePrice);
+  const price = isDeleteMode ? Math.max(0, parsedPrice) : parsedPrice;
+  if (!isDeleteMode && price < 1000) {
     return {
       ok: false,
       error: '판매가격이 1,000원 이상 설정되어야 오토 업로드할 수 있습니다.',
@@ -157,7 +164,7 @@ export function buildNormalizedMarketPayload(
     : [];
   const fallbackThumb = String(product.thumbnailUrl || '').trim();
   const imageUrls = fromImages.length > 0 ? fromImages : fallbackThumb ? [fallbackThumb] : [];
-  if (imageUrls.length === 0) {
+  if (!isDeleteMode && imageUrls.length === 0) {
     return { ok: false, error: '등록된 상품 이미지가 없습니다.' };
   }
 
@@ -170,12 +177,13 @@ export function buildNormalizedMarketPayload(
   // 차란 및 후르츠 LDPlayer(main.exe)는 앱 내 '직접 판매 관리' 등록 검증을 위해 비어 있지 않은 고유 코드가 필수입니다.
   const appRequiredCode = warehouseCode || String(product.seqNum || product.id);
 
-  const baseTitle = String(product.productName || '')
+  const rawBaseTitle = String(product.productName || '')
     .replace(/(?:\s*\(No-[^)]+\))+\s*$/gi, '')
     .trim();
-  if (!baseTitle) {
+  if (!isDeleteMode && !rawBaseTitle) {
     return { ok: false, error: '상품명이 비어 있어 오토 업로드할 수 없습니다.' };
   }
+  const baseTitle = rawBaseTitle || `상품 #${seqNum}`;
 
   const titlesByMarket: Record<AutoUploadMarket, string> = {
     bunjang: formatMarketTitleWithCode(baseTitle, titleCode, 40),

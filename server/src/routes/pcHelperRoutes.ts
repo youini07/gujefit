@@ -185,19 +185,24 @@ export async function enqueueMarketHelperJob(params: {
   const jobItems: PcHelperJobItemResult[] = [];
   const skippedReasons: string[] = [];
 
-  // 동일 마켓의 대기(queued)·실행(running) 중인 업로드 큐에 이미 포함된 상품 ID를 사전 수집해 연타 중복 등록을 원천 차단합니다.
+  // 동일 마켓의 대기(queued)·실행(running) 중인 업로드·삭제 큐에 이미 포함된 상품 ID를 사전 수집해 연타 중복 등록을 원천 차단합니다.
   const inflightUploadProductIds = new Set<number>();
-  if (params.action === 'upload') {
+  const inflightDeleteProductIds = new Set<number>();
+  if (params.action === 'upload' || params.action === 'delete') {
     const recentJobs = await dbStore.listPcHelperJobs(params.userId, 50);
     for (const existingJob of recentJobs) {
       if (
         (existingJob.status === 'queued' || existingJob.status === 'running') &&
         existingJob.market === params.market &&
-        existingJob.action === 'upload'
+        existingJob.action === params.action
       ) {
         for (const item of existingJob.items || []) {
           if (item.status === 'pending' || item.status === 'running') {
-            inflightUploadProductIds.add(item.productId);
+            if (params.action === 'upload') {
+              inflightUploadProductIds.add(item.productId);
+            } else {
+              inflightDeleteProductIds.add(item.productId);
+            }
           }
         }
       }
@@ -243,9 +248,17 @@ export async function enqueueMarketHelperJob(params: {
         `[#${product.seqNum}] ${product.productName || '상품'}: ${marketLabel}에 이미 미등록/삭제 상태입니다`
       );
       continue;
+    } else if (params.action === 'delete' && inflightDeleteProductIds.has(product.id)) {
+      // 이미 동일 마켓 삭제 대기·실행 중인 상품은 연타 중복 큐 생성을 차단합니다.
+      skippedReasons.push(
+        `[#${product.seqNum}] ${product.productName || '상품'}: 이미 ${marketLabel} 삭제 대기·실행 중입니다 (중복 차단)`
+      );
+      continue;
     }
 
-    const normalized = buildNormalizedMarketPayload(product);
+    const normalized = buildNormalizedMarketPayload(product, {
+      mode: params.action === 'delete' ? 'delete' : 'upload',
+    });
     if (!normalized.ok) {
       skippedReasons.push(
         `[#${product.seqNum}] ${product.productName || '상품'}: ${normalized.error}`

@@ -40,7 +40,12 @@ import { DirectoryEmptyState, DirectoryStatusBar } from './DirectoryStatusBar';
 import { DirectoryToolbar } from './DirectoryToolbar';
 import { FolderTree } from './FolderTree';
 import { BTN_SECONDARY, moveFoldersSequentially } from './directoryActions';
-import { buildDirectoryCommands, resolveFolderTarget } from './directoryCommands';
+import {
+  buildDirectoryCommands,
+  resolveDirectoryUploadScope,
+  resolveFolderTarget,
+  type DirectoryUploadScope,
+} from './directoryCommands';
 import type { DirItemEvents, ItemClickPart } from './directoryItemEvents';
 import {
   ALL_LOCATION,
@@ -72,6 +77,8 @@ import { useDirectorySelection } from './useDirectorySelection';
 import { useDirectoryShortcuts } from './useDirectoryShortcuts';
 import { useFolderTreeData } from './useFolderTreeData';
 
+export type { DirectoryUploadScope };
+
 export interface DirectoryViewProps {
   /** 필터·검색이 적용된 현재 표시용 상품 목록 */
   products: ProductItem[];
@@ -79,6 +86,8 @@ export interface DirectoryViewProps {
   allProducts: ProductItem[];
   onRefresh: () => void;
   onEditProduct: (product: ProductItem) => void;
+  onUploadScopeChange?: (scope: DirectoryUploadScope) => void;
+  onRequestMarkSold?: (product: ProductItem) => void;
 }
 
 export function DirectoryView({
@@ -86,6 +95,8 @@ export function DirectoryView({
   allProducts,
   onRefresh,
   onEditProduct,
+  onUploadScopeChange,
+  onRequestMarkSold,
 }: DirectoryViewProps) {
   const toast = useToast();
   const containerRef = useRef<HTMLElement>(null);
@@ -312,6 +323,43 @@ export function DirectoryView({
   }, [location, folders]);
 
   const canUp = location.kind !== 'root';
+
+  // 현재 선택(상품·폴더+하위 폴더 포함) 및 현재 위치 상품 범위를 상단 5대 채널 업로드 바·엑셀과 동기화합니다.
+  const uploadScope = useMemo<DirectoryUploadScope>(
+    () =>
+      resolveDirectoryUploadScope({
+        selected,
+        products,
+        folders,
+        folderById: folderIndex.byId,
+        sortedProducts,
+        scopeLabel: crumbs[crumbs.length - 1]?.label || '내 폴더',
+      }),
+    [selected, products, folders, folderIndex.byId, sortedProducts, crumbs]
+  );
+
+  const onUploadScopeChangeRef = useRef(onUploadScopeChange);
+  onUploadScopeChangeRef.current = onUploadScopeChange;
+  const lastEmittedScopeRef = useRef<DirectoryUploadScope | null>(null);
+
+  useEffect(() => {
+    const prev = lastEmittedScopeRef.current;
+    const sameIds =
+      prev !== null &&
+      prev.selectedProductIds.length === uploadScope.selectedProductIds.length &&
+      prev.selectedProductIds.every((id, idx) => id === uploadScope.selectedProductIds[idx]);
+    if (
+      prev &&
+      sameIds && prev.hasExplicitSelection === uploadScope.hasExplicitSelection &&
+      prev.selectionLabel === uploadScope.selectionLabel &&
+      prev.scopeLabel === uploadScope.scopeLabel &&
+      prev.scopeProducts === uploadScope.scopeProducts
+    ) {
+      return;
+    }
+    lastEmittedScopeRef.current = uploadScope;
+    onUploadScopeChangeRef.current?.(uploadScope);
+  }, [uploadScope]);
   const handleUp = useCallback(() => {
     if (location.kind === 'root') return;
     if (location.kind === 'unfiled' || location.kind === 'all') {
@@ -420,11 +468,20 @@ export function DirectoryView({
     [navigate, productsById, onEditProduct]
   );
 
+  const singleSelectedProduct = useMemo(() => {
+    if (selected.size !== 1) return null;
+    const single = Array.from(selected)[0];
+    if (!single || isFolderKey(single)) return null;
+    return productsById.get(Number(single.slice(2))) || null;
+  }, [selected, productsById]);
+
   const commands = useMemo(
     () =>
       buildDirectoryCommands({
         location,
         selectedKeys: selected,
+        selectedProduct: singleSelectedProduct,
+        canMarkSold: Boolean(onRequestMarkSold),
         clipboardCount: clipboardKeys.length,
         currentDepth,
         activeFolderId,
@@ -467,6 +524,11 @@ export function DirectoryView({
             } else {
               const product = productsById.get(id);
               if (product) onEditProduct(product);
+            }
+          },
+          markSold: () => {
+            if (singleSelectedProduct && onRequestMarkSold) {
+              onRequestMarkSold(singleSelectedProduct);
             }
           },
           delete: () => {
@@ -515,6 +577,8 @@ export function DirectoryView({
     [
       location,
       selected,
+      singleSelectedProduct,
+      onRequestMarkSold,
       clipboardKeys,
       currentDepth,
       activeFolderId,
@@ -837,6 +901,7 @@ export function DirectoryView({
             commands={commands}
             onEditProduct={onEditProduct}
             onOpenFolder={(id) => navigate({ kind: 'folder', id })}
+            onRequestMarkSold={onRequestMarkSold}
           />
         )}
       </div>

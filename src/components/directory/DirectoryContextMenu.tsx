@@ -96,7 +96,7 @@ export function DirectoryContextMenu({
       left: Math.min(Math.max(VIEWPORT_MARGIN, state.x), maxLeft),
       top: Math.min(Math.max(VIEWPORT_MARGIN, state.y), maxTop),
     });
-  }, [state.x, state.y, state.kind, hasFolderTarget]);
+  }, [state.x, state.y, state.kind, hasFolderTarget, commands.markSold.enabled]);
 
   useEffect(() => {
     const handlePointerDown = (e: MouseEvent) => {
@@ -148,6 +148,9 @@ export function DirectoryContextMenu({
           <MenuButton cmd={commands.move} onClose={onClose} />
           <div className="my-1 border-t border-slate-100" />
           <MenuButton cmd={commands.rename} shortcut="F2" onClose={onClose} />
+          {commands.markSold.enabled && (
+            <MenuButton cmd={commands.markSold} onClose={onClose} />
+          )}
           {hasFolderTarget && (
             <>
               <MenuButton cmd={commands.setActive} onClose={onClose} />

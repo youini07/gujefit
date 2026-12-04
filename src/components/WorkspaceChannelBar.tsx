@@ -312,6 +312,9 @@ export function ProductChannelChips({
 interface WorkspaceChannelBarProps {
   products: ProductItem[];
   selectedIds: Set<number>;
+  hasEmptySelection?: boolean;
+  selectionBadgeLabel?: string;
+  scopeLabel?: string;
   helperStatus: PcHelperStatusResponse | null;
   busyChannel: string | null;
   fruitsMode: FruitsUploadMode;
@@ -332,6 +335,9 @@ interface WorkspaceChannelBarProps {
 export function WorkspaceChannelBar({
   products,
   selectedIds,
+  hasEmptySelection = false,
+  selectionBadgeLabel,
+  scopeLabel,
   helperStatus,
   busyChannel,
   fruitsMode,
@@ -454,6 +460,14 @@ export function WorkspaceChannelBar({
       return;
     }
 
+    if (hasEmptySelection) {
+      toast.info(
+        '선택한 폴더에 작업할 상품이 없습니다.',
+        '현재 필터(판매중/업로드 상태)에 맞는 상품이 있는지 확인해 주세요.'
+      );
+      return;
+    }
+
     const chosen = Array.from(selectedIds);
     if (chosen.length > 0) {
       await onRunMultiChannelAction(effectiveChannels, action, chosen);
@@ -464,9 +478,13 @@ export function WorkspaceChannelBar({
       const targetIds = singleChannel ? eligibleForSingleIds : eligibleMultiUploadIds;
       if (targetIds.length === 0) {
         toast.info(
-          singleMeta
-            ? `${singleMeta.label}에 업로드할 판매중 미등록 상품이 없습니다.`
-            : '선택한 채널에 업로드할 판매중 미등록 상품이 없습니다.',
+          scopeLabel
+            ? singleMeta
+              ? `${scopeLabel}에 ${singleMeta.label} 미등록(판매중) 상품이 없습니다.`
+              : `${scopeLabel}에 업로드할 판매중 미등록 상품이 없습니다.`
+            : singleMeta
+              ? `${singleMeta.label}에 업로드할 판매중 미등록 상품이 없습니다.`
+              : '선택한 채널에 업로드할 판매중 미등록 상품이 없습니다.',
           '분석 완료 및 판매가 입력 여부를 확인해 주세요.'
         );
         return;
@@ -480,9 +498,11 @@ export function WorkspaceChannelBar({
       .map((p) => p.id);
     if (registeredIds.length === 0) {
       toast.info(
-        singleMeta
-          ? `${singleMeta.label}에 등록된 상품이 없습니다.`
-          : '선택한 채널에 등록된 상품이 없습니다.'
+        scopeLabel
+          ? `${scopeLabel}에 ${singleMeta ? singleMeta.label : '선택한 채널'} 등록 상품이 없습니다.`
+          : singleMeta
+            ? `${singleMeta.label}에 등록된 상품이 없습니다.`
+            : '선택한 채널에 등록된 상품이 없습니다.'
       );
       return;
     }
@@ -533,11 +553,15 @@ export function WorkspaceChannelBar({
   };
 
   const targetBadgeText =
-    selectedIds.size > 0
-      ? `선택 ${selectedIds.size}건`
+    selectedIds.size > 0 || hasEmptySelection
+      ? selectionBadgeLabel || `선택 ${selectedIds.size}건`
       : singleMeta
-        ? `미등록 ${eligibleForSingleIds.length}건`
-        : `대상 ${onsaleDoneProducts.length}건 · ${selectedChannels.length}채널`;
+        ? scopeLabel
+          ? `${scopeLabel} 미등록 ${eligibleForSingleIds.length}건`
+          : `미등록 ${eligibleForSingleIds.length}건`
+        : scopeLabel
+          ? `${scopeLabel} ${onsaleDoneProducts.length}건 · ${selectedChannels.length}채널`
+          : `대상 ${onsaleDoneProducts.length}건 · ${selectedChannels.length}채널`;
 
   const uploadLabel = busyChannel?.endsWith(':upload')
     ? '전송 중...'
@@ -628,13 +652,16 @@ export function WorkspaceChannelBar({
           <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:gap-1.5">
             <div className="flex items-center justify-between gap-2 lg:contents">
               <span
-                className={`h-8 px-2 rounded-lg text-xs font-bold border inline-flex items-center min-w-0 truncate tabular-nums lg:shrink-0 lg:order-1 ${
+                title={targetBadgeText}
+                className={`h-8 px-2 rounded-lg text-xs font-bold border inline-flex items-center min-w-0 lg:max-w-[240px] tabular-nums lg:shrink-0 lg:order-1 ${
                   selectedIds.size > 0
                     ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                    : 'bg-slate-50 border-slate-200 text-slate-600'
+                    : hasEmptySelection
+                      ? 'bg-amber-50 border-amber-200 text-amber-800'
+                      : 'bg-slate-50 border-slate-200 text-slate-600'
                 }`}
               >
-                {targetBadgeText}
+                <span className="truncate">{targetBadgeText}</span>
               </span>
 
               <button
