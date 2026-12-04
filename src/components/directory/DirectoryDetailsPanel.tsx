@@ -19,6 +19,7 @@ import {
   Inbox,
   Layers,
   Pin,
+  PinOff,
   Settings2,
   Trash2,
 } from 'lucide-react';
@@ -165,14 +166,23 @@ function FolderSummaryContent({
             <span>폴더 열기</span>
           </button>
         )}
-        {!isActive && commands.setActive.enabled && (
+        {commands.setActive.enabled && (
           <button
             type="button"
             onClick={commands.setActive.run}
             className={`${BTN_SECONDARY} w-full`}
           >
-            <Pin className="w-3.5 h-3.5 shrink-0" />
-            <span>작업 폴더로 지정</span>
+            {isActive ? (
+              <>
+                <PinOff className="w-3.5 h-3.5 shrink-0" />
+                <span>작업 폴더 해제</span>
+              </>
+            ) : (
+              <>
+                <Pin className="w-3.5 h-3.5 shrink-0" />
+                <span>작업 폴더로 지정</span>
+              </>
+            )}
           </button>
         )}
         <button
@@ -467,14 +477,26 @@ export function DirectoryDetailsPanel({
         />
       </dl>
 
-      <button
-        type="button"
-        onClick={commands.folderSettings.run}
-        className={`${BTN_SECONDARY} w-full`}
-      >
-        <Settings2 className="w-3.5 h-3.5 shrink-0" />
-        <span>품번 규칙 설정</span>
-      </button>
+      <div className="flex flex-col gap-2">
+        {activeFolderId !== null && commands.setActive.enabled && (
+          <button
+            type="button"
+            onClick={commands.setActive.run}
+            className={`${BTN_SECONDARY} w-full`}
+          >
+            <PinOff className="w-3.5 h-3.5 shrink-0" />
+            <span>작업 폴더 해제</span>
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={commands.folderSettings.run}
+          className={`${BTN_SECONDARY} w-full`}
+        >
+          <Settings2 className="w-3.5 h-3.5 shrink-0" />
+          <span>품번 규칙 설정</span>
+        </button>
+      </div>
     </aside>
   );
 }

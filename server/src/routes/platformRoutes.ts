@@ -13,10 +13,29 @@ import {
   uploadProductsToGujero,
 } from '../services/platforms/gujeroService.js';
 import {
+  deleteProductsFromSmartStore,
+  encryptSmartStoreSecret,
+  getServerOutboundIps,
+  maskSmartStoreSecret,
+  sanitizePlatformConnectionForClient,
+  testSmartStoreConnection,
+  updateSmartStorePrices,
+  uploadProductsToSmartStore,
+} from '../services/platforms/naverSmartStoreService.js';
+import {
   cafe24Adapter,
   naverSmartStoreAdapter,
 } from '../services/platforms/platformAdapters.js';
-import type { ExternalPlatformKey, ProductItem, UserProfile } from '../../../shared/types.js';
+import {
+  formatDeletedMarketplacePid,
+  isActiveMarketplacePid,
+} from '../../../shared/autoUploadPayload.js';
+import type {
+  ExternalPlatformKey,
+  PlatformConnectionConfig,
+  ProductItem,
+  UserProfile,
+} from '../../../shared/types.js';
 
 /**
  * 구제로(GUJERO) 등록 상품 순환(삭제 → 재업로드) 공용 실행기
@@ -124,11 +143,36 @@ const uploadTemplate = multer({
   limits: { fileSize: 10 * 1024 * 1024 },
 });
 
-// 플랫폼 연동 설정 목록 및 준비 상태 조회
+function parseOptionalNonNegativeInt(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 0) return undefined;
+  return Math.round(num);
+}
+
+function parseOptionalPositiveInt(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return undefined;
+  return Math.floor(num);
+}
+
+// 서버 고정 아웃바운드 IP 조회 (네이버 커머스API 허용 IP 등록 안내)
+platformRouter.get('/outbound-ip', requireAuth, async (_req: AuthenticatedRequest, res) => {
+  try {
+    const info = await getServerOutboundIps();
+    res.json({ success: true, ...info });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || '서버 아웃바운드 IP 조회 실패' });
+  }
+});
+
+// 플랫폼 연동 설정 목록 및 준비 상태 조회 (시크릿 암호문/평문은 절대 클라이언트 응답에 포함하지 않음)
 platformRouter.get('/connections', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
     const userId = req.authUser!.userId;
-    const connections = await dbStore.getPlatformConnections(userId);
+    const rawConnections = await dbStore.getPlatformConnections(userId);
+    const connections = rawConnections.map(sanitizePlatformConnectionForClient);
     const naverCfg = connections.find((c) => c.platform === 'naver_smartstore')!;
     const cafe24Cfg = connections.find((c) => c.platform === 'cafe24')!;
 
@@ -146,14 +190,101 @@ platformRouter.get('/connections', requireAuth, async (req: AuthenticatedRequest
   }
 });
 
-// 플랫폼 연동 설정 저장 (스마트스토어 API 사전 설정 / 카페24 몰 아이디 등)
+// 플랫폼 연동 설정 저장 (스마트스토어 시크릿 AES-256-GCM 암호화 보존 / 카페24 몰 아이디 등)
 platformRouter.put(
   '/connections/:platform',
   requireAuth,
   async (req: AuthenticatedRequest, res) => {
     try {
+      const userId = req.authUser!.userId;
       const platform = req.params.platform as ExternalPlatformKey;
-      const saved = await dbStore.savePlatformConnection(req.authUser!.userId, {
+
+      if (platform === 'naver_smartstore') {
+        const existingConns = await dbStore.getPlatformConnections(userId);
+        const existing = existingConns.find((c) => c.platform === 'naver_smartstore');
+        const prevCreds = existing?.credentials || {};
+        const incoming =
+          req.body?.credentials && typeof req.body.credentials === 'object'
+            ? (req.body.credentials as Record<string, unknown>)
+            : {};
+
+        const hasKey = (k: string) => Object.prototype.hasOwnProperty.call(incoming, k);
+
+        // 새 clientSecret이 입력된 경우에만 AES-256-GCM 재암호화하고, 비워 두면 기존 암호문을 안전 보존합니다.
+        const rawIncomingSecret =
+          typeof incoming.clientSecret === 'string' ? incoming.clientSecret.trim() : '';
+        const clearSecret = Boolean(req.body?.clearClientSecret);
+
+        let nextSecretEnc = prevCreds.clientSecretEnc;
+        let nextSecretMasked = prevCreds.clientSecretMasked;
+        if (clearSecret) {
+          nextSecretEnc = undefined;
+          nextSecretMasked = undefined;
+        } else if (rawIncomingSecret) {
+          nextSecretEnc = encryptSmartStoreSecret(rawIncomingSecret);
+          nextSecretMasked = maskSmartStoreSecret(rawIncomingSecret);
+        }
+
+        const nextClientId = hasKey('clientId')
+          ? String(incoming.clientId ?? '').trim()
+          : String(prevCreds.clientId || '').trim();
+
+        const nextCredentials: PlatformConnectionConfig['credentials'] = {
+          ...prevCreds,
+          clientId: nextClientId || undefined,
+          clientSecretEnc: nextSecretEnc,
+          clientSecretMasked: nextSecretMasked,
+          hasClientSecret: Boolean(nextSecretEnc),
+          shippingFee: hasKey('shippingFee')
+            ? parseOptionalNonNegativeInt(incoming.shippingFee)
+            : prevCreds.shippingFee,
+          returnDeliveryFee: hasKey('returnDeliveryFee')
+            ? parseOptionalNonNegativeInt(incoming.returnDeliveryFee)
+            : prevCreds.returnDeliveryFee,
+          exchangeDeliveryFee: hasKey('exchangeDeliveryFee')
+            ? parseOptionalNonNegativeInt(incoming.exchangeDeliveryFee)
+            : prevCreds.exchangeDeliveryFee,
+          releaseAddressNo: hasKey('releaseAddressNo')
+            ? parseOptionalPositiveInt(incoming.releaseAddressNo)
+            : prevCreds.releaseAddressNo,
+          returnAddressNo: hasKey('returnAddressNo')
+            ? parseOptionalPositiveInt(incoming.returnAddressNo)
+            : prevCreds.returnAddressNo,
+          deliveryFeeBundleGroupId: hasKey('deliveryFeeBundleGroupId')
+            ? parseOptionalPositiveInt(incoming.deliveryFeeBundleGroupId)
+            : prevCreds.deliveryFeeBundleGroupId,
+          afterServiceTel: hasKey('afterServiceTel')
+            ? String(incoming.afterServiceTel ?? '').trim() || undefined
+            : prevCreds.afterServiceTel,
+          afterServiceGuide: hasKey('afterServiceGuide')
+            ? String(incoming.afterServiceGuide ?? '').trim() || undefined
+            : prevCreds.afterServiceGuide,
+          naverShoppingRegistration: hasKey('naverShoppingRegistration')
+            ? Boolean(incoming.naverShoppingRegistration)
+            : prevCreds.naverShoppingRegistration ?? true,
+          storeChannelUrl: hasKey('storeChannelUrl')
+            ? String(incoming.storeChannelUrl ?? '').trim() || undefined
+            : prevCreds.storeChannelUrl,
+          returnAddress: hasKey('returnAddress')
+            ? String(incoming.returnAddress ?? '').trim() || undefined
+            : prevCreds.returnAddress,
+        };
+        // 평문 clientSecret은 DB에 절대 저장하지 않습니다.
+        delete (nextCredentials as Record<string, unknown>).clientSecret;
+
+        const isFullyConfigured = Boolean(nextClientId && nextSecretEnc);
+        const saved = await dbStore.savePlatformConnection(userId, {
+          platform,
+          isEnabled:
+            req.body?.isEnabled !== undefined ? Boolean(req.body.isEnabled) : isFullyConfigured,
+          status: isFullyConfigured ? 'connected' : 'not_configured',
+          credentials: nextCredentials,
+        });
+        res.json({ success: true, connection: sanitizePlatformConnectionForClient(saved) });
+        return;
+      }
+
+      const saved = await dbStore.savePlatformConnection(userId, {
         platform,
         isEnabled: Boolean(req.body?.isEnabled),
         status: req.body?.credentials?.clientId || req.body?.credentials?.mallId
@@ -161,9 +292,247 @@ platformRouter.put(
           : 'not_configured',
         credentials: req.body?.credentials || {},
       });
-      res.json({ success: true, connection: saved });
+      res.json({ success: true, connection: sanitizePlatformConnectionForClient(saved) });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err?.message || '연동 설정 저장 실패' });
+    }
+  }
+);
+
+// 네이버 스마트스토어 커머스API 연결 테스트 + 주소록·묶음배송그룹 자동 조회
+platformRouter.post('/smartstore/test', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const userId = req.authUser!.userId;
+    const connections = await dbStore.getPlatformConnections(userId);
+    const naverCfg = connections.find((c) => c.platform === 'naver_smartstore');
+
+    const rawClientId = String(
+      req.body?.clientId ?? req.body?.credentials?.clientId ?? ''
+    ).trim();
+    const rawClientSecret = String(
+      req.body?.clientSecret ?? req.body?.credentials?.clientSecret ?? ''
+    ).trim();
+
+    const result = await testSmartStoreConnection({
+      connection: naverCfg,
+      clientId: rawClientId || undefined,
+      clientSecret: rawClientSecret || undefined,
+    });
+
+    if (!result.success) {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      addressBooks: [],
+      bundleGroups: [],
+      error: err?.message || '스마트스토어 연결 테스트 처리 실패',
+    });
+  }
+});
+
+// 네이버 스마트스토어 상품 일괄/단건 업로드
+platformRouter.post('/smartstore/upload', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const userId = req.authUser!.userId;
+    const connections = await dbStore.getPlatformConnections(userId);
+    const naverCfg = connections.find((c) => c.platform === 'naver_smartstore');
+
+    if (!naverCfg?.credentials?.clientId || !naverCfg?.credentials?.clientSecretEnc) {
+      res.status(400).json({
+        success: false,
+        uploaded: [],
+        uploadedIds: [],
+        skippedCount: 0,
+        failed: [],
+        error:
+          '네이버 스마트스토어 API 키(Client ID · Client Secret)가 설정되지 않았습니다. [채널 연동]에서 먼저 저장해 주세요.',
+      });
+      return;
+    }
+
+    const hasExplicitIds = Array.isArray(req.body?.productIds);
+    const ids: number[] = hasExplicitIds
+      ? req.body.productIds.map((n: any) => Number(n)).filter((n: number) => Number.isFinite(n))
+      : [];
+    const allProducts = await dbStore.listProducts(userId);
+    const selected = hasExplicitIds ? allProducts.filter((p) => ids.includes(p.id)) : allProducts;
+
+    if (selected.length === 0) {
+      res.status(400).json({
+        success: false,
+        uploaded: [],
+        uploadedIds: [],
+        skippedCount: 0,
+        failed: [],
+        error: '스마트스토어에 업로드할 상품이 선택되지 않았습니다.',
+      });
+      return;
+    }
+
+    const result = await uploadProductsToSmartStore({
+      connection: naverCfg,
+      products: selected,
+    });
+
+    for (const item of result.uploaded) {
+      await dbStore.updateProduct(userId, item.productId, {
+        naverProductNo: item.originProductNo,
+      });
+      await dbStore.recordProductMarketEvent(userId, item.productId, 'smartstore', 'uploaded');
+    }
+
+    const uploadedIds = result.uploaded.map((u) => u.productId);
+    if (!result.success || uploadedIds.length === 0) {
+      res.status(400).json({
+        ...result,
+        success: false,
+        uploadedIds,
+        error: result.error || result.message || '스마트스토어 업로드에 실패했습니다.',
+      });
+      return;
+    }
+
+    res.json({ ...result, uploadedIds });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      error: err?.message || '스마트스토어 상품 업로드 처리 실패',
+    });
+  }
+});
+
+// 네이버 스마트스토어 등록 상품 선택/일괄 삭제
+platformRouter.post('/smartstore/delete', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const userId = req.authUser!.userId;
+    const connections = await dbStore.getPlatformConnections(userId);
+    const naverCfg = connections.find((c) => c.platform === 'naver_smartstore');
+
+    if (!naverCfg?.credentials?.clientId || !naverCfg?.credentials?.clientSecretEnc) {
+      res.status(400).json({
+        success: false,
+        deletedIds: [],
+        failed: [],
+        error:
+          '네이버 스마트스토어 API 키(Client ID · Client Secret)가 설정되지 않았습니다. [채널 연동]에서 먼저 저장해 주세요.',
+      });
+      return;
+    }
+
+    const hasExplicitIds = Array.isArray(req.body?.productIds);
+    const ids: number[] = hasExplicitIds
+      ? req.body.productIds.map((n: any) => Number(n)).filter((n: number) => Number.isFinite(n))
+      : [];
+    const allProducts = await dbStore.listProducts(userId);
+    const selected = hasExplicitIds
+      ? allProducts.filter((p) => ids.includes(p.id))
+      : allProducts.filter((p) => isActiveMarketplacePid(p.naverProductNo));
+
+    if (selected.length === 0) {
+      res.status(400).json({
+        success: false,
+        deletedIds: [],
+        failed: [],
+        error: '스마트스토어에서 삭제할 등록 상품이 선택되지 않았습니다.',
+      });
+      return;
+    }
+
+    const result = await deleteProductsFromSmartStore({
+      connection: naverCfg,
+      products: selected,
+    });
+
+    const selectedById = new Map<number, ProductItem>(selected.map((p) => [p.id, p]));
+    for (const pid of result.deletedIds) {
+      const target = selectedById.get(pid);
+      await dbStore.updateProduct(userId, pid, {
+        naverProductNo: formatDeletedMarketplacePid(target?.naverProductNo),
+      });
+    }
+
+    if (!result.success) {
+      res.status(400).json({
+        ...result,
+        success: false,
+        error: result.error || result.message || '스마트스토어 상품 삭제에 실패했습니다.',
+      });
+      return;
+    }
+
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      error: err?.message || '스마트스토어 상품 삭제 처리 실패',
+    });
+  }
+});
+
+// 네이버 스마트스토어 등록 상품 가격 일괄/단건 동기화
+platformRouter.post(
+  '/smartstore/update-price',
+  requireAuth,
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const userId = req.authUser!.userId;
+      const connections = await dbStore.getPlatformConnections(userId);
+      const naverCfg = connections.find((c) => c.platform === 'naver_smartstore');
+
+      if (!naverCfg?.credentials?.clientId || !naverCfg?.credentials?.clientSecretEnc) {
+        res.status(400).json({
+          success: false,
+          updatedIds: [],
+          failed: [],
+          error:
+            '네이버 스마트스토어 API 키(Client ID · Client Secret)가 설정되지 않았습니다. [채널 연동]에서 먼저 저장해 주세요.',
+        });
+        return;
+      }
+
+      const hasExplicitIds = Array.isArray(req.body?.productIds);
+      const ids: number[] = hasExplicitIds
+        ? req.body.productIds.map((n: any) => Number(n)).filter((n: number) => Number.isFinite(n))
+        : [];
+      const allProducts = await dbStore.listProducts(userId);
+      const selected = hasExplicitIds
+        ? allProducts.filter((p) => ids.includes(p.id))
+        : allProducts.filter((p) => isActiveMarketplacePid(p.naverProductNo));
+
+      if (selected.length === 0) {
+        res.status(400).json({
+          success: false,
+          updatedIds: [],
+          failed: [],
+          error: '스마트스토어에서 가격을 동기화할 등록 상품이 선택되지 않았습니다.',
+        });
+        return;
+      }
+
+      const result = await updateSmartStorePrices({
+        connection: naverCfg,
+        products: selected,
+      });
+
+      if (!result.success) {
+        res.status(400).json({
+          ...result,
+          success: false,
+          error: result.error || result.message || '스마트스토어 가격 동기화에 실패했습니다.',
+        });
+        return;
+      }
+
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({
+        success: false,
+        error: err?.message || '스마트스토어 가격 동기화 처리 실패',
+      });
     }
   }
 );

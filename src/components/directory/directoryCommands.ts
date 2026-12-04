@@ -15,6 +15,7 @@ import {
   FolderPlus,
   PencilLine,
   Pin,
+  PinOff,
   Scissors,
   Settings2,
   Trash2,
@@ -76,6 +77,10 @@ export function buildDirectoryCommands(ctx: CommandContext): DirCommandMap {
   const count = ctx.selectedKeys.size;
   const single = count === 1 ? Array.from(ctx.selectedKeys)[0] : null;
   const folderTarget = resolveFolderTarget(ctx.location, ctx.selectedKeys);
+  // 현재 작업 폴더를 가리키거나 폴더 대상이 없어도 활성 작업 폴더가 있으면 1클릭 해제 모드로 전환합니다.
+  const isUnsetMode =
+    (folderTarget !== null && folderTarget === ctx.activeFolderId) ||
+    (folderTarget === null && ctx.activeFolderId !== null);
   const soldProduct = ctx.canMarkSold ? ctx.selectedProduct : null;
   const remainingMarketCount =
     soldProduct && soldProduct.status === 'sold' ? countRegisteredChannels(soldProduct) : 0;
@@ -118,9 +123,9 @@ export function buildDirectoryCommands(ctx: CommandContext): DirCommandMap {
     move: make('move', '이동', FolderInput, count > 0),
     setActive: make(
       'setActive',
-      '작업 폴더로 지정',
-      Pin,
-      folderTarget !== null && folderTarget !== ctx.activeFolderId
+      isUnsetMode ? '작업 폴더 해제' : '작업 폴더로 지정',
+      isUnsetMode ? PinOff : Pin,
+      folderTarget !== null || ctx.activeFolderId !== null
     ),
     // 대상 폴더가 없으면(내 폴더·미분류·전체 상품·여러 개 선택) 계정 공통 품번 규칙 창을 엽니다.
     folderSettings: make('folderSettings', '폴더 설정', Settings2, true),

@@ -42,6 +42,7 @@ const PID_FIELD_BY_MARKET: Record<
 
 const CHANNEL_LABELS: Record<WorkspaceChannelKey, string> = {
   gujero: '구제로',
+  smartstore: '스마트스토어',
   bunjang: '번개장터',
   joongna: '중고나라',
   fruits: '후르츠패밀리',
@@ -125,6 +126,10 @@ function isProductRegisteredOnChannel(
 ): boolean {
   if (channel === 'gujero') {
     return product.gujeroStatus === '등록완료' && product.salePrice > 0;
+  }
+  if (channel === 'smartstore') {
+    // 스마트스토어는 네이버 정책상 자동 순환(삭제→재업로드) 대상에서 제외합니다.
+    return false;
   }
   const pidField = PID_FIELD_BY_MARKET[channel];
   return isActiveMarketplacePid(product[pidField]) && product.salePrice >= 1000;
@@ -228,6 +233,7 @@ export async function buildAutomationSnapshotForUser(
 
   const byChannel: Record<WorkspaceChannelKey, number> = {
     gujero: 0,
+    smartstore: 0,
     bunjang: 0,
     joongna: 0,
     fruits: 0,
@@ -505,7 +511,9 @@ export async function runStaleRotationForUser(
     };
   }
 
-  const hasFourMarketChannel = staleCfg.markets.some((ch) => ch !== 'gujero');
+  const hasFourMarketChannel = staleCfg.markets.some(
+    (ch) => ch !== 'gujero' && ch !== 'smartstore'
+  );
 
   // 4대 마켓이 1개라도 포함된 예약 실행에서 PC 헬퍼가 오프라인이면, 구제로만 먼저 끝내고 lastRunDateKst가 찍혀
   // 4대 마켓이 당일 누락되지 않도록 헬퍼 연결 시점까지 전체 실행을 보류합니다. (구제로 단독 설정이면 서버 직접 실행)
@@ -571,6 +579,11 @@ export async function runStaleRotationForUser(
       } else {
         notes.push(`구제로 실패(${rotRes.error || '처리 오류'})`);
       }
+      continue;
+    }
+
+    if (channel === 'smartstore') {
+      // 스마트스토어는 네이버 정책상 자동 순환(삭제→재업로드) 대상에서 제외합니다.
       continue;
     }
 

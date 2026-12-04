@@ -272,6 +272,21 @@ export interface CustomerRecord {
 
 export type ExternalPlatformKey = 'gujero' | 'naver_smartstore' | 'cafe24' | 'bunjang';
 
+export interface SmartStoreAddressBookItem {
+  addressBookNo: number;
+  name: string;
+  addressType: string;
+  baseAddress: string;
+  detailAddress?: string;
+}
+
+export interface SmartStoreBundleGroupItem {
+  id: number;
+  name: string;
+  baseFee?: number;
+  freeConditionAmount?: number;
+}
+
 export interface PlatformConnectionConfig {
   platform: ExternalPlatformKey;
   isEnabled: boolean;
@@ -281,9 +296,21 @@ export interface PlatformConnectionConfig {
     discountPercent?: number;
     clientId?: string;
     clientSecretMasked?: string;
+    hasClientSecret?: boolean;
+    /** 서버 DB 내부 전용 암호화 시크릿 (클라이언트 응답에서는 항상 제거됨) */
+    clientSecretEnc?: string;
     mallId?: string;
     returnAddress?: string;
     shippingFee?: number;
+    returnDeliveryFee?: number;
+    exchangeDeliveryFee?: number;
+    releaseAddressNo?: number;
+    returnAddressNo?: number;
+    deliveryFeeBundleGroupId?: number;
+    afterServiceTel?: string;
+    afterServiceGuide?: string;
+    naverShoppingRegistration?: boolean;
+    storeChannelUrl?: string;
   };
   lastSyncedAt?: string;
 }
@@ -599,7 +626,7 @@ export interface PcHelperStatusResponse {
 // 멀티마켓 일괄 작업 · 판매완료 교차정리 · 매일 상단업 / 미판매 순환 자동화 스키마
 // ============================================================================
 
-export type WorkspaceChannelKey = 'gujero' | AutoUploadMarket;
+export type WorkspaceChannelKey = 'gujero' | 'smartstore' | AutoUploadMarket;
 export type AutoUploadBatchAction = AutoUploadAction | 'rotate';
 
 export interface ProductMarketMeta {
@@ -678,6 +705,7 @@ const VALID_AUTO_UPLOAD_MARKETS: ReadonlySet<string> = new Set<AutoUploadMarket>
 ]);
 const VALID_WORKSPACE_CHANNELS: ReadonlySet<string> = new Set<WorkspaceChannelKey>([
   'gujero',
+  'smartstore',
   'bunjang',
   'joongna',
   'fruits',

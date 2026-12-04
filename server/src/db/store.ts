@@ -422,6 +422,7 @@ function persistLocalDb(): void {
 
 const VALID_WORKSPACE_CHANNELS = new Set<WorkspaceChannelKey>([
   'gujero',
+  'smartstore',
   'bunjang',
   'joongna',
   'fruits',

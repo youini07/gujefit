@@ -276,7 +276,7 @@ export function ProductListPage({
     }
   };
 
-  // 5대 채널(구제로 · 번개장터 · 중고나라 · 후르츠 · 차란) 다중 업로드·삭제·순환·상단업·가격동기화 통합 핸들러
+  // 6대 채널(구제로 · 스마트스토어 · 번개장터 · 중고나라 · 후르츠 · 차란) 다중 업로드·삭제·순환·상단업·가격동기화 통합 핸들러
   const handleMultiChannelAction = useCallback(
     async (
       channels: WorkspaceChannelKey[],
@@ -310,7 +310,10 @@ export function ProductListPage({
       }
 
       const includeGujero = channels.includes('gujero');
-      const fourMarkets = channels.filter((ch): ch is AutoUploadMarket => ch !== 'gujero');
+      const includeSmartStore = channels.includes('smartstore');
+      const fourMarkets = channels.filter(
+        (ch): ch is AutoUploadMarket => ch !== 'gujero' && ch !== 'smartstore'
+      );
 
       // 4대 마켓이 포함된 작업에서 PC 헬퍼가 오프라인이면 await 없이 클릭 0ms 시점에 즉시 프로토콜을 발사합니다.
       if (fourMarkets.length > 0 && !skipHelperCheck) {
@@ -360,6 +363,37 @@ export function ProductListPage({
             }
           } catch (err: any) {
             errorParts.push(`구제로 (${err?.message || '처리 실패'})`);
+          }
+        }
+
+        if (includeSmartStore) {
+          try {
+            if (action === 'upload' || action === 'delete' || action === 'update_price') {
+              const endpoint =
+                action === 'upload'
+                  ? '/api/platforms/smartstore/upload'
+                  : action === 'delete'
+                    ? '/api/platforms/smartstore/delete'
+                    : '/api/platforms/smartstore/update-price';
+              const res = await apiFetch<{
+                uploadedIds?: number[]; deletedIds?: number[]; updatedIds?: number[]; skippedCount?: number;
+                failed?: Array<{ productCode: string; reason: string }>; message: string;
+              }>(endpoint, { method: 'POST', body: JSON.stringify({ productIds }) });
+              if (res.failed?.length) {
+                const reasons = res.failed.slice(0, 2).map((f) => `${f.productCode}: ${f.reason}`).join(', ');
+                const hasPartialSuccess =
+                  (res.uploadedIds?.length ?? 0) > 0 || (res.deletedIds?.length ?? 0) > 0 ||
+                  (res.updatedIds?.length ?? 0) > 0 || (res.skippedCount ?? 0) > 0;
+                if (hasPartialSuccess) summaryParts.push(`스마트스토어: ${res.message}`);
+                errorParts.push(`스마트스토어 실패 ${res.failed.length}건 (${reasons})`);
+              } else {
+                summaryParts.push(`스마트스토어: ${res.message}`);
+              }
+            } else {
+              summaryParts.push(`스마트스토어: ${actionLabel} 미지원(건너뜀)`);
+            }
+          } catch (err: any) {
+            errorParts.push(`스마트스토어 (${err?.message || '처리 실패'})`);
           }
         }
 
@@ -542,7 +576,7 @@ export function ProductListPage({
         {/* 데스크톱 세로 구분선 */}
         <span aria-hidden="true" className="hidden lg:block w-px h-5 bg-slate-200 shrink-0" />
 
-        {/* 5대 채널 업로드 상태 필터 */}
+        {/* 6대 채널 업로드 상태 필터 */}
         <div className="pt-2 border-t border-slate-100 lg:pt-0 lg:border-t-0 flex items-center gap-1.5 lg:shrink-0">
           <span className="hidden 2xl:inline text-xs font-bold text-slate-500 whitespace-nowrap shrink-0">
             업로드 상태
@@ -595,7 +629,7 @@ export function ProductListPage({
           </button>
         )}
 
-        {/* 우측 슬롯: 디렉토리 뷰는 중복 검색창을 숨기고 초기화 칩(잔류 시) + 5대 채널 토글 표시 */}
+        {/* 우측 슬롯: 디렉토리 뷰는 중복 검색창을 숨기고 초기화 칩(잔류 시) + 6대 채널 토글 표시 */}
         <div className="flex items-center gap-1.5 lg:ml-auto lg:shrink-0">
           {viewMode === 'directory' ? (
             <>
@@ -625,7 +659,7 @@ export function ProductListPage({
                 {hasRunningHelperJob && (
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
                 )}
-                <span>5대 채널 업로드</span>
+                <span>6대 채널 업로드</span>
                 {(selectedIds.size > 0 || hasEmptyDirectorySelection) && (
                   <span
                     className={
@@ -673,7 +707,7 @@ export function ProductListPage({
         </div>
       </div>
 
-      {/* 5대 채널 통합 업로드 · 삭제 · 진행률 바 */}
+      {/* 6대 채널 통합 업로드 · 삭제 · 진행률 바 */}
       <WorkspaceChannelBar
         products={activeChannelProducts}
         selectedIds={selectedIds}

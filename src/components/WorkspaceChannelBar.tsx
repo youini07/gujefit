@@ -38,6 +38,7 @@ export const WORKSPACE_CHANNELS: Array<{
   shortLabel: string;
 }> = [
   { key: 'gujero', label: '구제로', shortLabel: '구제로' },
+  { key: 'smartstore', label: '스마트스토어', shortLabel: '스스' },
   { key: 'bunjang', label: '번개장터', shortLabel: '번장' },
   { key: 'joongna', label: '중고나라', shortLabel: '중고' },
   { key: 'fruits', label: '후르츠', shortLabel: '후르츠' },
@@ -87,6 +88,7 @@ export function isProductRegisteredOnChannel(
   channel: WorkspaceChannelKey
 ): boolean {
   if (channel === 'gujero') return product.gujeroStatus === '등록완료';
+  if (channel === 'smartstore') return isActiveMarketPid(product.naverProductNo);
   const pidMap: Record<AutoUploadMarket, string | undefined> = {
     bunjang: product.bunjangPid,
     joongna: product.joongnaPid,
@@ -100,6 +102,8 @@ export function getProductChannelUrl(
   product: ProductItem,
   channel: WorkspaceChannelKey
 ): string | null {
+  // 스마트스토어의 naverProductNo는 원상품번호(originProductNo)이므로 단독 스토어 URL을 구성할 수 없어 null을 반환합니다.
+  if (channel === 'smartstore') return null;
   if (channel === 'bunjang' && isActiveMarketPid(product.bunjangPid)) {
     return `https://m.bunjang.co.kr/products/${encodeURIComponent(product.bunjangPid!.trim())}`;
   }
@@ -125,8 +129,8 @@ interface ProductChannelChipsProps {
 }
 
 /**
- * 테이블 뷰와 스튜디오 카드가 공유하는 상품별 5채널 인터랙티브 칩 바
- * - 미등록 클릭 시 즉시 업로드, 등록됨 클릭 시 뷰포트 고정 팝오버(상품 보기·상단업·가격동기화·순환 재등록·삭제)를 엽니다.
+ * 테이블 뷰와 스튜디오 카드가 공유하는 상품별 6채널 인터랙티브 칩 바
+ * - 미등록 클릭 시 즉시 업로드, 등록됨 클릭 시 뷰포트 고정 팝오버(채널별 지원 액션)를 엽니다.
  */
 export function ProductChannelChips({
   product,
@@ -200,13 +204,18 @@ export function ProductChannelChips({
   };
 
   const activeUrl = openMenu ? getProductChannelUrl(product, openMenu.channel) : null;
+  const showBump = Boolean(
+    openMenu && openMenu.channel !== 'gujero' && openMenu.channel !== 'smartstore'
+  );
+  const showUpdatePrice = Boolean(openMenu && openMenu.channel !== 'gujero');
+  const showRotate = Boolean(openMenu && openMenu.channel !== 'smartstore');
 
   return (
     <div
       ref={rootRef}
       className={
         fullWidthOnMobile
-          ? 'grid grid-cols-5 gap-1.5 w-full sm:w-auto sm:inline-flex sm:flex-wrap sm:items-center sm:gap-1'
+          ? 'grid grid-cols-3 gap-1.5 w-full sm:w-auto sm:inline-flex sm:flex-wrap sm:items-center sm:gap-1'
           : 'inline-flex flex-wrap items-center gap-1'
       }
     >
@@ -220,7 +229,7 @@ export function ProductChannelChips({
             onClick={(e) => handleChipClick(e, ch.key, registered)}
             title={registered ? `${ch.label} 등록완료 (클릭하여 관리)` : '클릭하여 즉시 업로드'}
             className={`${
-              fullWidthOnMobile ? 'h-8 sm:h-6 px-1 sm:px-2 justify-center' : 'h-6 px-2'
+              fullWidthOnMobile ? 'min-h-10 sm:min-h-0 sm:h-6 px-1.5 sm:px-2 justify-center' : 'h-6 px-2'
             } rounded-md border text-[11px] leading-none inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
               registered
                 ? 'bg-emerald-50 border-emerald-200 text-emerald-800 font-bold hover:bg-emerald-100'
@@ -262,37 +271,39 @@ export function ProductChannelChips({
               <span>{compact ? '상품 보기' : '바로가기'}</span>
             </a>
           )}
-          {openMenu.channel !== 'gujero' && (
-            <>
-              <button
-                type="button"
-                disabled={Boolean(busyChannel)}
-                onClick={() => runPopoverAction('bump')}
-                className="w-full px-3 py-2 text-left text-slate-700 hover:bg-slate-50 font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50 transition"
-              >
-                <ArrowUpCircle className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                <span>상단업</span>
-              </button>
-              <button
-                type="button"
-                disabled={Boolean(busyChannel)}
-                onClick={() => runPopoverAction('update_price')}
-                className="w-full px-3 py-2 text-left text-slate-700 hover:bg-slate-50 font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50 transition"
-              >
-                <RefreshCw className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                <span>가격동기화</span>
-              </button>
-            </>
+          {showBump && (
+            <button
+              type="button"
+              disabled={Boolean(busyChannel)}
+              onClick={() => runPopoverAction('bump')}
+              className="w-full px-3 py-2 text-left text-slate-700 hover:bg-slate-50 font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50 transition"
+            >
+              <ArrowUpCircle className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <span>상단업</span>
+            </button>
           )}
-          <button
-            type="button"
-            disabled={Boolean(busyChannel)}
-            onClick={() => runPopoverAction('rotate')}
-            className="w-full px-3 py-2 text-left text-slate-700 hover:bg-slate-50 font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50 transition"
-          >
-            <RotateCw className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-            <span>순환 재등록</span>
-          </button>
+          {showUpdatePrice && (
+            <button
+              type="button"
+              disabled={Boolean(busyChannel)}
+              onClick={() => runPopoverAction('update_price')}
+              className="w-full px-3 py-2 text-left text-slate-700 hover:bg-slate-50 font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50 transition"
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <span>가격동기화</span>
+            </button>
+          )}
+          {showRotate && (
+            <button
+              type="button"
+              disabled={Boolean(busyChannel)}
+              onClick={() => runPopoverAction('rotate')}
+              className="w-full px-3 py-2 text-left text-slate-700 hover:bg-slate-50 font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50 transition"
+            >
+              <RotateCw className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <span>순환 재등록</span>
+            </button>
+          )}
           <div className="my-1 border-t border-slate-100" />
           <button
             type="button"
@@ -330,7 +341,7 @@ interface WorkspaceChannelBarProps {
 }
 
 /**
- * 워크스페이스 상단 5대 채널 멀티선택 통합 컨트롤 바 + 실시간 PC 헬퍼 작업 진행 스트립
+ * 워크스페이스 상단 6대 채널 멀티선택 통합 컨트롤 바 + 실시간 PC 헬퍼 작업 진행 스트립
  */
 export function WorkspaceChannelBar({
   products,
@@ -380,8 +391,16 @@ export function WorkspaceChannelBar({
   const singleMeta = singleChannel
     ? WORKSPACE_CHANNELS.find((c) => c.key === singleChannel) || WORKSPACE_CHANNELS[0]
     : null;
-  const hasFourMarket = selectedChannels.some((ch) => ch !== 'gujero');
+  const hasFourMarket = selectedChannels.some((ch) => ch !== 'gujero' && ch !== 'smartstore');
+  const hasPriceSyncChannel = hasFourMarket || selectedChannels.includes('smartstore');
+  const hasRotateChannel = selectedChannels.some((ch) => ch !== 'smartstore');
   const includesFruits = selectedChannels.includes('fruits');
+
+  const meetsChannelMinPrice = (salePrice: number, ch: WorkspaceChannelKey) => {
+    if (ch === 'gujero') return salePrice > 0;
+    if (ch === 'smartstore') return salePrice >= 100;
+    return salePrice >= 1000;
+  };
 
   const handleToggleAll = () => {
     setMoreOpen(false);
@@ -414,7 +433,7 @@ export function WorkspaceChannelBar({
     return onsaleDoneProducts
       .filter((p) => {
         if (isProductRegisteredOnChannel(p, singleChannel)) return false;
-        return singleChannel === 'gujero' ? p.salePrice > 0 : p.salePrice >= 1000;
+        return meetsChannelMinPrice(p.salePrice, singleChannel);
       })
       .map((p) => p.id);
   }, [onsaleDoneProducts, singleChannel]);
@@ -424,8 +443,7 @@ export function WorkspaceChannelBar({
       .filter((p) =>
         selectedChannels.some(
           (ch) =>
-            !isProductRegisteredOnChannel(p, ch) &&
-            (ch === 'gujero' ? p.salePrice > 0 : p.salePrice >= 1000)
+            !isProductRegisteredOnChannel(p, ch) && meetsChannelMinPrice(p.salePrice, ch)
         )
       )
       .map((p) => p.id);
@@ -435,6 +453,7 @@ export function WorkspaceChannelBar({
   const channelRegisteredCounts = useMemo(() => {
     const counts: Record<WorkspaceChannelKey, number> = {
       gujero: 0,
+      smartstore: 0,
       bunjang: 0,
       joongna: 0,
       fruits: 0,
@@ -451,12 +470,22 @@ export function WorkspaceChannelBar({
   const dispatchAction = async (action: AutoUploadBatchAction) => {
     setMoreOpen(false);
     const effectiveChannels =
-      action === 'bump' || action === 'update_price'
-        ? selectedChannels.filter((ch) => ch !== 'gujero')
-        : selectedChannels;
+      action === 'bump'
+        ? selectedChannels.filter((ch) => ch !== 'gujero' && ch !== 'smartstore')
+        : action === 'update_price'
+          ? selectedChannels.filter((ch) => ch !== 'gujero')
+          : action === 'rotate'
+            ? selectedChannels.filter((ch) => ch !== 'smartstore')
+            : selectedChannels;
 
     if (effectiveChannels.length === 0) {
-      toast.info('번개장터·중고나라·후르츠·차란 중 1개 이상 선택해 주세요.');
+      if (action === 'bump') {
+        toast.info('번개장터·중고나라·후르츠·차란 중 1개 이상 선택해 주세요.');
+      } else if (action === 'update_price') {
+        toast.info('스마트스토어 또는 4대 마켓 중 1개 이상 선택해 주세요.');
+      } else if (action === 'rotate') {
+        toast.info('스마트스토어는 순환 재등록을 지원하지 않습니다. 다른 채널을 선택해 주세요.');
+      }
       return;
     }
 
@@ -579,13 +608,13 @@ export function WorkspaceChannelBar({
   return (
     <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs">
       {!collapsed && (
-        <div className="px-2.5 sm:px-3 py-2 flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-2 lg:gap-1.5">
-          {/* 좌측: 전체 + 5채널 다중 선택 토글 + 후르츠 모드 토글 (모바일 가로 스와이프 지원) */}
-          <div className="flex items-center gap-1.5 lg:gap-1 xl:gap-1.5 overflow-x-auto no-scrollbar pb-0.5 lg:flex-wrap lg:overflow-visible lg:pb-0">
+        <div className="px-2.5 py-2 flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-2 lg:gap-1.5">
+          {/* 좌측: 전체 + 6채널 다중 선택 토글 + 후르츠 모드 토글 (모바일 가로 스와이프 지원) */}
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5 lg:flex-wrap lg:overflow-visible lg:pb-0">
             <button
               type="button"
               onClick={handleToggleAll}
-              className={`min-h-9 sm:min-h-0 sm:h-8 px-2 rounded-lg text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer ${
+              className={`min-h-10 sm:min-h-0 sm:h-8 px-2 rounded-lg text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer ${
                 allSelected
                   ? 'bg-slate-900 text-white shadow-2xs'
                   : 'bg-slate-50 border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900'
@@ -602,7 +631,7 @@ export function WorkspaceChannelBar({
                   key={ch.key}
                   type="button"
                   onClick={() => handleToggleChannel(ch.key)}
-                  className={`min-h-9 sm:min-h-0 sm:h-8 px-2 rounded-lg text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer ${
+                  className={`min-h-10 sm:min-h-0 sm:h-8 px-2 rounded-lg text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer ${
                     isSelected
                       ? 'bg-slate-900 text-white shadow-2xs'
                       : 'bg-slate-50 border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900'
@@ -624,7 +653,7 @@ export function WorkspaceChannelBar({
             })}
 
             {includesFruits && (
-              <div className="min-h-9 sm:min-h-0 sm:h-8 inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 ml-0.5 shrink-0">
+              <div className="min-h-10 sm:min-h-0 sm:h-8 inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 ml-0.5 shrink-0">
                 {(
                   [
                     { key: 'web', label: '웹' },
@@ -649,11 +678,11 @@ export function WorkspaceChannelBar({
           </div>
 
           {/* 우측: 대상 건수 · 업로드/삭제/더보기 · PC 헬퍼 상태 칩 (모바일 2줄 균등 정렬 / 데스크톱 1줄 유지) */}
-          <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:gap-1.5">
+          <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:gap-1">
             <div className="flex items-center justify-between gap-2 lg:contents">
               <span
                 title={targetBadgeText}
-                className={`h-8 px-2 rounded-lg text-xs font-bold border inline-flex items-center min-w-0 lg:max-w-[240px] tabular-nums lg:shrink-0 lg:order-1 ${
+                className={`h-8 px-2 rounded-lg text-xs font-bold border inline-flex items-center min-w-0 lg:max-w-[196px] xl:max-w-[224px] tabular-nums lg:shrink-0 lg:order-1 ${
                   selectedIds.size > 0
                     ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
                     : hasEmptySelection
@@ -679,7 +708,7 @@ export function WorkspaceChannelBar({
                     connected ? 'bg-emerald-500' : 'bg-slate-300'
                   }`}
                 />
-                <span className="max-w-[116px] xl:max-w-[140px] truncate">
+                <span className="max-w-[104px] xl:max-w-[128px] truncate">
                   {connected ? `헬퍼 연결됨 (${helperStatus?.pcName || '내 PC'})` : '헬퍼 설정'}
                 </span>
               </button>
@@ -690,7 +719,7 @@ export function WorkspaceChannelBar({
                 type="button"
                 disabled={Boolean(busyChannel)}
                 onClick={() => void dispatchAction('upload')}
-                className="w-full lg:w-auto h-9 lg:h-8 px-2 sm:px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-55 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap min-w-0 lg:shrink-0 transition cursor-pointer lg:order-2"
+                className="w-full lg:w-auto min-h-10 lg:min-h-0 lg:h-8 px-2 sm:px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-55 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap min-w-0 lg:shrink-0 transition cursor-pointer lg:order-2"
               >
                 <Upload className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                 <span className="truncate">{uploadLabel}</span>
@@ -700,7 +729,7 @@ export function WorkspaceChannelBar({
                 type="button"
                 disabled={Boolean(busyChannel)}
                 onClick={() => void dispatchAction('delete')}
-                className="w-full lg:w-auto h-9 lg:h-8 px-2 rounded-lg border border-rose-200 bg-white text-rose-700 hover:bg-rose-50 disabled:opacity-55 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap min-w-0 lg:shrink-0 transition cursor-pointer lg:order-3"
+                className="w-full lg:w-auto min-h-10 lg:min-h-0 lg:h-8 px-2 rounded-lg border border-rose-200 bg-white text-rose-700 hover:bg-rose-50 disabled:opacity-55 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap min-w-0 lg:shrink-0 transition cursor-pointer lg:order-3"
               >
                 <Trash2 className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">{deleteLabel}</span>
@@ -718,7 +747,7 @@ export function WorkspaceChannelBar({
                     }
                     setMoreOpen((v) => !v);
                   }}
-                  className="h-9 lg:h-8 px-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-55 text-slate-700 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
+                  className="min-h-10 lg:min-h-0 lg:h-8 px-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-55 text-slate-700 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
                 >
                   <span>더보기</span>
                   <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
@@ -729,33 +758,35 @@ export function WorkspaceChannelBar({
                       moreAlignLeft ? 'left-0 sm:left-auto sm:right-0' : 'right-0 sm:right-0'
                     } mt-1.5 w-52 max-w-[calc(100vw-2rem)] rounded-xl bg-white border border-slate-200 shadow-lg py-1 z-30 text-xs`}
                   >
-                    <button
-                      type="button"
-                      onClick={() => void dispatchAction('rotate')}
-                      className="w-full px-3 py-2.5 sm:py-2 text-left text-slate-700 hover:bg-slate-50 font-bold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer"
-                    >
-                      <RotateCw className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                      <span>순환 재업로드 (삭제→재등록)</span>
-                    </button>
+                    {hasRotateChannel && (
+                      <button
+                        type="button"
+                        onClick={() => void dispatchAction('rotate')}
+                        className="w-full px-3 py-2.5 sm:py-2 text-left text-slate-700 hover:bg-slate-50 font-bold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer"
+                      >
+                        <RotateCw className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                        <span>순환 재업로드 (삭제→재등록)</span>
+                      </button>
+                    )}
                     {hasFourMarket && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => void dispatchAction('bump')}
-                          className="w-full px-3 py-2.5 sm:py-2 text-left text-slate-700 hover:bg-slate-50 font-bold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer"
-                        >
-                          <ArrowUpCircle className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                          <span>상단업 (끌어올리기)</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void dispatchAction('update_price')}
-                          className="w-full px-3 py-2.5 sm:py-2 text-left text-slate-700 hover:bg-slate-50 font-bold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer"
-                        >
-                          <RefreshCw className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                          <span>판매가 동기화</span>
-                        </button>
-                      </>
+                      <button
+                        type="button"
+                        onClick={() => void dispatchAction('bump')}
+                        className="w-full px-3 py-2.5 sm:py-2 text-left text-slate-700 hover:bg-slate-50 font-bold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer"
+                      >
+                        <ArrowUpCircle className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                        <span>상단업 (끌어올리기)</span>
+                      </button>
+                    )}
+                    {hasPriceSyncChannel && (
+                      <button
+                        type="button"
+                        onClick={() => void dispatchAction('update_price')}
+                        className="w-full px-3 py-2.5 sm:py-2 text-left text-slate-700 hover:bg-slate-50 font-bold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                        <span>판매가 동기화</span>
+                      </button>
                     )}
                     <div className="my-1 border-t border-slate-100" />
                     <button

@@ -31,26 +31,32 @@ export const naverSmartStoreAdapter: PlatformUploadAdapter = {
   platformKey: 'naver_smartstore',
   displayName: '네이버 스마트스토어 (커머스 API)',
   checkConnectionReady(config) {
-    const hasKeys = Boolean(config.credentials?.clientId);
+    const hasKeys = Boolean(
+      config.credentials?.clientId &&
+        (config.credentials?.hasClientSecret || config.credentials?.clientSecretEnc)
+    );
     if (hasKeys) {
       return {
         ready: true,
         mode: 'credentials_saved',
         message:
-          '애플리케이션 ID 및 기본 배송 설정이 저장되었습니다. B2B 솔루션 연동 활성화 즉시 원클릭 자동 등록이 작동합니다.',
+          '네이버 커머스API 인증 정보(Client ID · Client Secret)가 저장되었습니다. 원클릭 상품 등록·가격 동기화·삭제를 바로 실행할 수 있습니다.',
       };
     }
     return {
       ready: false,
       mode: 'b2b_pending',
       message:
-        '현재 스마트스토어 대량등록 엑셀(.xlsx) 내보내기를 즉시 이용하실 수 있으며, API 자동 업로드는 추후 연동 개통 예정입니다.',
+        '네이버 커머스API 애플리케이션 ID와 시크릿을 등록하면 1클릭 자동 업로드·가격 동기화·판매완료 교차 삭제를 바로 이용하실 수 있습니다.',
     };
   },
-  async uploadBatch(_config, products) {
+  async uploadBatch(config, products) {
+    const check = this.checkConnectionReady(config);
     return {
-      supportedNow: false,
-      message: `선택하신 ${products.length}개 상품은 현재 [네이버 스마트스토어 엑셀 다운로드]로 일괄 등록하실 수 있습니다. API 직통 업로드는 추후 B2B 솔루션 연결 시 즉시 활성화됩니다.`,
+      supportedNow: check.ready,
+      message: check.ready
+        ? `네이버 스마트스토어 커머스API 직통 연동이 준비되어 있습니다. 대상 상품 ${products.length}개를 바로 업로드할 수 있습니다.`
+        : `선택하신 ${products.length}개 상품은 엑셀(.xlsx)로 내보내거나, 스마트스토어 API 키를 등록해 1클릭 직통 업로드할 수 있습니다.`,
     };
   },
 };

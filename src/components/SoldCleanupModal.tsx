@@ -12,7 +12,7 @@ import { PcHelperLaunchModal } from './PcHelperLaunchModal';
 import { isProductRegisteredOnChannel, WORKSPACE_CHANNELS } from './WorkspaceChannelBar';
 import { useToast } from './ToastContext';
 
-type SoldOriginKey = WorkspaceChannelKey | 'smartstore_cafe24' | 'other';
+type SoldOriginKey = WorkspaceChannelKey | 'cafe24' | 'other';
 
 const SOLD_ORIGIN_OPTIONS: Array<{
   key: SoldOriginKey;
@@ -20,11 +20,12 @@ const SOLD_ORIGIN_OPTIONS: Array<{
   salePlatform: string;
 }> = [
   { key: 'gujero', label: '구제로', salePlatform: '구제로' },
+  { key: 'smartstore', label: '스마트스토어', salePlatform: '스마트스토어' },
   { key: 'bunjang', label: '번개장터', salePlatform: '번개장터' },
   { key: 'joongna', label: '중고나라', salePlatform: '중고나라' },
   { key: 'fruits', label: '후르츠', salePlatform: '후르츠' },
   { key: 'charan', label: '차란', salePlatform: '차란' },
-  { key: 'smartstore_cafe24', label: '스마트스토어·카페24', salePlatform: '스마트스토어·카페24' },
+  { key: 'cafe24', label: '카페24', salePlatform: '카페24' },
   { key: 'other', label: '오프라인·기타', salePlatform: '오프라인·기타' },
 ];
 
@@ -32,6 +33,7 @@ interface SoldCleanupResponse {
   success: boolean;
   product: ProductItem;
   gujeroDeleted: boolean;
+  smartstoreDeleted?: boolean;
   queuedDeleteMarkets: AutoUploadMarket[];
   skippedChannels: string[];
   failedChannels?: string[];
@@ -135,10 +137,10 @@ export function SoldCleanupModal({
   const checkedList = checkedChannelsOrdered.map((ch) => ch.key);
   const checkedTargetNames = checkedChannelsOrdered.map((ch) => ch.label).join(' · ');
   const soldOriginMeta =
-    SOLD_ORIGIN_OPTIONS.find((opt) => opt.key === soldOrigin) || SOLD_ORIGIN_OPTIONS[1];
-  const hasFourMarketDelete = checkedList.some((ch) => ch !== 'gujero');
+    SOLD_ORIGIN_OPTIONS.find((opt) => opt.key === soldOrigin) || SOLD_ORIGIN_OPTIONS[2];
+  const hasFourMarketDelete = checkedList.some((ch) => ch !== 'gujero' && ch !== 'smartstore');
   const fourMarketDeleteNames = checkedChannelsOrdered
-    .filter((ch) => ch.key !== 'gujero')
+    .filter((ch) => ch.key !== 'gujero' && ch.key !== 'smartstore')
     .map((ch) => ch.label)
     .join(' · ');
 
@@ -146,7 +148,7 @@ export function SoldCleanupModal({
     if (submitting) return;
     const soldChannelKey: WorkspaceChannelKey | 'other' | undefined = effectiveCleanupOnly
       ? undefined
-      : soldOrigin === 'smartstore_cafe24' || soldOrigin === 'other'
+      : soldOrigin === 'cafe24' || soldOrigin === 'other'
         ? 'other'
         : soldOrigin;
 
@@ -168,6 +170,7 @@ export function SoldCleanupModal({
 
       const extraNotes: string[] = [];
       if (res.gujeroDeleted) extraNotes.push('구제로 즉시 삭제');
+      if (res.smartstoreDeleted) extraNotes.push('스마트스토어 즉시 삭제');
       if (res.queuedDeleteMarkets?.length) {
         const names = res.queuedDeleteMarkets
           .map((m) => WORKSPACE_CHANNELS.find((c) => c.key === m)?.label || m)
@@ -308,7 +311,7 @@ export function SoldCleanupModal({
                 {SOLD_ORIGIN_OPTIONS.map((opt) => {
                   const isSelected = soldOrigin === opt.key;
                   const isReg =
-                    opt.key !== 'smartstore_cafe24' &&
+                    opt.key !== 'cafe24' &&
                     opt.key !== 'other' &&
                     registeredKeySet.has(opt.key);
                   return (

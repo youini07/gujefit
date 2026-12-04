@@ -29,9 +29,16 @@ import {
   deleteProductsFromGujero,
   syncProductChangeToGujero,
 } from '../services/platforms/gujeroService.js';
+import {
+  deleteProductsFromSmartStore,
+  syncProductChangeToSmartStore,
+} from '../services/platforms/naverSmartStoreService.js';
 import { enqueueMarketHelperJob } from './pcHelperRoutes.js';
 import { parseFolderIdInput, sendFolderError } from './folderRoutes.js';
-import { isActiveMarketplacePid } from '../../../shared/autoUploadPayload.js';
+import {
+  formatDeletedMarketplacePid,
+  isActiveMarketplacePid,
+} from '../../../shared/autoUploadPayload.js';
 import { parseSafeKrwInteger } from '../../../shared/priceUtils.js';
 import type {
   AutoUploadMarket,
@@ -628,7 +635,13 @@ productRouter.put('/:id', requireAuth, async (req: AuthenticatedRequest, res) =>
     if (req.body?.styleCode !== undefined) {
       patch.styleCode = String(req.body.styleCode ?? '').trim().slice(0, 100);
     }
-    for (const pidKey of ['bunjangPid', 'joongnaPid', 'fruitsPid', 'charanPid'] as const) {
+    for (const pidKey of [
+      'naverProductNo',
+      'bunjangPid',
+      'joongnaPid',
+      'fruitsPid',
+      'charanPid',
+    ] as const) {
       if (req.body?.[pidKey] !== undefined) {
         patch[pidKey] = String(req.body[pidKey] ?? '').trim().slice(0, 100);
       }
@@ -667,7 +680,7 @@ productRouter.put('/:id', requireAuth, async (req: AuthenticatedRequest, res) =>
       await dbStore.removeShippingOrderByProduct(userId, updated.id);
     }
 
-    // 구제로 등록 상품의 가격 또는 품절 상태가 바뀐 경우 실시간 구제로 동기화 호출
+    // 구제로 · 스마트스토어 등록 상품의 가격 또는 품절 상태가 바뀐 경우 실시간 동기화 호출
     if (prev.salePrice !== updated.salePrice || prev.status !== updated.status) {
       const user = await dbStore.findUserById(userId);
       if (user) {
@@ -675,6 +688,20 @@ productRouter.put('/:id', requireAuth, async (req: AuthenticatedRequest, res) =>
           user: { ...user },
           product: updated,
         });
+      }
+      if (isActiveMarketplacePid(updated.naverProductNo)) {
+        const connections = await dbStore.getPlatformConnections(userId);
+        const naverConn = connections.find((c) => c.platform === 'naver_smartstore');
+        if (
+          naverConn?.isEnabled &&
+          naverConn.credentials?.clientId &&
+          naverConn.credentials?.clientSecretEnc
+        ) {
+          void syncProductChangeToSmartStore({
+            connection: naverConn,
+            product: updated,
+          });
+        }
       }
     }
 
@@ -686,6 +713,7 @@ productRouter.put('/:id', requireAuth, async (req: AuthenticatedRequest, res) =>
 
 const VALID_WORKSPACE_CHANNELS = new Set<WorkspaceChannelKey>([
   'gujero',
+  'smartstore',
   'bunjang',
   'joongna',
   'fruits',
@@ -694,6 +722,7 @@ const VALID_WORKSPACE_CHANNELS = new Set<WorkspaceChannelKey>([
 
 const WORKSPACE_CHANNEL_LABELS: Record<WorkspaceChannelKey, string> = {
   gujero: '구제로',
+  smartstore: '스마트스토어',
   bunjang: '번개장터',
   joongna: '중고나라',
   fruits: '후르츠패밀리',
@@ -780,6 +809,7 @@ productRouter.post(
       }
 
       let gujeroDeleted = false;
+      let smartstoreDeleted = false;
       const queuedDeleteMarkets: AutoUploadMarket[] = [];
       const skippedChannels: WorkspaceChannelKey[] = [];
       const failedChannels: WorkspaceChannelKey[] = [];
@@ -820,9 +850,59 @@ productRouter.post(
         });
       }
 
+      // 3-2. 스마트스토어 처리: 삭제 요청 시 즉시 삭제, 판매처이거나 삭제 미선택 + 신규 판매완료 시 품절(재고 0) 동기화
+      if (deleteSet.has('smartstore')) {
+        if (isActiveMarketplacePid(currentProduct.naverProductNo)) {
+          const connections = await dbStore.getPlatformConnections(userId);
+          const naverConn = connections.find((c) => c.platform === 'naver_smartstore');
+          if (naverConn?.credentials?.clientId && naverConn?.credentials?.clientSecretEnc) {
+            const delRes = await deleteProductsFromSmartStore({
+              connection: naverConn,
+              products: [currentProduct],
+            });
+            if (delRes.success && delRes.deletedIds.includes(currentProduct.id)) {
+              await dbStore.updateProduct(userId, productId, {
+                naverProductNo: formatDeletedMarketplacePid(currentProduct.naverProductNo),
+              });
+              smartstoreDeleted = true;
+            } else {
+              failedChannels.push('smartstore');
+              skippedDetails.push(
+                `스마트스토어: ${delRes.error || delRes.message || '삭제 연동 실패'}`
+              );
+            }
+          } else {
+            failedChannels.push('smartstore');
+            skippedDetails.push(
+              '스마트스토어: API 인증 정보(Client ID/Secret)가 설정되지 않았습니다.'
+            );
+          }
+        } else {
+          skippedChannels.push('smartstore');
+          skippedDetails.push('스마트스토어: 현재 미등록/삭제 상태');
+        }
+      } else if (
+        !cleanupOnly &&
+        prev.status !== 'sold' &&
+        isActiveMarketplacePid(currentProduct.naverProductNo)
+      ) {
+        const connections = await dbStore.getPlatformConnections(userId);
+        const naverConn = connections.find((c) => c.platform === 'naver_smartstore');
+        if (
+          naverConn?.isEnabled &&
+          naverConn.credentials?.clientId &&
+          naverConn.credentials?.clientSecretEnc
+        ) {
+          void syncProductChangeToSmartStore({
+            connection: naverConn,
+            product: currentProduct,
+          });
+        }
+      }
+
       // 4. 4대 오픈마켓 처리: 활성 PID가 있는 마켓만 PC 헬퍼 삭제 큐에 등록
       for (const ch of deleteChannels) {
-        if (ch === 'gujero') continue;
+        if (ch === 'gujero' || ch === 'smartstore') continue;
         const market = ch as AutoUploadMarket;
         const pidField = PID_FIELD_BY_AUTO_MARKET[market];
         if (!isActiveMarketplacePid(currentProduct[pidField])) {
@@ -856,6 +936,9 @@ productRouter.post(
       if (gujeroDeleted) {
         summaryParts.push('구제로 즉시 삭제');
       }
+      if (smartstoreDeleted) {
+        summaryParts.push('스마트스토어 즉시 삭제');
+      }
       if (queuedDeleteMarkets.length > 0) {
         const labels = queuedDeleteMarkets.map((m) => WORKSPACE_CHANNEL_LABELS[m]).join('·');
         summaryParts.push(`${labels} 삭제 큐 등록`);
@@ -877,6 +960,7 @@ productRouter.post(
         success: true,
         product: freshProduct,
         gujeroDeleted,
+        smartstoreDeleted,
         queuedDeleteMarkets,
         skippedChannels,
         failedChannels,

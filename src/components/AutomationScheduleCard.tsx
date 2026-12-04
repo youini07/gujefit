@@ -67,7 +67,7 @@ const EMPTY_STALE_SUMMARY: AutomationApiResponse['staleSummary'] = {
   staleDays: 14,
   totalStalePairs: 0,
   uniqueStaleProductCount: 0,
-  byChannel: { gujero: 0, bunjang: 0, joongna: 0, fruits: 0, charan: 0 },
+  byChannel: { gujero: 0, smartstore: 0, bunjang: 0, joongna: 0, fruits: 0, charan: 0 },
   preview: [],
 };
 
@@ -512,7 +512,7 @@ export function AutomationScheduleCard() {
         <div className="space-y-1.5">
           <div className="text-[11px] font-bold text-slate-700">대상 5대 채널 (현재 경과 건수)</div>
           <div className="flex flex-wrap items-center gap-1.5">
-            {WORKSPACE_CHANNELS.map((ch) => {
+            {WORKSPACE_CHANNELS.filter((ch) => ch.key !== 'smartstore').map((ch) => {
               const selected = config.staleRotation.markets.includes(ch.key);
               const staleCnt = staleSummary.byChannel[ch.key] || 0;
               return (

@@ -550,14 +550,15 @@ export function DirectoryView({
           },
           setActive: () => {
             const targetId = resolveFolderTarget(location, selected);
-            if (targetId === null) return;
+            const nextId = targetId !== null && targetId !== activeFolderId ? targetId : null;
+            if (nextId === activeFolderId) return;
             void (async () => {
               try {
-                await setActiveFolder(targetId);
-                setActiveFolderIdLocal(targetId);
+                await setActiveFolder(nextId);
+                setActiveFolderIdLocal(nextId);
                 toast.success(
-                  `작업 폴더를 '${formatFolderPathLabel(folders, targetId)}'(으)로 지정했습니다.`,
-                  '새 상품 등록 시 이 폴더에 자동 저장됩니다.'
+                  nextId !== null ? `작업 폴더를 '${formatFolderPathLabel(folders, nextId)}'(으)로 지정했습니다.` : '작업 폴더 지정을 해제했습니다.',
+                  nextId !== null ? '새 상품 등록 시 이 폴더에 자동 저장됩니다.' : '새 상품 등록 시 미분류(기본)로 저장됩니다.'
                 );
                 await reloadFoldersAndCatalog();
               } catch (err: any) {

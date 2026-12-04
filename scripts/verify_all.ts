@@ -1,10 +1,19 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import bcrypt from 'bcryptjs';
 import * as XLSX from 'xlsx';
 import { Jimp } from 'jimp';
 import { createServerApp } from '../server/src/index.js';
 import { buildGujeroCandidateMasterCodes } from '../server/src/services/platforms/gujeroService.js';
+import {
+  buildNaverClientSecretSign,
+  buildSmartStoreOriginProductPayload,
+  decryptSmartStoreSecret,
+  encryptSmartStoreSecret,
+  maskSmartStoreSecret,
+  normalizeImageForNaver,
+} from '../server/src/services/platforms/naverSmartStoreService.js';
 import { buildNormalizedMarketPayload } from '../shared/autoUploadPayload.js';
 import {
   computeSafeGujeroDiscountedPrice,
@@ -199,7 +208,7 @@ async function main() {
     console.log('   ✅ 구제로 자동 업로드 검증 및 쇼핑몰 API 어댑터 상태 통과');
 
     console.log('🔍 [6/6] 판매완료 전환 -> 구매자 배송지 -> 5대 택배사(한진 무헤더 0패딩 포함) 엑셀 검증...');
-    await fetch(`${baseUrl}/api/products/${productId}`, {
+    const soldRes = await fetch(`${baseUrl}/api/products/${productId}`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
@@ -207,6 +216,8 @@ async function main() {
       },
       body: JSON.stringify({ status: 'sold', salePlatform: '번개장터' }),
     });
+    assert.equal(soldRes.status, 200);
+    await soldRes.text();
 
     const ordersRes = await fetch(`${baseUrl}/api/shipping/orders`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -215,7 +226,7 @@ async function main() {
     assert.equal(ordersJson.orders.length, 1);
     const orderId = ordersJson.orders[0].id;
 
-    await fetch(`${baseUrl}/api/shipping/orders/${orderId}`, {
+    const orderUpdateRes = await fetch(`${baseUrl}/api/shipping/orders/${orderId}`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
@@ -231,6 +242,8 @@ async function main() {
         trackingNumber: '412345678901',
       }),
     });
+    assert.equal(orderUpdateRes.status, 200);
+    await orderUpdateRes.text();
 
     const hanjinRes = await fetch(`${baseUrl}/api/shipping/export-courier`, {
       method: 'POST',
@@ -254,6 +267,10 @@ async function main() {
     await verifySoldCleanupIntegrity(baseUrl, token, sampleBuf.toString('base64'));
     console.log('   ✅ 삭제 전용 페이로드 · 구제로 codeHistory 후보 · 판매처 강제 보호 · 인플라이트 삭제 중복 차단 통과');
 
+    console.log('🔍 [6++/6] 네이버 스마트스토어 커머스API 무결성(시크릿 암호화/비노출 · Bcrypt 전자서명 · 페이로드/고시 · 아웃바운드 IP) 검증...');
+    await verifyNaverSmartStoreIntegrity(baseUrl, token);
+    console.log('   ✅ AES-256-GCM 왕복 암복호화 · Bcrypt 서명 · WEAR/SHOES/BAG/FASHION_ITEMS 고시 · 시크릿 비노출 · IP 조회 통과');
+
     // 프로덕션 정적 번들(/ 및 /m 모바일 PWA 라우트) 응답 검증
     const rootHtmlRes = await fetch(`${baseUrl}/`, { headers: { Connection: 'close' } });
     assert.equal(rootHtmlRes.status, 200);
@@ -264,6 +281,13 @@ async function main() {
     console.log('   ✅ PC 웹 스튜디오(/) 및 QR 모바일 웹앱(/m) 정적 라우팅 검증 통과');
     console.log('\n🎉 모든 자체 통합 검증을 에러 0건으로 완벽히 통과했습니다!');
   } finally {
+    try {
+      const undiciDispatcher = (globalThis as any)[Symbol.for('undici.globalDispatcher.1')];
+      if (typeof undiciDispatcher?.close === 'function') {
+        await undiciDispatcher.close();
+      }
+    } catch {}
+    server.closeIdleConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     try {
       const localDbFile = path.resolve(process.cwd(), 'data', 'gujefit_local_db.json');
@@ -271,11 +295,26 @@ async function main() {
     } catch {}
     try {
       const uploadsTestDir = path.resolve(process.cwd(), 'uploads', 'products');
-      if (fs.existsSync(uploadsTestDir)) {
-        fs.rmSync(uploadsTestDir, { recursive: true, force: true });
-      }
+      removeDirRecursivelySafe(uploadsTestDir);
     } catch {}
   }
+}
+
+/**
+ * Windows Node 24 + OneDrive 환경에서 `fs.rmSync({ recursive: true })`가 네이티브 크래시(-1073740791)를
+ * 일으키는 회귀를 우회하기 위해 순수 재귀 `unlinkSync` + `rmdirSync`로 임시 테스트 디렉터리를 정리합니다.
+ */
+function removeDirRecursivelySafe(targetDir: string): void {
+  if (!fs.existsSync(targetDir)) return;
+  for (const entry of fs.readdirSync(targetDir, { withFileTypes: true })) {
+    const fullPath = path.join(targetDir, entry.name);
+    if (entry.isDirectory()) {
+      removeDirRecursivelySafe(fullPath);
+    } else {
+      fs.unlinkSync(fullPath);
+    }
+  }
+  fs.rmdirSync(targetDir);
 }
 
 main().catch((err) => {
@@ -533,6 +572,7 @@ async function verifySoldCleanupIntegrity(
     }),
   });
   assert.equal(patchRes.status, 200, '삭제 테스트 상품 PID/0원 설정 실패');
+  await patchRes.text();
 
   // 1차 호출: 번개장터 판매완료 + deleteChannels에 ['bunjang', 'joongna'] 전달 -> bunjang 강제 제외, joongna만 삭제 큐 등록
   const cleanup1Res = await fetch(`${baseUrl}/api/products/${soldTestId}/mark-sold-and-cleanup`, {
@@ -584,4 +624,327 @@ async function verifySoldCleanupIntegrity(
       cleanup2Json.skippedDetails.some((detail: string) => detail.includes('중복 차단')),
     `skippedDetails에 중복 차단 사유가 없습니다: ${JSON.stringify(cleanup2Json)}`
   );
+  assert.equal(
+    cleanup1Json.smartstoreDeleted,
+    false,
+    'mark-sold-and-cleanup 응답에 smartstoreDeleted 필드가 포함되어야 합니다.'
+  );
+}
+
+/**
+ * 네이버 스마트스토어 커머스API 백엔드 무결성 및 시크릿 보안 회귀 검증
+ * 1) AES-256-GCM 암호화/복호화 왕복 일치 및 시크릿 마스킹
+ * 2) Bcrypt 전자서명(buildNaverClientSecretSign) Base64/해시 유효성
+ * 3) 원상품 페이로드 빌더(WEAR/SHOES/BAG/FASHION_ITEMS, OLD/NEW, 10원 반올림, 출고지/반품지/묶음그룹)
+ * 4) PUT/GET /api/platforms/connections 시크릿 암호문·평문 완전 비노출 및 빈 시크릿 저장 시 기존 시크릿 보존
+ * 5) GET /api/platforms/outbound-ip 정상 응답
+ */
+async function verifyNaverSmartStoreIntegrity(baseUrl: string, token: string): Promise<void> {
+  // 1) AES-256-GCM 암복호화 및 마스킹
+  const testPlainSecret = bcrypt.genSaltSync(10);
+  const encrypted = encryptSmartStoreSecret(testPlainSecret);
+  assert.ok(encrypted.startsWith('v1:'), `암호문 포맷 오류: ${encrypted}`);
+  assert.notEqual(encrypted, testPlainSecret, '시크릿이 평문 그대로 반환되었습니다.');
+  assert.equal(
+    decryptSmartStoreSecret(encrypted),
+    testPlainSecret,
+    'AES-256-GCM 왕복 복호화 불일치'
+  );
+  assert.equal(
+    maskSmartStoreSecret(testPlainSecret),
+    `••••••••${testPlainSecret.slice(-4)}`,
+    '긴 시크릿 끝 4자리 마스킹 실패'
+  );
+  assert.equal(maskSmartStoreSecret('1234'), '••••••••', '짧은 시크릿 전체 마스킹 실패');
+
+  // 2) Bcrypt 전자서명 검증
+  const testClientId = 'test_naver_client_id_01';
+  const ts = 1733290000000;
+  const signB64 = buildNaverClientSecretSign(testClientId, testPlainSecret, ts);
+  const decodedHash = Buffer.from(signB64, 'base64').toString('utf-8');
+  assert.ok(
+    decodedHash.startsWith('$2a$') || decodedHash.startsWith('$2b$'),
+    `유효한 Bcrypt 해시가 아닙니다: ${decodedHash}`
+  );
+  assert.equal(
+    bcrypt.compareSync(`${testClientId}_${ts}`, decodedHash),
+    true,
+    '전자서명 Bcrypt 해시 일치 검증 실패'
+  );
+
+  // 3) 원상품 페이로드 빌더 검증 (WEAR / SHOES / BAG / FASHION_ITEMS, OLD / NEW, 10원 반올림, 배송/주소록/묶음그룹)
+  const baseProd: ProductItem = {
+    id: 777,
+    userId: 1,
+    username: 'tester',
+    productCode: 'A101',
+    includeCodeInTitle: true,
+    seqNum: 77,
+    analysisStatus: 'done',
+    status: 'onsale',
+    gender: '남성',
+    targetGroup: '남성',
+    color: '네이비',
+    material: '면 100%',
+    brand: 'POLO',
+    styleCode: 'PL-001',
+    authenticity: '정품',
+    category: '아우터 > 자켓',
+    productName: '폴로 *코튼? "빈티지" <자켓>',
+    size: '105',
+    realSize: '60,71',
+    condition: '사용감 적음',
+    defect: '',
+    originalPrice: 120000,
+    salePrice: 49004,
+    shortDescription: '깔끔한 자켓',
+    marketDescription: '빈티지 폴로 자켓입니다.',
+    snsCaption: '',
+    hashtags: '#폴로 #빈티지자켓 #아메카지',
+    style: '',
+    season: 'fw',
+    nameEN: '',
+    nameTH: '',
+    descEN: '',
+    descTH: '',
+    images: [
+      { id: 'img1', url: 'https://img.gujefit.com/sample/1.jpg', role: 'original', label: '원본1' },
+    ],
+    thumbnailUrl: 'https://img.gujefit.com/sample/1.jpg',
+    gujeroStatus: '',
+    naverProductNo: '',
+    cafe24ProductNo: '',
+    bunjangExportedAt: '',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+
+  const wearPayload = buildSmartStoreOriginProductPayload({
+    product: baseProd,
+    credentials: {
+      shippingFee: 3500,
+      returnDeliveryFee: 4000,
+      exchangeDeliveryFee: 8000,
+      releaseAddressNo: 1000123,
+      returnAddressNo: 1000456,
+      deliveryFeeBundleGroupId: 55501,
+      afterServiceTel: '010-1234-5678',
+      naverShoppingRegistration: true,
+    },
+    naverImageUrls: ['https://shop-phinf.pstatic.net/sample/1.jpg'],
+  });
+  assert.equal(wearPayload.originProduct.saleType, 'OLD', '빈티지 상품 saleType은 OLD여야 합니다.');
+  assert.equal(wearPayload.originProduct.salePrice, 49000, '판매가 10원 단위 반올림 실패(49004→49000)');
+  assert.ok(!/[\\*?"<>]/.test(wearPayload.originProduct.name), '금지 특수문자 정제 실패');
+  assert.ok(wearPayload.originProduct.name.includes('(No-A101)'), '상품명 관리품번 부착 누락');
+  assert.equal(
+    wearPayload.originProduct.detailAttribute.productInfoProvidedNotice
+      .productInfoProvidedNoticeType,
+    'WEAR',
+    '의류 카테고리 고시 유형은 WEAR여야 합니다.'
+  );
+  assert.equal(
+    wearPayload.originProduct.detailAttribute.productInfoProvidedNotice.wear.packDateText,
+    '상세설명 참조',
+    'WEAR 고시 공식 필드 packDateText 누락'
+  );
+  assert.ok(
+    wearPayload.originProduct.detailAttribute.productInfoProvidedNotice.wear.afterServiceDirector,
+    'WEAR 고시 공식 필드 afterServiceDirector 누락'
+  );
+  assert.equal(
+    'afterServiceManager' in wearPayload.originProduct.detailAttribute.productInfoProvidedNotice.wear,
+    false,
+    'WEAR 고시에 비표준 중복 별칭 afterServiceManager가 포함되면 안 됩니다.'
+  );
+  assert.equal(
+    'yearMonth' in wearPayload.originProduct.detailAttribute.productInfoProvidedNotice.wear,
+    false,
+    'WEAR 고시에 비표준 중복 별칭 yearMonth가 포함되면 안 됩니다.'
+  );
+  assert.equal(
+    wearPayload.originProduct.deliveryInfo.claimDeliveryInfo.shippingAddressId,
+    1000123,
+    '출고지 주소록 매핑 실패'
+  );
+  assert.equal(
+    wearPayload.originProduct.deliveryInfo.claimDeliveryInfo.returnAddressId,
+    1000456,
+    '반품지 주소록 매핑 실패'
+  );
+  assert.equal(
+    wearPayload.originProduct.deliveryInfo.deliveryBundleGroupUsable,
+    true,
+    '묶음배송그룹 활성화 플래그 실패'
+  );
+  assert.equal(
+    wearPayload.originProduct.deliveryInfo.deliveryBundleGroupId,
+    55501,
+    '묶음배송그룹 ID 매핑 실패'
+  );
+  assert.ok(
+    String(wearPayload.originProduct.detailContent).includes('https://shop-phinf.pstatic.net/sample/1.jpg'),
+    '상세 HTML에 네이버 CDN 이미지가 반영되지 않았습니다.'
+  );
+
+  // 신발 + 새상품 + 49005 → 49010 + 무료배송(0원)
+  const shoesPayload = buildSmartStoreOriginProductPayload({
+    product: {
+      ...baseProd,
+      category: '신발 > 스니커즈/운동화',
+      condition: '새상품',
+      salePrice: 49005,
+    },
+    credentials: { shippingFee: 0 },
+  });
+  assert.equal(shoesPayload.originProduct.saleType, 'NEW', '새상품 saleType은 NEW여야 합니다.');
+  assert.equal(shoesPayload.originProduct.salePrice, 49010, '판매가 10원 단위 반올림 실패(49005→49010)');
+  assert.equal(shoesPayload.originProduct.deliveryInfo.deliveryFee.deliveryFeeType, 'FREE');
+  assert.equal(
+    shoesPayload.originProduct.deliveryInfo.deliveryFee.baseFee,
+    undefined,
+    '무료배송(FREE) 시 baseFee가 전송되면 안 됩니다.'
+  );
+  assert.equal(
+    shoesPayload.originProduct.deliveryInfo.deliveryFee.deliveryFeePayType,
+    undefined,
+    '무료배송(FREE) 시 deliveryFeePayType이 전송되면 안 됩니다.'
+  );
+  assert.equal(
+    shoesPayload.originProduct.detailAttribute.productInfoProvidedNotice
+      .productInfoProvidedNoticeType,
+    'SHOES'
+  );
+  assert.equal(
+    'afterServiceManager' in shoesPayload.originProduct.detailAttribute.productInfoProvidedNotice.shoes,
+    false
+  );
+
+  // 가방 → BAG
+  const bagPayload = buildSmartStoreOriginProductPayload({
+    product: { ...baseProd, category: '가방 > 크로스백', color: '', material: '' },
+  });
+  assert.equal(
+    bagPayload.originProduct.detailAttribute.productInfoProvidedNotice
+      .productInfoProvidedNoticeType,
+    'BAG'
+  );
+  assert.equal(
+    bagPayload.originProduct.detailAttribute.productInfoProvidedNotice.bag.material,
+    '상세설명 참조',
+    '누락 고시 필드는 상세설명 참조로 채워져야 합니다.'
+  );
+
+  // 모자 → FASHION_ITEMS
+  const hatPayload = buildSmartStoreOriginProductPayload({
+    product: { ...baseProd, category: '모자 > 캡' },
+  });
+  assert.equal(
+    hatPayload.originProduct.detailAttribute.productInfoProvidedNotice
+      .productInfoProvidedNoticeType,
+    'FASHION_ITEMS'
+  );
+
+  // 4) PUT/GET /api/platforms/connections 시크릿 보안 비노출 검증
+  const putRes = await fetch(`${baseUrl}/api/platforms/connections/naver_smartstore`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      isEnabled: true,
+      credentials: {
+        clientId: testClientId,
+        clientSecret: testPlainSecret,
+        shippingFee: 3000,
+        releaseAddressNo: 1000123,
+        returnAddressNo: 1000456,
+        deliveryFeeBundleGroupId: 55501,
+      },
+    }),
+  });
+  const putRawText = await putRes.text();
+  assert.equal(putRes.status, 200, `스마트스토어 연동 저장 실패: ${putRawText}`);
+  assert.ok(!putRawText.includes(testPlainSecret), 'PUT 응답에 평문 clientSecret이 노출되었습니다!');
+  assert.ok(!putRawText.includes('clientSecretEnc'), 'PUT 응답에 clientSecretEnc가 노출되었습니다!');
+
+  const getConnsRes = await fetch(`${baseUrl}/api/platforms/connections`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const getConnsRawText = await getConnsRes.text();
+  assert.equal(getConnsRes.status, 200, `연동 목록 조회 실패: ${getConnsRawText}`);
+  assert.ok(!getConnsRawText.includes(testPlainSecret), 'GET 응답에 평문 clientSecret이 노출되었습니다!');
+  assert.ok(!getConnsRawText.includes('clientSecretEnc'), 'GET 응답에 clientSecretEnc가 노출되었습니다!');
+
+  const getConnsJson: any = JSON.parse(getConnsRawText);
+  const naverConn = getConnsJson.connections.find((c: any) => c.platform === 'naver_smartstore');
+  assert.ok(naverConn, 'naver_smartstore 연동 설정이 응답에 없습니다.');
+  assert.equal(naverConn.status, 'connected');
+  assert.equal(naverConn.credentials.clientId, testClientId);
+  assert.equal(naverConn.credentials.hasClientSecret, true);
+  assert.equal(naverConn.credentials.clientSecretMasked, `••••••••${testPlainSecret.slice(-4)}`);
+  assert.equal(naverConn.credentials.clientSecretEnc, undefined);
+  assert.equal(naverConn.credentials.clientSecret, undefined);
+  assert.equal(getConnsJson.adapterStatus.naver_smartstore.ready, true);
+
+  // 빈 clientSecret으로 배송비만 재저장해도 기존 시크릿이 유지되어야 합니다.
+  const putPreserveRes = await fetch(`${baseUrl}/api/platforms/connections/naver_smartstore`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      isEnabled: true,
+      credentials: {
+        clientId: testClientId,
+        clientSecret: '',
+        shippingFee: 0,
+      },
+    }),
+  });
+  const putPreserveJson: any = await putPreserveRes.json();
+  assert.equal(putPreserveRes.status, 200);
+  assert.equal(putPreserveJson.connection.credentials.hasClientSecret, true, '기존 시크릿 보존 실패');
+  assert.equal(
+    putPreserveJson.connection.credentials.clientSecretMasked,
+    `••••••••${testPlainSecret.slice(-4)}`
+  );
+  assert.equal(putPreserveJson.connection.credentials.shippingFee, 0, '무료배송 0원 저장 실패');
+
+  // WebP 이미지는 Jimp 크래시 없이 안전하게 스킵(null)되어야 합니다.
+  const fakeWebpBuf = Buffer.from('524946461a0000005745425056503820', 'hex'); // RIFF....WEBP
+  const webpResult = await normalizeImageForNaver(fakeWebpBuf, 'image/webp');
+  assert.equal(webpResult, null, 'WebP 이미지는 Jimp 디코딩 전 null로 안전 스킵되어야 합니다.');
+  const webpByMagicResult = await normalizeImageForNaver(fakeWebpBuf, 'application/octet-stream');
+  assert.equal(webpByMagicResult, null, 'WebP 매직바이트 감지에 실패했습니다.');
+
+  // 5) GET /api/platforms/outbound-ip 응답 확인
+  const ipRes = await fetch(`${baseUrl}/api/platforms/outbound-ip`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const ipJson: any = await ipRes.json();
+  assert.equal(ipRes.status, 200, `outbound-ip 조회 실패: ${JSON.stringify(ipJson)}`);
+  assert.equal(ipJson.success, true);
+  assert.ok(Array.isArray(ipJson.ips), 'outbound-ip 응답의 ips가 배열이 아닙니다.');
+  assert.equal(typeof ipJson.staticConfigured, 'boolean');
+
+  // 6) POST /api/platforms/smartstore/upload 에 빈 productIds: [] 전달 시 전체 업로드 방지(400 차단) 검증
+  const emptyUploadRes = await fetch(`${baseUrl}/api/platforms/smartstore/upload`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ productIds: [] }),
+  });
+  const emptyUploadJson: any = await emptyUploadRes.json();
+  assert.equal(
+    emptyUploadRes.status,
+    400,
+    `productIds: [] 업로드가 400으로 차단되지 않았습니다: ${JSON.stringify(emptyUploadJson)}`
+  );
+  assert.equal(emptyUploadJson.success, false);
+  assert.deepEqual(emptyUploadJson.uploaded, []);
 }
