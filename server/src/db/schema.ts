@@ -69,6 +69,8 @@ export async function initPostgresSchema(): Promise<void> {
       kakao_id VARCHAR(64) DEFAULT '',
       pc_helper_pair_token VARCHAR(120) DEFAULT '',
       automation_config_json TEXT DEFAULT '{}',
+      product_code_settings_json TEXT DEFAULT '{}',
+      active_folder_id INTEGER NULL,
       is_suspended BOOLEAN DEFAULT false,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
@@ -131,11 +133,29 @@ export async function initPostgresSchema(): Promise<void> {
       price_research_json TEXT DEFAULT '',
       include_code_in_title BOOLEAN DEFAULT true,
       fitting_history_json TEXT DEFAULT '[]',
+      folder_id INTEGER NULL,
+      code_history_json TEXT DEFAULT '[]',
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
 
     CREATE INDEX IF NOT EXISTS idx_products_user_id ON products(user_id, seq_num DESC);
+
+    -- 사장님 맞춤 상품 폴더 (parent_id NULL = 루트). next_serial은 폴더별 자동 관리품번 카운터입니다.
+    -- parent_id는 FK 대신 앱 로직(순환·깊이 검증, 하위 재배치)으로 관리해 로컬 JSON DB와 동작을 100% 맞춥니다.
+    CREATE TABLE IF NOT EXISTS product_folders (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      parent_id INTEGER NULL,
+      name VARCHAR(80) NOT NULL,
+      code VARCHAR(16) DEFAULT '',
+      next_serial INTEGER DEFAULT 1,
+      sort_order INTEGER DEFAULT 0,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_product_folders_user ON product_folders(user_id, parent_id);
 
     CREATE TABLE IF NOT EXISTS orders_shipping (
       id SERIAL PRIMARY KEY,
@@ -302,6 +322,17 @@ export async function initPostgresSchema(): Promise<void> {
   await queryPg(
     `ALTER TABLE products ADD COLUMN IF NOT EXISTS fitting_history_json TEXT DEFAULT '[]';`
   ).catch(() => {});
+  // 커스텀 폴더 · 폴더 기반 자동 관리품번 컬럼 무중단 마이그레이션
+  // - 기존 상품은 folder_id NULL(=미분류)로 남고, 기존 product_code는 전혀 건드리지 않습니다.
+  await queryPg(
+    `ALTER TABLE products ADD COLUMN IF NOT EXISTS folder_id INTEGER NULL;
+     ALTER TABLE products ADD COLUMN IF NOT EXISTS code_history_json TEXT DEFAULT '[]';
+     ALTER TABLE users ADD COLUMN IF NOT EXISTS product_code_settings_json TEXT DEFAULT '{}';
+     ALTER TABLE users ADD COLUMN IF NOT EXISTS active_folder_id INTEGER NULL;`
+  ).catch(() => {});
+  await queryPg(
+    `CREATE INDEX IF NOT EXISTS idx_products_user_folder ON products(user_id, folder_id);`
+  ).catch(() => {});
   await queryPg(
     `ALTER TABLE pc_helper_jobs ADD COLUMN IF NOT EXISTS follow_up_action VARCHAR(30) DEFAULT '';`
   ).catch(() => {});
@@ -426,6 +457,11 @@ export async function initPostgresSchema(): Promise<void> {
         masterId,
         dupId,
       ]);
+      // 중복 계정 삭제 시 ON DELETE CASCADE로 폴더가 사라지지 않도록 먼저 마스터 계정으로 이관합니다.
+      await queryPg('UPDATE product_folders SET user_id = $1 WHERE user_id = $2', [
+        masterId,
+        dupId,
+      ]).catch(() => {});
 
       const dupAnalyzed = Math.max(0, Number(dup.total_analyzed_count || 0));
       const dupFitting = Math.max(0, Number(dup.total_fitting_count || 0));

@@ -14,6 +14,7 @@ import { platformRouter } from './routes/platformRoutes.js';
 import { shippingRouter } from './routes/shippingRoutes.js';
 import { adminRouter } from './routes/adminRoutes.js';
 import { pcHelperRouter } from './routes/pcHelperRoutes.js';
+import { folderRouter } from './routes/folderRoutes.js';
 import { startAutomationScheduler } from './services/automationScheduler.js';
 
 dotenv.config();
@@ -138,6 +139,8 @@ export async function createServerApp() {
   app.use('/api/shipping', shippingRouter);
   app.use('/api/admin', adminRouter);
   app.use('/api/pc-helper', pcHelperRouter);
+  // 사장님 맞춤 폴더 · 폴더 기반 자동 관리품번 (상품 이동은 /api/products/move)
+  app.use('/api/folders', folderRouter);
 
   // 프로덕션 프론트엔드 정적 번들 서빙 (PC `/` 및 모바일 `/m` 라우트 모두 지원)
   const distPath = path.resolve(process.cwd(), 'dist');

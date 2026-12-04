@@ -1,6 +1,11 @@
 import { Router } from 'express';
 import multer from 'multer';
-import { dbStore, getUserCatalogUpdatedAt, stripUserSecret } from '../db/store.js';
+import {
+  dbStore,
+  FolderStoreError,
+  getUserCatalogUpdatedAt,
+  stripUserSecret,
+} from '../db/store.js';
 import { requireAuth, type AuthenticatedRequest } from '../middleware/authMiddleware.js';
 import {
   readImageBufferFromUrl,
@@ -25,10 +30,12 @@ import {
   syncProductChangeToGujero,
 } from '../services/platforms/gujeroService.js';
 import { enqueueMarketHelperJob } from './pcHelperRoutes.js';
+import { parseFolderIdInput, sendFolderError } from './folderRoutes.js';
 import { isActiveMarketplacePid } from '../../../shared/autoUploadPayload.js';
 import { parseSafeKrwInteger } from '../../../shared/priceUtils.js';
 import type {
   AutoUploadMarket,
+  FolderMoveCodeMode,
   FruitsUploadMode,
   ProductImageItem,
   ProductItem,
@@ -45,6 +52,29 @@ function resolveReqOrigin(req: AuthenticatedRequest): string {
   const envPublic = (process.env.PUBLIC_BASE_URL || '').trim();
   if (envPublic) return envPublic.replace(/\/+$/, '');
   return `${req.protocol}://${req.get('host')}`;
+}
+
+/** 한 번에 이동할 수 있는 최대 상품 수 (품번 재발급은 상품마다 DB 왕복이 있어 과도한 요청을 막습니다) */
+const MAX_MOVE_PRODUCT_COUNT = 5_000;
+
+/**
+ * 상품 등록 요청의 저장 폴더(folderId)를 해석합니다. JSON 바디와 multipart 문자열 양쪽을 지원합니다.
+ * - 키 자체가 없거나 'undefined' 문자열: undefined → 사용자의 작업 폴더에 저장
+ * - null / '' / 'null': null → 미분류
+ * - 숫자(문자열): 해당 폴더 (소유권 검증은 저장소에서 수행, 잘못된 값은 미분류로 안전 처리)
+ * - multer가 만드는 body는 프로토타입이 없는 객체일 수 있어 hasOwnProperty를 직접 호출합니다.
+ */
+function parseRequestedFolderId(body: unknown): number | null | undefined {
+  if (!body || typeof body !== 'object') return undefined;
+  if (!Object.prototype.hasOwnProperty.call(body, 'folderId')) return undefined;
+  const raw = (body as Record<string, unknown>).folderId;
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  const text = String(raw).trim();
+  if (text.toLowerCase() === 'undefined') return undefined;
+  if (!text || text.toLowerCase() === 'null') return null;
+  const n = Number(text);
+  return Number.isInteger(n) && n > 0 ? n : null;
 }
 
 // 초경량 변경 감지 폴링 엔드포인트 (변경 시에만 목록을 다시 불러와 트래픽 80%+ 절감)
@@ -120,6 +150,7 @@ productRouter.post(
       const defect = String(req.body?.defect || '').trim();
       const authenticity = String(req.body?.authenticity || '정가품모름').trim();
       const salePrice = parseSafeKrwInteger(req.body?.salePrice);
+      const requestedFolderId = parseRequestedFolderId(req.body);
 
       // AI 분석 사용 시 선차감 (실패 시 analysisQueue에서 100% 자동 환불)
       if (!skipAi) {
@@ -276,6 +307,7 @@ productRouter.post(
           salePrice,
           manualProductCode,
           includeCodeInTitle,
+          folderId: requestedFolderId,
         });
 
         if (skipAi) {
@@ -320,6 +352,45 @@ productRouter.post(
     }
   }
 );
+
+/**
+ * 상품 일괄 폴더 이동 (디렉토리 뷰 잘라내기→붙여넣기 · 드래그 이동)
+ * - codeMode='reissue'(기본): 대상 폴더 규칙으로 새 관리품번 발급 + 이전 품번은 이력으로 보관
+ * - codeMode='keep': 폴더만 바꾸고 관리품번 유지
+ * - `/:id/...` 형태 라우트보다 먼저 등록해 경로 충돌 가능성을 없앱니다.
+ */
+productRouter.post('/move', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const rawIds = Array.isArray(req.body?.productIds) ? req.body.productIds : [];
+    const productIds: number[] = rawIds
+      .map((n: unknown) => Number(n))
+      .filter((n: number) => Number.isInteger(n) && n > 0);
+    if (productIds.length === 0) {
+      throw new FolderStoreError('이동할 상품을 선택해 주세요.');
+    }
+    if (productIds.length > MAX_MOVE_PRODUCT_COUNT) {
+      throw new FolderStoreError(
+        `한 번에 최대 ${MAX_MOVE_PRODUCT_COUNT.toLocaleString('ko-KR')}개까지 이동할 수 있습니다.`
+      );
+    }
+    const targetFolderId = parseFolderIdInput(req.body?.targetFolderId, '이동할 폴더');
+    const rawMode = String(req.body?.codeMode ?? '').trim();
+    if (rawMode && rawMode !== 'reissue' && rawMode !== 'keep') {
+      throw new FolderStoreError('관리품번 처리 방식이 올바르지 않습니다.');
+    }
+    const codeMode: FolderMoveCodeMode = rawMode === 'keep' ? 'keep' : 'reissue';
+
+    const result = await dbStore.moveProductsToFolder(
+      req.authUser!.userId,
+      productIds,
+      targetFolderId,
+      codeMode
+    );
+    res.json({ success: true, ...result });
+  } catch (err) {
+    sendFolderError(res, err, '상품을 폴더로 옮기지 못했습니다.');
+  }
+});
 
 // 기존 상품 AI 재분석 요청
 productRouter.post('/:id/reanalyze', requireAuth, async (req: AuthenticatedRequest, res) => {

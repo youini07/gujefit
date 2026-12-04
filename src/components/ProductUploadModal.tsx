@@ -32,6 +32,7 @@ import {
   type UploadProductGroup,
 } from '../lib/smartPhotoGrouper';
 import { useToast } from './ToastContext';
+import { StorageLocationChip, type StorageLocationInfo } from './StorageLocationChip';
 
 interface ProductUploadModalProps {
   isOpen: boolean;
@@ -61,11 +62,19 @@ export function ProductUploadModal({
   const [autoDetailCuts, setAutoDetailCuts] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [submitProgress, setSubmitProgress] = useState({ current: 0, total: 0 });
+  // 저장 위치 칩이 보여 주는 작업 폴더(null = 불러오기 실패 → 서버 기본값에 맡김)
+  const [storageInfo, setStorageInfo] = useState<StorageLocationInfo | null>(null);
+  const [storageRefreshKey, setStorageRefreshKey] = useState(0);
 
   const [draggedSource, setDraggedSource] = useState<{
     fromGroupId: string;
     photoIdx: number;
   } | null>(null);
+
+  // 닫힐 때 이전 저장 위치를 비워 재오픈 로딩 중 옛 folderId가 전송되는 것을 막습니다.
+  useEffect(() => {
+    if (!isOpen) setStorageInfo(null);
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -90,6 +99,7 @@ export function ProductUploadModal({
     setStep('checklist');
     setGroups([]);
     setShowTipBox(false);
+    setStorageInfo(null);
     onClose();
   };
 
@@ -311,6 +321,8 @@ export function ProductUploadModal({
 
     setSubmitting(true);
     setSubmitProgress({ current: 0, total: validGroups.length });
+    // 업로드 시작 시점의 저장 위치를 고정: 도중에 다른 기기에서 작업 폴더를 바꿔도 이 묶음은 화면에 보이던 위치로 들어갑니다.
+    const lockedFolder = storageInfo ? { folderId: storageInfo.activeFolderId } : {};
 
     let successCount = 0;
     try {
@@ -325,6 +337,7 @@ export function ProductUploadModal({
         await apiFetch('/api/products', {
           method: 'POST',
           body: JSON.stringify({
+            ...lockedFolder,
             productCode: g.productCode.trim(),
             base64Photos: g.photos.map((p, idx) => ({
               base64: p.base64,
@@ -350,6 +363,7 @@ export function ProductUploadModal({
       userTouchedGroupsRef.current = false;
       setStep('checklist');
       setGroups([]);
+      setStorageInfo(null);
       onUploaded(successCount);
       onClose();
     } catch (err: any) {
@@ -360,6 +374,7 @@ export function ProductUploadModal({
       if (successCount > 0) onUploaded(successCount);
     } finally {
       setSubmitting(false);
+      setStorageRefreshKey((k) => k + 1); // 다음 품번 미리보기 갱신
     }
   };
 
@@ -626,6 +641,7 @@ export function ProductUploadModal({
 
           {/* 안내 배너 & 수정 팁 */}
           <div className="px-5 sm:px-7 pt-4 space-y-2.5 shrink-0">
+            <StorageLocationChip tone="light" refreshKey={storageRefreshKey} onChanged={setStorageInfo} />
             <div className="px-4 py-2.5 rounded-2xl bg-slate-100 border border-slate-200 text-xs text-slate-700 flex flex-wrap items-center justify-between gap-2">
               <span>
                 같은 상품끼리 묶였는지 확인하세요. 잘못 묶인 사진은 <strong>드래그</strong>하거나 사진 사이 <strong>분리 아이콘</strong>으로 나눌 수 있습니다.
@@ -791,7 +807,7 @@ export function ProductUploadModal({
                             type="text"
                             value={group.productCode}
                             onChange={(e) => updateGroupField(gIdx, 'productCode', e.target.value)}
-                            placeholder="예: A-01, MC9-001 (미입력 시 비움)"
+                            placeholder={storageInfo?.nextCode ? `비우면 자동 발급 (${storageInfo.nextCode}~)` : '예: A-01, MC9-001 (미입력 시 비움)'}
                             className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
                           />
                         </div>

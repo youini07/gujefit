@@ -49,9 +49,53 @@ export interface UserProfile {
   kakaoLinked?: boolean;
   /** 멀티마켓 예약 자동화(매일 상단업 · 미판매 장기상품 자동 순환) 설정 */
   automationConfig?: MarketAutomationConfig;
+  /** 새 상품이 연속 저장될 현재 작업 폴더 (null = 미분류) — PC와 모바일이 같은 값을 공유합니다. */
+  activeFolderId?: number | null;
+  /** 폴더 기반 자동 관리품번 규칙 (일련번호 자릿수 · 구분자) */
+  productCodeSettings?: ProductCodeSettings;
   isSuspended: boolean;
   createdAt: string;
 }
+
+/**
+ * 사장님 맞춤 상품 폴더
+ * - code: 관리품번에 붙는 폴더 코드 세그먼트(예: '12', '17'). 비워 두면 품번에 아무것도 붙이지 않습니다.
+ * - nextSerial: 이 폴더에서 다음에 발급할 일련번호(1 = 001). 사용자가 시작 번호로 직접 바꿀 수 있습니다.
+ */
+export interface ProductFolder {
+  id: number;
+  userId: number;
+  parentId: number | null;
+  name: string;
+  code: string;
+  nextSerial: number;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProductCodeSettings {
+  serialDigits: 3 | 4 | 5;
+  separator: '' | '-' | '_';
+}
+
+export const DEFAULT_PRODUCT_CODE_SETTINGS: ProductCodeSettings = {
+  serialDigits: 3,
+  separator: '',
+};
+
+/** GET /api/folders 응답 */
+export interface FolderTreeResponse {
+  success: boolean;
+  folders: ProductFolder[];
+  settings: ProductCodeSettings;
+  activeFolderId: number | null;
+  /** 폴더별 직속 상품 수. 키는 폴더 ID 문자열, 미분류는 'root' */
+  counts: Record<string, number>;
+}
+
+export type FolderMoveCodeMode = 'reissue' | 'keep';
+export type FolderDeleteMode = 'move_up' | 'delete_all';
 
 /**
  * 관리자 페이지용 아이디별 AI 사용량 및 예상 원가 집계 지표
@@ -176,6 +220,10 @@ export interface ProductItem {
   charanPid?: string;
   /** 채널별 업로드·상단업·순환 재업로드 시각 및 누적 횟수 메타 */
   marketMeta?: ProductMarketMeta;
+  /** 저장된 사장님 맞춤 폴더 ID (null 또는 미설정 = 미분류) */
+  folderId?: number | null;
+  /** 폴더 이동 등으로 바뀌기 전 관리품번 이력 (옛 품번 검색용, 최신 순) */
+  codeHistory?: string[];
   createdAt: string;
   updatedAt: string;
 }

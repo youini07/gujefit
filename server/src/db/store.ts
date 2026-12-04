@@ -34,6 +34,11 @@ import {
   type PlatformConnectionConfig,
   type PriceResearchResult,
   type ProductFittingHistoryItem,
+  type ProductFolder,
+  type ProductCodeSettings,
+  type FolderDeleteMode,
+  type FolderMoveCodeMode,
+  type FolderTreeResponse,
   type ProductImageItem,
   type ProductItem,
   type ProductMarketMeta,
@@ -41,6 +46,21 @@ import {
   type UserProfile,
   type WorkspaceChannelKey,
 } from '../../../shared/types.js';
+import {
+  MAX_SERIAL_NUMBER,
+  buildFolderCodePrefix,
+  buildFolderPath,
+  collectDescendantFolderIds,
+  formatAutoProductCode,
+  getFolderDepth,
+  MAX_FOLDER_DEPTH,
+  MAX_FOLDER_NAME_LENGTH,
+  normalizeProductCodeSettings,
+  sanitizeFolderCode,
+  sanitizeFolderName,
+  sanitizeSerialNumber,
+  validateFolderMove,
+} from '../../../shared/productCodeRules.js';
 
 export { getProtectedSuperAdminUsernames, isProtectedSuperAdminUsername };
 
@@ -91,6 +111,7 @@ interface LocalDbFileShape {
     creditLog: number;
     tokenLog: number;
     pcHelperJob: number;
+    folder: number;
   };
   users: StoredUserRecord[];
   creditLogs: CreditLogRecord[];
@@ -101,6 +122,7 @@ interface LocalDbFileShape {
   modelArchives: ArchivedFittingModel[];
   tokenLogs: TokenUsageRecord[];
   pcHelperJobs: PcHelperJob[];
+  folders: ProductFolder[];
   appSettings: Record<string, unknown>;
 }
 
@@ -254,6 +276,7 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
           creditLog: 0,
           tokenLog: 0,
           pcHelperJob: 0,
+          folder: 0,
         };
       }
       if (!Array.isArray(parsed.creditLogs)) parsed.creditLogs = [];
@@ -261,6 +284,12 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
       if (!Array.isArray(parsed.customers)) parsed.customers = [];
       if (!Array.isArray(parsed.modelArchives)) parsed.modelArchives = [];
       if (!Array.isArray(parsed.pcHelperJobs)) parsed.pcHelperJobs = [];
+      // 커스텀 폴더 도입 전 로컬 JSON 파일에는 folders 배열이 없으므로 빈 배열로 보정하고, 레코드도 안전 정규화합니다.
+      parsed.folders = Array.isArray(parsed.folders)
+        ? parsed.folders
+            .filter((f) => f && Number.isInteger(Number(f.id)) && Number(f.id) > 0)
+            .map((f) => normalizeLocalFolder(f))
+        : [];
       if (
         !parsed.appSettings ||
         typeof parsed.appSettings !== 'object' ||
@@ -281,11 +310,16 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
           0
         );
       }
+      if (typeof parsed.seq.folder !== 'number' || !Number.isFinite(parsed.seq.folder)) {
+        parsed.seq.folder = parsed.folders.reduce((acc, f) => Math.max(acc, Number(f?.id || 0)), 0);
+      }
       if (Array.isArray(parsed.users)) {
         for (const u of parsed.users) {
           if (typeof u.kakaoId !== 'string') u.kakaoId = '';
           if (typeof u.pcHelperPairToken !== 'string') u.pcHelperPairToken = '';
           u.automationConfig = parseAutomationConfigJson(u.automationConfig);
+          u.activeFolderId = parseNullableFolderId(u.activeFolderId);
+          u.productCodeSettings = normalizeProductCodeSettings(u.productCodeSettings);
         }
       }
       // 구버전 로컬 JSON 상품 레코드에 신규 필드(styleCode·priceResearch·includeCodeInTitle·4대 마켓 PID·marketMeta·fittingHistory)가 없어도 안전하게 보정합니다.
@@ -300,6 +334,9 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
           if (typeof p.charanPid !== 'string') p.charanPid = '';
           p.marketMeta = parseProductMarketMeta(p.marketMeta);
           p.fittingHistory = parseProductFittingHistory(p.fittingHistory);
+          // 기존 상품은 미분류(null)로 두고, 관리품번(productCode)은 절대 바꾸지 않습니다.
+          p.folderId = parseNullableFolderId(p.folderId);
+          p.codeHistory = parseCodeHistory(p.codeHistory);
         }
       }
       if (Array.isArray(parsed.pcHelperJobs)) {
@@ -331,6 +368,7 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
       creditLog: 0,
       tokenLog: 0,
       pcHelperJob: 0,
+      folder: 0,
     },
     users: [
       {
@@ -365,6 +403,7 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
     modelArchives: [],
     tokenLogs: [],
     pcHelperJobs: [],
+    folders: [],
     appSettings: {},
   };
   persistLocalDb();
@@ -514,6 +553,8 @@ function mapPgRowToUser(row: any): StoredUserRecord {
     kakaoId: String(row.kakao_id || ''),
     pcHelperPairToken: String(row.pc_helper_pair_token || ''),
     automationConfig: parseAutomationConfigJson(row.automation_config_json),
+    activeFolderId: parseNullableFolderId(row.active_folder_id),
+    productCodeSettings: parseProductCodeSettingsJson(row.product_code_settings_json),
     isSuspended: Boolean(row.is_suspended),
     createdAt: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString(),
   };
@@ -529,6 +570,8 @@ export function stripUserSecret(u: StoredUserRecord): UserProfile {
   return {
     ...publicProfile,
     automationConfig: normalizeMarketAutomationConfig(u.automationConfig),
+    activeFolderId: parseNullableFolderId(u.activeFolderId),
+    productCodeSettings: normalizeProductCodeSettings(u.productCodeSettings),
     kakaoLinked: Boolean(kakaoId && kakaoId.trim()),
   };
 }
@@ -583,6 +626,8 @@ function normalizeLocalProduct(product: ProductItem): ProductItem {
     fruitsPid: typeof product.fruitsPid === 'string' ? product.fruitsPid : '',
     charanPid: typeof product.charanPid === 'string' ? product.charanPid : '',
     marketMeta: parseProductMarketMeta(product.marketMeta),
+    folderId: parseNullableFolderId(product.folderId),
+    codeHistory: parseCodeHistory(product.codeHistory),
   };
 }
 
@@ -642,9 +687,163 @@ function mapPgRowToProduct(row: any): ProductItem {
     fruitsPid: String(row.fruits_pid || ''),
     charanPid: String(row.charan_pid || ''),
     marketMeta: parseProductMarketMeta(row.market_meta_json),
+    folderId: parseNullableFolderId(row.folder_id),
+    codeHistory: parseCodeHistory(row.code_history_json),
     createdAt: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString(),
     updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : new Date().toISOString(),
   };
+}
+
+// ==================== 커스텀 폴더 · 자동 관리품번 보조 함수 ====================
+
+/** 사용자당 폴더 최대 개수 (트리 렌더링·목록 응답 크기 폭주 방지) */
+const MAX_FOLDERS_PER_USER = 2_000;
+/** 품번 이력 보관 최대 개수 (최신 순) */
+const MAX_CODE_HISTORY = 10;
+/** 자동 품번 발급 시 기존 품번과 겹쳐 건너뛸 수 있는 최대 횟수 (무한 루프 방지) */
+const MAX_SERIAL_SKIP_ATTEMPTS = 10_000;
+
+/**
+ * 폴더/품번 작업에서 발생하는 검증 오류
+ * - statusCode를 함께 담아 라우트가 400(검증) / 404(없음)을 정확히 구분해 응답하도록 합니다.
+ */
+export class FolderStoreError extends Error {
+  statusCode: number;
+  constructor(message: string, statusCode = 400) {
+    super(message);
+    this.name = 'FolderStoreError';
+    this.statusCode = statusCode;
+  }
+}
+
+/** 양의 정수 폴더 ID만 인정하고, 그 외(null·빈값·문자·0 이하)는 모두 null(=미분류)로 취급합니다. */
+function parseNullableFolderId(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = Number(raw);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+/** PostgreSQL TEXT / 로컬 객체에 저장된 품번 규칙을 안전하게 복원합니다 (손상 시 기본값). */
+function parseProductCodeSettingsJson(raw: unknown): ProductCodeSettings {
+  if (raw && typeof raw === 'object') return normalizeProductCodeSettings(raw);
+  const text = String(raw ?? '').trim();
+  if (!text) return normalizeProductCodeSettings(null);
+  try {
+    return normalizeProductCodeSettings(JSON.parse(text));
+  } catch {
+    return normalizeProductCodeSettings(null);
+  }
+}
+
+/**
+ * 품번 이력(JSON 문자열 또는 배열)을 문자열 배열로 복원합니다.
+ * - 파싱 실패·비정상 항목이 있어도 상품 목록 조회가 실패하지 않도록 빈 배열로 방어합니다.
+ */
+function parseCodeHistory(raw: unknown): string[] {
+  let source: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      source = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(source)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of source) {
+    const code = String(item ?? '').trim().slice(0, 60);
+    if (!code || seen.has(code.toUpperCase())) continue;
+    seen.add(code.toUpperCase());
+    result.push(code);
+    if (result.length >= MAX_CODE_HISTORY) break;
+  }
+  return result;
+}
+
+/** 이전 품번을 이력 맨 앞에 추가합니다 (중복 제거 · 새 품번 제외 · 최대 10개). */
+function prependCodeHistory(history: string[] | undefined, oldCode: string, newCode: string): string[] {
+  const cleanOld = String(oldCode || '').trim();
+  const base = parseCodeHistory(history || []);
+  if (!cleanOld || cleanOld.toUpperCase() === String(newCode || '').trim().toUpperCase()) {
+    return base;
+  }
+  const filtered = base.filter(
+    (c) => c.toUpperCase() !== cleanOld.toUpperCase() && c.toUpperCase() !== newCode.toUpperCase()
+  );
+  return [cleanOld, ...filtered].slice(0, MAX_CODE_HISTORY);
+}
+
+function mapPgRowToFolder(row: any): ProductFolder {
+  const nowIso = new Date().toISOString();
+  return {
+    id: Number(row.id),
+    userId: Number(row.user_id),
+    parentId: parseNullableFolderId(row.parent_id),
+    name: String(row.name || ''),
+    code: sanitizeFolderCode(row.code),
+    nextSerial: sanitizeSerialNumber(row.next_serial),
+    sortOrder: Number(row.sort_order || 0),
+    createdAt: row.created_at ? new Date(row.created_at).toISOString() : nowIso,
+    updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : nowIso,
+  };
+}
+
+/** 로컬 JSON 폴더 레코드를 PostgreSQL 응답과 동일한 규격으로 정규화합니다. */
+function normalizeLocalFolder(f: ProductFolder): ProductFolder {
+  const nowIso = new Date().toISOString();
+  return {
+    id: Number(f.id),
+    userId: Number(f.userId),
+    parentId: parseNullableFolderId(f.parentId),
+    name: String(f.name || ''),
+    code: sanitizeFolderCode(f.code),
+    nextSerial: sanitizeSerialNumber(f.nextSerial),
+    sortOrder: Number(f.sortOrder || 0),
+    createdAt: typeof f.createdAt === 'string' && f.createdAt ? f.createdAt : nowIso,
+    updatedAt: typeof f.updatedAt === 'string' && f.updatedAt ? f.updatedAt : nowIso,
+  };
+}
+
+function sortFolders(a: ProductFolder, b: ProductFolder): number {
+  return a.sortOrder - b.sortOrder || a.id - b.id;
+}
+
+/** 같은 상위 폴더 안에 같은 이름(대소문자 무시)이 있는지 검사합니다. */
+function hasSiblingNameConflict(
+  folders: ProductFolder[],
+  parentId: number | null,
+  name: string,
+  excludeId?: number
+): boolean {
+  const lower = name.toLowerCase();
+  return folders.some(
+    (f) => f.parentId === parentId && f.id !== excludeId && f.name.toLowerCase() === lower
+  );
+}
+
+/**
+ * 같은 위치에 이름이 겹치면 ` (2)`, ` (3)` 접미를 붙여 고유한 이름을 만듭니다.
+ * - 폴더 삭제(move_up)로 하위 폴더가 한 단계 올라갈 때 기존 폴더와 충돌하지 않게 하기 위함입니다.
+ */
+function makeUniqueFolderName(baseName: string, takenLower: Set<string>): string {
+  if (!takenLower.has(baseName.toLowerCase())) return baseName;
+  for (let n = 2; n < 10_000; n++) {
+    const suffix = ` (${n})`;
+    const trimmedBase = Array.from(baseName)
+      .slice(0, Math.max(1, MAX_FOLDER_NAME_LENGTH - suffix.length))
+      .join('')
+      .trim();
+    const candidate = `${trimmedBase}${suffix}`;
+    if (!takenLower.has(candidate.toLowerCase())) return candidate;
+  }
+  return `${baseName} (${Date.now()})`;
+}
+
+/** 폴더 ID 입력값(null = 미분류)이 현재 사용자 폴더 목록에 존재하는지 확인합니다. */
+function findOwnedFolder(folders: ProductFolder[], folderId: number | null): ProductFolder | null {
+  if (folderId === null) return null;
+  return folders.find((f) => f.id === folderId) || null;
 }
 
 /**
@@ -1683,6 +1882,10 @@ export const dbStore = {
       db.pcHelperJobs = (db.pcHelperJobs || []).filter(
         (j) => !removableOtherIdSet.has(j.userId)
       );
+      // PostgreSQL의 product_folders(user_id ON DELETE CASCADE)와 대칭이 되도록 삭제 계정의 폴더를 함께 정리합니다.
+      db.folders = (db.folders || []).filter(
+        (f) => !removableOtherIdSet.has(f.userId)
+      );
     }
 
     target.kakaoId = cleanKakaoId;
@@ -2114,10 +2317,37 @@ export const dbStore = {
     manualCodePrefix?: string;
     manualProductCode?: string;
     includeCodeInTitle?: boolean;
+    /**
+     * 저장할 폴더
+     * - undefined: 사용자의 작업 폴더(activeFolderId)에 저장
+     * - number: 해당 폴더 (본인 소유가 아니거나 없는 폴더면 미분류로 안전 처리)
+     * - null: 미분류
+     */
+    folderId?: number | null;
   }): Promise<ProductItem> {
     const nowIso = new Date().toISOString();
     const cleanManualCode = String(params.manualProductCode || '').trim().slice(0, 60);
     const includeCodeInTitle = params.includeCodeInTitle !== false;
+    const targetFolderId = await this.resolveDraftFolderId(params.userId, params.folderId);
+
+    /**
+     * 관리품번 결정 우선순위: 직접 입력 > (레거시) 접두사 + 순번 > 폴더 규칙 자동 발급 > 빈 문자열
+     * - 직접 입력이 있으면 폴더 일련번호를 소모하지 않도록 자동 발급을 아예 호출하지 않습니다.
+     */
+    const resolveProductCode = async (nextSeq: number): Promise<string> => {
+      if (cleanManualCode) return cleanManualCode;
+      if (params.manualCodePrefix) {
+        return `${params.manualCodePrefix}-${String(nextSeq).padStart(4, '0')}`;
+      }
+      try {
+        return await this.issueNextFolderSerialCode(params.userId, targetFolderId);
+      } catch (err: any) {
+        // 일련번호 최대치 도달 등으로 자동 발급이 실패해도 상품 등록 자체(선차감 크레딧 포함)는 막지 않고
+        // 관리품번만 비워 둡니다. 사장님은 상세 화면에서 직접 입력하거나 폴더 시작 번호를 바꿀 수 있습니다.
+        console.warn('[FolderCode] 자동 관리품번 발급 실패, 빈 품번으로 등록합니다:', err?.message || err);
+        return '';
+      }
+    };
 
     if (hasPostgresConfig) {
       const seqRes = await queryPg(
@@ -2125,19 +2355,16 @@ export const dbStore = {
         [params.userId]
       );
       const nextSeq = Number(seqRes.rows[0]?.max_seq || 0) + 1;
-      // 관리품번(productCode)은 사용자가 직접 입력했거나 접두사가 지정된 경우에만 채우고, 미입력 시 빈 문자열로 유지합니다.
-      const tempCode = cleanManualCode
-        ? cleanManualCode
-        : params.manualCodePrefix
-          ? `${params.manualCodePrefix}-${String(nextSeq).padStart(4, '0')}`
-          : '';
+      // 관리품번(productCode)은 직접 입력 · 접두사 · 폴더 자동 발급 중 하나로 채우고, 모두 없으면 빈 문자열로 유지합니다.
+      const tempCode = await resolveProductCode(nextSeq);
       const thumb = params.images[0]?.url || '';
       const ins = await queryPg(
         `INSERT INTO products (
            user_id, username, product_code, seq_num, analysis_status, status,
            product_name, real_size, condition, defect, authenticity, sale_price,
-           images_json, thumbnail_url, style_code, price_research_json, include_code_in_title, market_meta_json, fitting_history_json
-         ) VALUES ($1,$2,$3,$4,'analyzing','onsale',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+           images_json, thumbnail_url, style_code, price_research_json, include_code_in_title, market_meta_json, fitting_history_json,
+           folder_id, code_history_json
+         ) VALUES ($1,$2,$3,$4,'analyzing','onsale',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
          RETURNING *`,
         [
           params.userId,
@@ -2157,6 +2384,8 @@ export const dbStore = {
           includeCodeInTitle,
           '{}',
           '[]',
+          targetFolderId,
+          '[]',
         ]
       );
       markUserCatalogUpdated(params.userId);
@@ -2167,12 +2396,8 @@ export const dbStore = {
     const userProducts = db.products.filter((p) => p.userId === params.userId);
     const maxSeq = userProducts.reduce((acc, p) => Math.max(acc, p.seqNum || 0), 0);
     const nextSeq = maxSeq + 1;
-    // PostgreSQL 경로와 100% 동일하게 관리품번 미입력 시 빈 문자열('')로 유지합니다.
-    const tempCode = cleanManualCode
-      ? cleanManualCode
-      : params.manualCodePrefix
-        ? `${params.manualCodePrefix}-${String(nextSeq).padStart(4, '0')}`
-        : '';
+    // PostgreSQL 경로와 100% 동일한 우선순위(직접 입력 > 접두사 > 폴더 자동 발급 > '')로 관리품번을 정합니다.
+    const tempCode = await resolveProductCode(nextSeq);
 
     const draft: ProductItem = {
       id: ++db.seq.product,
@@ -2222,6 +2447,8 @@ export const dbStore = {
       fruitsPid: '',
       charanPid: '',
       marketMeta: {},
+      folderId: targetFolderId,
+      codeHistory: [],
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -2536,6 +2763,604 @@ export const dbStore = {
     persistLocalDb();
     markUserCatalogUpdated(userId);
     return before - db.products.length;
+  },
+
+  // ==================== CUSTOM FOLDERS & AUTO PRODUCT CODE ====================
+  /**
+   * 사장님 맞춤 폴더 목록 (정렬: sortOrder → id)
+   */
+  async listFolders(userId: number): Promise<ProductFolder[]> {
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        'SELECT * FROM product_folders WHERE user_id = $1 ORDER BY sort_order ASC, id ASC',
+        [userId]
+      );
+      return res.rows.map(mapPgRowToFolder);
+    }
+    const db = ensureLocalDbLoaded();
+    return db.folders
+      .filter((f) => f.userId === userId)
+      .map(normalizeLocalFolder)
+      .sort(sortFolders);
+  },
+
+  /**
+   * GET /api/folders 응답 본문 (폴더 · 품번 규칙 · 작업 폴더 · 폴더별 직속 상품 수)
+   * - 작업 폴더가 이미 삭제된 폴더를 가리키면 null(미분류)로 내려 화면이 깨지지 않게 합니다.
+   */
+  async getFolderTree(userId: number): Promise<Omit<FolderTreeResponse, 'success'>> {
+    const [folders, user, counts] = await Promise.all([
+      this.listFolders(userId),
+      this.findUserById(userId),
+      this.countProductsByFolder(userId),
+    ]);
+    if (!user) throw new FolderStoreError('계정 정보를 찾을 수 없습니다.', 404);
+    const activeId = parseNullableFolderId(user.activeFolderId);
+    return {
+      folders,
+      settings: normalizeProductCodeSettings(user.productCodeSettings),
+      activeFolderId: findOwnedFolder(folders, activeId)?.id ?? null,
+      counts,
+    };
+  },
+
+  /**
+   * 폴더별 직속 상품 수 (키: 폴더 ID 문자열, 미분류 또는 사라진 폴더를 가리키는 상품은 'root')
+   */
+  async countProductsByFolder(userId: number): Promise<Record<string, number>> {
+    const folders = await this.listFolders(userId);
+    const folderIdSet = new Set(folders.map((f) => f.id));
+    const counts: Record<string, number> = { root: 0 };
+    const addCount = (rawFolderId: unknown, amount: number) => {
+      const fid = parseNullableFolderId(rawFolderId);
+      const key = fid !== null && folderIdSet.has(fid) ? String(fid) : 'root';
+      counts[key] = (counts[key] || 0) + amount;
+    };
+
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        'SELECT folder_id, COUNT(*)::int AS cnt FROM products WHERE user_id = $1 GROUP BY folder_id',
+        [userId]
+      );
+      for (const row of res.rows) addCount(row.folder_id, Number(row.cnt || 0));
+      return counts;
+    }
+    const db = ensureLocalDbLoaded();
+    for (const p of db.products) {
+      if (p.userId === userId) addCount(p.folderId, 1);
+    }
+    return counts;
+  },
+
+  /**
+   * 새 폴더 생성
+   * - 이름 필수 · 같은 위치 이름 중복 금지(대소문자 무시) · 최대 6단계 · 사용자당 최대 2,000개
+   */
+  async createFolder(
+    userId: number,
+    input: { name: unknown; parentId: number | null; code?: unknown; nextSerial?: unknown }
+  ): Promise<ProductFolder> {
+    const name = sanitizeFolderName(input.name);
+    if (!name) throw new FolderStoreError('폴더 이름을 입력해 주세요.');
+    const parentId = parseNullableFolderId(input.parentId);
+
+    const folders = await this.listFolders(userId);
+    if (folders.length >= MAX_FOLDERS_PER_USER) {
+      throw new FolderStoreError(
+        `폴더는 계정당 최대 ${MAX_FOLDERS_PER_USER.toLocaleString('ko-KR')}개까지 만들 수 있습니다.`
+      );
+    }
+    if (parentId !== null && !findOwnedFolder(folders, parentId)) {
+      throw new FolderStoreError('상위 폴더를 찾을 수 없습니다.', 404);
+    }
+    if (getFolderDepth(folders, parentId) + 1 > MAX_FOLDER_DEPTH) {
+      throw new FolderStoreError(`폴더는 최대 ${MAX_FOLDER_DEPTH}단계까지 만들 수 있습니다.`);
+    }
+    if (hasSiblingNameConflict(folders, parentId, name)) {
+      throw new FolderStoreError('같은 위치에 같은 이름의 폴더가 이미 있습니다.');
+    }
+
+    const code = sanitizeFolderCode(input.code);
+    const nextSerial = sanitizeSerialNumber(input.nextSerial, 1);
+    const sortOrder =
+      folders
+        .filter((f) => f.parentId === parentId)
+        .reduce((acc, f) => Math.max(acc, f.sortOrder), 0) + 1;
+
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        `INSERT INTO product_folders (user_id, parent_id, name, code, next_serial, sort_order)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING *`,
+        [userId, parentId, name, code, nextSerial, sortOrder]
+      );
+      markUserCatalogUpdated(userId);
+      return mapPgRowToFolder(res.rows[0]);
+    }
+
+    const db = ensureLocalDbLoaded();
+    const nowIso = new Date().toISOString();
+    const folder: ProductFolder = {
+      id: ++db.seq.folder,
+      userId,
+      parentId,
+      name,
+      code,
+      nextSerial,
+      sortOrder,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    db.folders.push(folder);
+    persistLocalDb();
+    markUserCatalogUpdated(userId);
+    return normalizeLocalFolder(folder);
+  },
+
+  /**
+   * 폴더 부분 수정 (이름 · 코드 · 상위 폴더 이동 · 다음 시작 번호)
+   * - 상위 폴더 변경 시 순환(자기 하위로 이동)과 깊이 6단계 초과를 validateFolderMove로 차단합니다.
+   * - nextSerial을 보내지 않으면 PostgreSQL에서 COALESCE로 현재 카운터를 그대로 유지해
+   *   이름만 바꾸는 사이 다른 기기에서 발급된 번호가 되돌아가지 않게 합니다.
+   */
+  async updateFolder(
+    userId: number,
+    folderId: number,
+    patch: { name?: unknown; code?: unknown; parentId?: number | null; nextSerial?: unknown }
+  ): Promise<ProductFolder> {
+    const folders = await this.listFolders(userId);
+    const target = findOwnedFolder(folders, folderId);
+    if (!target) throw new FolderStoreError('폴더를 찾을 수 없습니다.', 404);
+
+    let name = target.name;
+    if (patch.name !== undefined) {
+      name = sanitizeFolderName(patch.name);
+      if (!name) throw new FolderStoreError('폴더 이름을 입력해 주세요.');
+    }
+    const code = patch.code !== undefined ? sanitizeFolderCode(patch.code) : target.code;
+    const nextSerial =
+      patch.nextSerial !== undefined
+        ? sanitizeSerialNumber(patch.nextSerial, target.nextSerial)
+        : null;
+
+    let parentId = target.parentId;
+    let sortOrder = target.sortOrder;
+    if (patch.parentId !== undefined) {
+      const requestedParent = parseNullableFolderId(patch.parentId);
+      if (requestedParent !== null && !findOwnedFolder(folders, requestedParent)) {
+        throw new FolderStoreError('옮길 상위 폴더를 찾을 수 없습니다.', 404);
+      }
+      const moveCheck = validateFolderMove(folders, target.id, requestedParent);
+      if (!moveCheck.ok) throw new FolderStoreError(moveCheck.error);
+      if (requestedParent !== target.parentId) {
+        parentId = requestedParent;
+        sortOrder =
+          folders
+            .filter((f) => f.parentId === requestedParent && f.id !== target.id)
+            .reduce((acc, f) => Math.max(acc, f.sortOrder), 0) + 1;
+      }
+    }
+
+    if (hasSiblingNameConflict(folders, parentId, name, target.id)) {
+      throw new FolderStoreError('같은 위치에 같은 이름의 폴더가 이미 있습니다.');
+    }
+
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        `UPDATE product_folders
+            SET name = $1,
+                code = $2,
+                parent_id = $3,
+                sort_order = $4,
+                next_serial = COALESCE($5::int, next_serial),
+                updated_at = NOW()
+          WHERE id = $6 AND user_id = $7
+          RETURNING *`,
+        [name, code, parentId, sortOrder, nextSerial, target.id, userId]
+      );
+      if (!res.rows[0]) throw new FolderStoreError('폴더를 찾을 수 없습니다.', 404);
+      markUserCatalogUpdated(userId);
+      return mapPgRowToFolder(res.rows[0]);
+    }
+
+    const db = ensureLocalDbLoaded();
+    const record = db.folders.find((f) => f.id === target.id && f.userId === userId);
+    if (!record) throw new FolderStoreError('폴더를 찾을 수 없습니다.', 404);
+    record.name = name;
+    record.code = code;
+    record.parentId = parentId;
+    record.sortOrder = sortOrder;
+    if (nextSerial !== null) record.nextSerial = nextSerial;
+    record.updatedAt = new Date().toISOString();
+    persistLocalDb();
+    markUserCatalogUpdated(userId);
+    return normalizeLocalFolder(record);
+  },
+
+  /**
+   * 폴더 삭제
+   * - move_up: 이 폴더 1개만 삭제. 직속 하위 폴더는 한 단계 위(없으면 루트)로 재배치(이름 겹치면 ` (2)` 접미),
+   *            직속 상품은 상위 폴더(없으면 미분류)로 이동하며 관리품번은 그대로 유지합니다.
+   * - delete_all: 하위 폴더 전체와 그 안의 상품을 모두 삭제합니다(기존 상품 일괄삭제 로직 재사용).
+   * - 작업 폴더가 삭제된 폴더를 가리키면 상위 폴더(없으면 미분류)로 자동 보정합니다.
+   */
+  async deleteFolder(
+    userId: number,
+    folderId: number,
+    mode: FolderDeleteMode
+  ): Promise<{ deletedFolderIds: number[]; movedProductCount: number; deletedProductCount: number }> {
+    const folders = await this.listFolders(userId);
+    const target = findOwnedFolder(folders, folderId);
+    if (!target) throw new FolderStoreError('폴더를 찾을 수 없습니다.', 404);
+    const parentId = findOwnedFolder(folders, target.parentId)?.id ?? null;
+
+    let deletedFolderIds: number[] = [];
+    let movedProductCount = 0;
+    let deletedProductCount = 0;
+
+    if (mode === 'delete_all') {
+      deletedFolderIds = collectDescendantFolderIds(folders, target.id);
+      const idSet = new Set(deletedFolderIds);
+      let productIds: number[];
+      if (hasPostgresConfig) {
+        const res = await queryPg(
+          'SELECT id FROM products WHERE user_id = $1 AND folder_id = ANY($2::int[])',
+          [userId, deletedFolderIds]
+        );
+        productIds = res.rows.map((r) => Number(r.id));
+      } else {
+        const db = ensureLocalDbLoaded();
+        productIds = db.products
+          .filter((p) => p.userId === userId && idSet.has(parseNullableFolderId(p.folderId) ?? -1))
+          .map((p) => p.id);
+      }
+      // 상품 삭제는 기존 일괄삭제(deleteProducts)와 동일 경로를 사용해 부수효과를 하나로 유지합니다.
+      deletedProductCount = await this.deleteProducts(userId, productIds);
+
+      if (hasPostgresConfig) {
+        await queryPg('DELETE FROM product_folders WHERE user_id = $1 AND id = ANY($2::int[])', [
+          userId,
+          deletedFolderIds,
+        ]);
+      } else {
+        const db = ensureLocalDbLoaded();
+        db.folders = db.folders.filter((f) => !(f.userId === userId && idSet.has(f.id)));
+        persistLocalDb();
+      }
+    } else {
+      deletedFolderIds = [target.id];
+      // 한 단계 위로 올라갈 하위 폴더의 이름 충돌을 피하기 위해, 도착 위치의 기존 이름을 먼저 수집합니다.
+      const takenLower = new Set(
+        folders
+          .filter((f) => f.parentId === parentId && f.id !== target.id)
+          .map((f) => f.name.toLowerCase())
+      );
+      const children = folders.filter((f) => f.parentId === target.id);
+      const renamedChildren = children.map((child) => {
+        const uniqueName = makeUniqueFolderName(child.name, takenLower);
+        takenLower.add(uniqueName.toLowerCase());
+        return { id: child.id, name: uniqueName };
+      });
+
+      if (hasPostgresConfig) {
+        // 순서: 상품 이동 → 하위 폴더 재배치 → 폴더 삭제 (중간 실패 시에도 상품이 사라진 폴더에 묶이지 않도록)
+        const moved = await queryPg(
+          `UPDATE products SET folder_id = $1, updated_at = CURRENT_TIMESTAMP
+            WHERE user_id = $2 AND folder_id = $3`,
+          [parentId, userId, target.id]
+        );
+        movedProductCount = moved.rowCount || 0;
+        for (const child of renamedChildren) {
+          await queryPg(
+            `UPDATE product_folders SET parent_id = $1, name = $2, updated_at = NOW()
+              WHERE id = $3 AND user_id = $4`,
+            [parentId, child.name, child.id, userId]
+          );
+        }
+        await queryPg('DELETE FROM product_folders WHERE id = $1 AND user_id = $2', [
+          target.id,
+          userId,
+        ]);
+      } else {
+        const db = ensureLocalDbLoaded();
+        const nowIso = new Date().toISOString();
+        for (const p of db.products) {
+          if (p.userId === userId && parseNullableFolderId(p.folderId) === target.id) {
+            p.folderId = parentId;
+            p.updatedAt = nowIso;
+            movedProductCount += 1;
+          }
+        }
+        const renameMap = new Map(renamedChildren.map((c) => [c.id, c.name]));
+        for (const f of db.folders) {
+          if (f.userId === userId && renameMap.has(f.id)) {
+            f.parentId = parentId;
+            f.name = renameMap.get(f.id)!;
+            f.updatedAt = nowIso;
+          }
+        }
+        db.folders = db.folders.filter((f) => !(f.userId === userId && f.id === target.id));
+        persistLocalDb();
+      }
+    }
+
+    // 작업 폴더 자동 보정: 삭제된 폴더를 가리키면 상위 폴더(없으면 미분류)로 옮깁니다.
+    const user = await this.findUserById(userId);
+    const activeId = parseNullableFolderId(user?.activeFolderId);
+    if (activeId !== null && deletedFolderIds.includes(activeId)) {
+      await this.writeActiveFolderId(userId, parentId);
+    }
+
+    markUserCatalogUpdated(userId);
+    return { deletedFolderIds, movedProductCount, deletedProductCount };
+  },
+
+  /** 품번 규칙(일련번호 자릿수 · 구분자) 조회 — 저장값이 없거나 손상되면 기본값(3자리 · 구분자 없음) */
+  async getProductCodeSettings(userId: number): Promise<ProductCodeSettings> {
+    const user = await this.findUserById(userId);
+    return normalizeProductCodeSettings(user?.productCodeSettings);
+  },
+
+  async saveProductCodeSettings(userId: number, raw: unknown): Promise<ProductCodeSettings> {
+    const settings = normalizeProductCodeSettings(raw);
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        'UPDATE users SET product_code_settings_json = $1 WHERE id = $2 RETURNING id',
+        [JSON.stringify(settings), userId]
+      );
+      if (!res.rows[0]) throw new FolderStoreError('계정 정보를 찾을 수 없습니다.', 404);
+    } else {
+      const db = ensureLocalDbLoaded();
+      const target = db.users.find((u) => u.id === userId);
+      if (!target) throw new FolderStoreError('계정 정보를 찾을 수 없습니다.', 404);
+      target.productCodeSettings = settings;
+      persistLocalDb();
+    }
+    markUserCatalogUpdated(userId);
+    return settings;
+  },
+
+  /**
+   * 작업 폴더 지정 (null = 미분류). PC와 모바일이 서버의 같은 값을 공유합니다.
+   */
+  async setActiveFolder(userId: number, folderId: number | null): Promise<number | null> {
+    const cleanId = parseNullableFolderId(folderId);
+    if (cleanId !== null) {
+      const folders = await this.listFolders(userId);
+      if (!findOwnedFolder(folders, cleanId)) {
+        throw new FolderStoreError('작업 폴더로 지정할 폴더를 찾을 수 없습니다.', 404);
+      }
+    }
+    await this.writeActiveFolderId(userId, cleanId);
+    markUserCatalogUpdated(userId);
+    return cleanId;
+  },
+
+  /** 작업 폴더 값 저장 (소유권 검증은 호출부 책임) */
+  async writeActiveFolderId(userId: number, folderId: number | null): Promise<void> {
+    if (hasPostgresConfig) {
+      const res = await queryPg('UPDATE users SET active_folder_id = $1 WHERE id = $2 RETURNING id', [
+        folderId,
+        userId,
+      ]);
+      if (!res.rows[0]) throw new FolderStoreError('계정 정보를 찾을 수 없습니다.', 404);
+      return;
+    }
+    const db = ensureLocalDbLoaded();
+    const target = db.users.find((u) => u.id === userId);
+    if (!target) throw new FolderStoreError('계정 정보를 찾을 수 없습니다.', 404);
+    target.activeFolderId = folderId;
+    persistLocalDb();
+  },
+
+  /**
+   * 새 상품을 저장할 폴더를 결정합니다.
+   * - undefined면 작업 폴더, 숫자면 그 폴더, null이면 미분류.
+   * - 본인 소유가 아니거나 사라진 폴더는 오류 대신 미분류(null)로 안전하게 처리해 등록 자체가 막히지 않게 합니다.
+   */
+  async resolveDraftFolderId(
+    userId: number,
+    requested: number | null | undefined
+  ): Promise<number | null> {
+    let candidate: number | null;
+    if (requested === undefined) {
+      const user = await this.findUserById(userId);
+      candidate = parseNullableFolderId(user?.activeFolderId);
+    } else {
+      candidate = parseNullableFolderId(requested);
+    }
+    if (candidate === null) return null;
+    const folders = await this.listFolders(userId);
+    return findOwnedFolder(folders, candidate)?.id ?? null;
+  },
+
+  /**
+   * 폴더 규칙에 따른 다음 관리품번을 원자적으로 발급합니다.
+   * - 경로에 폴더 코드가 하나도 없으면 ''(자동 품번 없음)을 반환합니다.
+   * - PostgreSQL: `UPDATE ... SET next_serial = next_serial + 1 RETURNING` 한 문장으로 카운터를 올려
+   *   PC와 폰이 동시에 등록해도 같은 일련번호를 두 번 받지 않습니다.
+   * - 같은 계정에 이미 같은 품번(대소문자 무시)이 있으면 다음 번호로 건너뜁니다(최대 10,000회).
+   * - 품번 문자열 조합은 화면 미리보기와 같은 shared/productCodeRules 함수만 사용합니다.
+   */
+  async issueNextFolderSerialCode(userId: number, folderId: number | null): Promise<string> {
+    if (folderId === null) return '';
+    const folders = await this.listFolders(userId);
+    const folderPath = buildFolderPath(folders, folderId);
+    const leaf = folderPath[folderPath.length - 1];
+    if (!leaf) return '';
+    const settings = await this.getProductCodeSettings(userId);
+    const prefix = buildFolderCodePrefix(folderPath, settings);
+    if (!prefix) return '';
+
+    const overflowError = () =>
+      new FolderStoreError(
+        `폴더 '${leaf.name}'의 일련번호가 최대치(${MAX_SERIAL_NUMBER.toLocaleString('ko-KR')})에 도달했습니다. 새 폴더를 만들어 주세요.`
+      );
+
+    if (hasPostgresConfig) {
+      // 접두어로 시작하는 기존 품번만 미리 모아 두고, 건너뛰기 판정은 메모리에서 수행해 왕복 쿼리를 줄입니다.
+      const takenRes = await queryPg(
+        `SELECT UPPER(product_code) AS code FROM products
+          WHERE user_id = $1 AND UPPER(product_code) LIKE $2 ESCAPE '!'`,
+        [userId, `${escapeSqlLikePattern(prefix.toUpperCase())}%`]
+      );
+      const taken = new Set<string>(
+        takenRes.rows.map((r) => String(r.code || '').trim()).filter(Boolean)
+      );
+      for (let attempt = 0; attempt < MAX_SERIAL_SKIP_ATTEMPTS; attempt++) {
+        const res = await queryPg(
+          `UPDATE product_folders
+              SET next_serial = next_serial + 1, updated_at = NOW()
+            WHERE id = $1 AND user_id = $2
+            RETURNING next_serial - 1 AS issued`,
+          [leaf.id, userId]
+        );
+        if (!res.rows[0]) return '';
+        const issued = Math.floor(Number(res.rows[0].issued));
+        if (!Number.isFinite(issued) || issued > MAX_SERIAL_NUMBER) throw overflowError();
+        const code = formatAutoProductCode(prefix, Math.max(1, issued), settings);
+        if (code && !taken.has(code.toUpperCase())) return code;
+      }
+      throw new FolderStoreError('사용 가능한 관리품번을 찾지 못했습니다. 시작 번호를 바꿔 주세요.');
+    }
+
+    // 로컬 JSON: Node 단일 스레드에서 await 없이 동기로 처리되므로 발급 도중 다른 요청이 끼어들 수 없습니다.
+    const db = ensureLocalDbLoaded();
+    const record = db.folders.find((f) => f.id === leaf.id && f.userId === userId);
+    if (!record) return '';
+    const taken = new Set<string>(
+      db.products
+        .filter((p) => p.userId === userId)
+        .map((p) => String(p.productCode || '').trim().toUpperCase())
+        .filter(Boolean)
+    );
+    for (let attempt = 0; attempt < MAX_SERIAL_SKIP_ATTEMPTS; attempt++) {
+      const rawSerial = Math.floor(Number(record.nextSerial));
+      const serial = Number.isFinite(rawSerial) && rawSerial >= 1 ? rawSerial : 1;
+      if (serial > MAX_SERIAL_NUMBER) {
+        persistLocalDb();
+        throw overflowError();
+      }
+      record.nextSerial = serial + 1;
+      record.updatedAt = new Date().toISOString();
+      const code = formatAutoProductCode(prefix, serial, settings);
+      if (code && !taken.has(code.toUpperCase())) {
+        persistLocalDb();
+        return code;
+      }
+    }
+    persistLocalDb();
+    throw new FolderStoreError('사용 가능한 관리품번을 찾지 못했습니다. 시작 번호를 바꿔 주세요.');
+  },
+
+  /**
+   * 상품을 다른 폴더(null = 미분류)로 옮깁니다.
+   * - keep: 폴더만 바꾸고 관리품번은 그대로 두며 keptCodeCount로 집계합니다.
+   * - reissue: 대상 폴더 규칙으로 새 품번을 발급하고 이전 품번은 codeHistory 맨 앞에 보관합니다.
+   *   대상 폴더 경로에 코드가 없어 새 품번을 만들 수 없으면 기존 품번을 유지하고 keptCodeCount로 집계합니다.
+   * - 이미 대상 폴더에 있는 상품은 일련번호를 낭비하지 않도록 품번을 다시 발급하지 않습니다(탐색기의 같은 폴더 붙여넣기와 동일).
+   * - 통합 순번(seqNum) 오름차순으로 처리해 새 품번도 등록 순서대로 매겨지게 합니다.
+   */
+  async moveProductsToFolder(
+    userId: number,
+    productIds: number[],
+    targetFolderId: number | null,
+    codeMode: FolderMoveCodeMode
+  ): Promise<{
+    movedCount: number;
+    reissuedCount: number;
+    keptCodeCount: number;
+    products: ProductItem[];
+  }> {
+    const ids = Array.from(
+      new Set(productIds.map((n) => Math.floor(Number(n))).filter((n) => Number.isInteger(n) && n > 0))
+    );
+    if (ids.length === 0) throw new FolderStoreError('이동할 상품을 선택해 주세요.');
+
+    const cleanTarget = parseNullableFolderId(targetFolderId);
+    if (cleanTarget !== null) {
+      const folders = await this.listFolders(userId);
+      if (!findOwnedFolder(folders, cleanTarget)) {
+        throw new FolderStoreError('옮길 폴더를 찾을 수 없습니다.', 404);
+      }
+    }
+
+    // 본인 상품만, 통합 순번 오름차순으로 가져옵니다.
+    let ownedProducts: ProductItem[];
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        'SELECT * FROM products WHERE user_id = $1 AND id = ANY($2::int[]) ORDER BY seq_num ASC, id ASC',
+        [userId, ids]
+      );
+      ownedProducts = res.rows.map(mapPgRowToProduct);
+    } else {
+      const idSet = new Set(ids);
+      const db = ensureLocalDbLoaded();
+      ownedProducts = db.products
+        .filter((p) => p.userId === userId && idSet.has(p.id))
+        .sort((a, b) => a.seqNum - b.seqNum || a.id - b.id)
+        .map(normalizeLocalProduct);
+    }
+
+    let reissuedCount = 0;
+    let keptCodeCount = 0;
+    const resultProducts: ProductItem[] = [];
+
+    for (const product of ownedProducts) {
+      const currentFolderId = parseNullableFolderId(product.folderId);
+      let nextCode = String(product.productCode || '');
+      let nextHistory = parseCodeHistory(product.codeHistory);
+
+      if (codeMode === 'reissue') {
+        if (currentFolderId === cleanTarget) {
+          keptCodeCount += 1;
+        } else {
+          const issued = await this.issueNextFolderSerialCode(userId, cleanTarget);
+          if (issued) {
+            nextHistory = prependCodeHistory(nextHistory, nextCode, issued);
+            nextCode = issued;
+            reissuedCount += 1;
+          } else {
+            keptCodeCount += 1;
+          }
+        }
+      } else {
+        // codeMode === 'keep'인 경우에도 기존 품번 유지 건수가 누락되지 않도록 keptCodeCount를 집계합니다.
+        keptCodeCount += 1;
+      }
+
+      if (hasPostgresConfig) {
+        const res = await queryPg(
+          `UPDATE products
+              SET folder_id = $1,
+                  product_code = $2,
+                  code_history_json = $3,
+                  updated_at = CURRENT_TIMESTAMP
+            WHERE id = $4 AND user_id = $5
+            RETURNING *`,
+          [cleanTarget, nextCode, JSON.stringify(nextHistory), product.id, userId]
+        );
+        if (res.rows[0]) resultProducts.push(mapPgRowToProduct(res.rows[0]));
+      } else {
+        const db = ensureLocalDbLoaded();
+        const record = db.products.find((p) => p.id === product.id && p.userId === userId);
+        if (!record) continue;
+        record.folderId = cleanTarget;
+        record.productCode = nextCode;
+        record.codeHistory = nextHistory;
+        record.updatedAt = new Date().toISOString();
+        resultProducts.push(normalizeLocalProduct(record));
+      }
+    }
+
+    if (!hasPostgresConfig) persistLocalDb();
+    markUserCatalogUpdated(userId);
+    return {
+      movedCount: resultProducts.length,
+      reissuedCount,
+      keptCodeCount,
+      products: resultProducts,
+    };
   },
 
   // ==================== SHIPPING ORDERS ====================

@@ -141,6 +141,10 @@ async function main() {
     assert.equal(detailJson.product.images.length, 5); // 원본 1 + 디테일 합본 4
     console.log('   ✅ 상품 등록 및 8부위 디테일컷 합본 4장 클라우드 생성 통과');
 
+    console.log('🔍 [3+/6] 커스텀 폴더 · 폴더 기반 자동 관리품번(발급·건너뛰기·이동·삭제) 검증...');
+    await verifyFolderProductCodeRules(baseUrl, token, sampleBuf.toString('base64'));
+    console.log('   ✅ 폴더별 일련번호 · 구분자/자릿수 · 중복 건너뛰기 · 재발급/유지 이동 · 순환 차단 · 삭제 보정 통과');
+
     console.log('🔍 [4/6] 번개장터 · 스마트스토어 · 카페24 엑셀(.xlsx) 및 맞춤 템플릿 매핑 검증...');
     for (const target of ['bunjang', 'naver_smartstore', 'cafe24'] as const) {
       const exRes = await fetch(`${baseUrl}/api/platforms/excel-export`, {
@@ -271,3 +275,139 @@ main().catch((err) => {
   console.error('❌ 검증 실패:', err);
   process.exit(1);
 });
+
+/**
+ * 커스텀 폴더 + 자동 관리품번 REST 통합 검증
+ * - 실제 HTTP 경로(/api/folders, /api/products, /api/products/move)를 그대로 호출해
+ *   서버 발급 품번이 shared/productCodeRules 규칙과 정확히 일치하는지 확인합니다.
+ */
+async function verifyFolderProductCodeRules(
+  baseUrl: string,
+  token: string,
+  sampleBase64: string
+): Promise<void> {
+  const call = async (method: string, urlPath: string, body?: unknown) => {
+    const res = await fetch(`${baseUrl}${urlPath}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const json: any = await res.json().catch(() => null);
+    return { status: res.status, json };
+  };
+  const expectOk = async (method: string, urlPath: string, body?: unknown) => {
+    const r = await call(method, urlPath, body);
+    assert.ok(r.status >= 200 && r.status < 300, `${method} ${urlPath} 실패(${r.status}): ${JSON.stringify(r.json)}`);
+    return r.json;
+  };
+  // folderId 키를 생략하면 작업 폴더에 저장, 넘기면 해당 폴더(null = 미분류)에 저장됩니다.
+  const createProduct = async (extra: Record<string, unknown> = {}) => {
+    const json = await expectOk('POST', '/api/products', {
+      skipAi: true,
+      productName: '폴더 품번 검증 상품',
+      salePrice: 10000,
+      base64Photos: [{ base64: sampleBase64, mimeType: 'image/jpeg', role: 'original' }],
+      ...extra,
+    });
+    return json.product;
+  };
+
+  // 1) 12월(12) > 17일(17) 생성 + 작업 폴더 지정 → 1217001, 1217002 (통합 순번 연속)
+  const dec = (await expectOk('POST', '/api/folders', { name: '12월', parentId: null, code: '12' })).folder;
+  const day17 = (await expectOk('POST', '/api/folders', { name: '17일', parentId: dec.id, code: '17' })).folder;
+  const dupName = await call('POST', '/api/folders', { name: '12월', parentId: null });
+  assert.equal(dupName.status, 400, '같은 위치 같은 이름 폴더 중복 생성이 차단되지 않았습니다.');
+  const activeRes = await expectOk('PUT', '/api/folders/active', { folderId: day17.id });
+  assert.equal(activeRes.activeFolderId, day17.id);
+
+  const pA = await createProduct();
+  const pB = await createProduct();
+  assert.equal(pA.productCode, '1217001', `첫 자동 품번 오류: ${pA.productCode}`);
+  assert.equal(pB.productCode, '1217002', `두 번째 자동 품번 오류: ${pB.productCode}`);
+  assert.equal(pA.folderId, day17.id, '작업 폴더 저장 실패');
+  assert.equal(pB.seqNum, pA.seqNum + 1, '통합 순번(seqNum)이 연속되지 않습니다.');
+
+  // 2) 시작 번호 50으로 변경 → 1217050
+  await expectOk('PATCH', `/api/folders/${day17.id}`, { nextSerial: 50 });
+  const p50 = await createProduct();
+  assert.equal(p50.productCode, '1217050', `시작 번호 변경 반영 실패: ${p50.productCode}`);
+
+  // 3) 구분자 '-', 4자리 → 12-17-0051
+  const settingsRes = await expectOk('PUT', '/api/folders/settings', { serialDigits: 4, separator: '-' });
+  assert.deepEqual(settingsRes.settings, { serialDigits: 4, separator: '-' });
+  const p51 = await createProduct();
+  assert.equal(p51.productCode, '12-17-0051', `구분자/자릿수 반영 실패: ${p51.productCode}`);
+
+  // 4) 직접 입력 품번 우선 + 일련번호 미소모, 기존 품번과 겹치면 다음 번호로 건너뛰기
+  const manual = await createProduct({ productCode: 'MY-CODE-1' });
+  assert.equal(manual.productCode, 'MY-CODE-1', '직접 입력 관리품번이 우선되지 않았습니다.');
+  assert.equal(manual.folderId, day17.id);
+  const blocker = await createProduct({ productCode: '12-17-0052', folderId: null });
+  assert.equal(blocker.folderId, null, 'folderId=null 요청이 미분류로 저장되지 않았습니다.');
+  const pSkip = await createProduct();
+  assert.equal(pSkip.productCode, '12-17-0053', `기존 품번 건너뛰기 실패: ${pSkip.productCode}`);
+
+  // 5) 다른 폴더로 reissue 이동 → 새 품번 + codeHistory, keep 이동 → 품번 유지
+  const day18 = (await expectOk('POST', '/api/folders', { name: '18일', parentId: dec.id, code: '18' })).folder;
+  const reissue = await expectOk('POST', '/api/products/move', {
+    productIds: [pA.id],
+    targetFolderId: day18.id,
+    codeMode: 'reissue',
+  });
+  assert.equal(reissue.reissuedCount, 1);
+  assert.equal(reissue.products[0].productCode, '12-18-0001', `재발급 품번 오류: ${reissue.products[0].productCode}`);
+  assert.equal(reissue.products[0].codeHistory[0], '1217001', '이전 품번 이력 보관 실패');
+  const keep = await expectOk('POST', '/api/products/move', {
+    productIds: [pB.id],
+    targetFolderId: day18.id,
+    codeMode: 'keep',
+  });
+  assert.equal(keep.reissuedCount, 0);
+  assert.equal(keep.keptCodeCount, 1);
+  assert.equal(keep.products[0].productCode, '1217002', 'keep 이동 시 품번이 바뀌었습니다.');
+  assert.equal(keep.products[0].folderId, day18.id);
+
+  // 6) 순환 이동(부모를 자식 아래로) 거부
+  const cyclic = await call('PATCH', `/api/folders/${dec.id}`, { parentId: day17.id });
+  assert.equal(cyclic.status, 400, '순환 폴더 이동이 차단되지 않았습니다.');
+
+  // 7) move_up 삭제 → 상품은 상위(12월)로 이동(품번 유지) + 작업 폴더 자동 보정
+  await expectOk('PUT', '/api/folders/active', { folderId: day18.id });
+  const delRes = await expectOk('DELETE', `/api/folders/${day18.id}`, { mode: 'move_up' });
+  assert.deepEqual(delRes.deletedFolderIds, [day18.id]);
+  assert.equal(delRes.movedProductCount, 2);
+  const tree = await expectOk('GET', '/api/folders');
+  assert.equal(tree.activeFolderId, dec.id, '삭제된 작업 폴더가 상위 폴더로 보정되지 않았습니다.');
+  assert.equal(tree.counts[String(dec.id)], 2, '상위 폴더 상품 수 집계 오류');
+  const me = await expectOk('GET', '/api/auth/me');
+  assert.equal(me.user.activeFolderId, dec.id, '/api/auth/me 작업 폴더 노출 오류');
+  assert.deepEqual(me.user.productCodeSettings, { serialDigits: 4, separator: '-' });
+  const listJson = await expectOk('GET', '/api/products');
+  const movedA = listJson.items.find((p: any) => p.id === pA.id);
+  assert.equal(movedA.folderId, dec.id);
+  assert.equal(movedA.productCode, '12-18-0001', 'move_up 삭제 시 품번이 바뀌면 안 됩니다.');
+
+  // 8) 코드 없는 폴더로 reissue 이동 → 새 품번을 만들 수 없으므로 기존 품번 유지
+  const noCode = (await expectOk('POST', '/api/folders', { name: '보관함', parentId: null })).folder;
+  const keptRes = await expectOk('POST', '/api/products/move', {
+    productIds: [pB.id],
+    targetFolderId: noCode.id,
+    codeMode: 'reissue',
+  });
+  assert.equal(keptRes.keptCodeCount, 1);
+  assert.equal(keptRes.products[0].productCode, '1217002');
+
+  // 9) delete_all → 하위 폴더 + 안의 상품 모두 삭제
+  const tmp = (await expectOk('POST', '/api/folders', { name: 'TMP', parentId: null, code: 'T' })).folder;
+  const tmpChild = (await expectOk('POST', '/api/folders', { name: '하위', parentId: tmp.id })).folder;
+  const tmpProduct = await createProduct({ folderId: tmpChild.id });
+  assert.equal(tmpProduct.productCode, 'T-0001', `코드 없는 하위 폴더는 상위 코드만 사용해야 합니다: ${tmpProduct.productCode}`);
+  const delAll = await expectOk('DELETE', `/api/folders/${tmp.id}`, { mode: 'delete_all' });
+  assert.equal(delAll.deletedFolderIds.length, 2);
+  assert.equal(delAll.deletedProductCount, 1);
+  const afterDel = await expectOk('GET', '/api/products');
+  assert.ok(!afterDel.items.some((p: any) => p.id === tmpProduct.id), 'delete_all 후 상품이 남아 있습니다.');
+
+  // 다음 검증 단계에 영향이 없도록 작업 폴더를 미분류로 되돌립니다.
+  await expectOk('PUT', '/api/folders/active', { folderId: null });
+}

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search, FileSpreadsheet, Trash2, Edit3, CheckCircle2, RefreshCw,
-  RotateCcw, Plus, LayoutGrid, List, Package, Image as ImageIcon, UserCheck,
+  RotateCcw, Plus, LayoutGrid, List, FolderOpen, Package, Image as ImageIcon, UserCheck,
 } from 'lucide-react';
 import { apiDownloadFile, apiFetch } from '../lib/api';
 import { launchPcHelperSync, warmPcHelperPairToken } from '../lib/pcHelperLauncher';
@@ -9,6 +9,7 @@ import type {
   AutoUploadBatchAction, AutoUploadMarket, FruitsUploadMode, PcHelperJob, PcHelperStatusResponse, ProductItem, ProductStatus,
 } from '../../shared/types';
 import { AnalysisStudioView } from '../components/AnalysisStudioView';
+import { DirectoryView } from '../components/directory/DirectoryView';
 import { PcHelperLaunchModal } from '../components/PcHelperLaunchModal';
 import { ProductImagesGalleryModal } from '../components/ProductImagesGalleryModal';
 import { SoldCleanupModal } from '../components/SoldCleanupModal';
@@ -18,6 +19,8 @@ import {
   WorkspaceChannelBar, type WorkspaceChannelKey,
 } from '../components/WorkspaceChannelBar';
 import { useToast } from '../components/ToastContext';
+
+export type ProductViewMode = 'studio' | 'table' | 'directory';
 
 type UploadFilterKey = 'all' | 'none' | 'uploaded' | 'partial';
 
@@ -31,8 +34,8 @@ function countRegisteredChannels(p: ProductItem): number {
 interface ProductListPageProps {
   products: ProductItem[];
   analyzingCount: number;
-  viewMode: 'studio' | 'table';
-  onChangeViewMode: (mode: 'studio' | 'table') => void;
+  viewMode: ProductViewMode;
+  onChangeViewMode: (mode: ProductViewMode) => void;
   onRefresh: () => void;
   onOpenUploadModal: (mode?: 'checklist' | 'sample') => void;
   onEditProduct: (product: ProductItem) => void;
@@ -102,6 +105,7 @@ export function ProductListPage({
       return (
         String(p.seqNum).includes(q) || `#${p.seqNum}`.includes(q) ||
         (p.productCode || '').toLowerCase().includes(q) ||
+        (p.codeHistory || []).some((c) => c.toLowerCase().includes(q)) ||
         (p.styleCode || '').toLowerCase().includes(q) ||
         p.productName.toLowerCase().includes(q) || p.brand.toLowerCase().includes(q) ||
         p.category.toLowerCase().includes(q) || (p.material || '').toLowerCase().includes(q)
@@ -426,17 +430,20 @@ export function ProductListPage({
           </button>
         </div>
 
-        <div className="grid grid-cols-2 gap-2 w-full sm:w-auto sm:flex sm:items-center shrink-0">
-          <div className="grid grid-cols-2 sm:inline-flex h-10 sm:h-9 w-full sm:w-auto items-center rounded-xl border border-slate-200 bg-slate-100 p-0.5 shrink-0">
-            <button type="button" onClick={() => onChangeViewMode('studio')} className={`h-full px-1.5 sm:px-3 rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap min-w-0 transition cursor-pointer ${viewMode === 'studio' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}>
-              <LayoutGrid className="w-3.5 h-3.5 shrink-0" /><span className="sm:hidden">스튜디오</span><span className="hidden sm:inline">스튜디오 뷰</span>
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto shrink-0">
+          <div className="grid grid-cols-3 sm:inline-flex h-10 sm:h-9 w-full sm:w-auto items-center rounded-xl border border-slate-200 bg-slate-100 p-0.5 shrink-0">
+            <button type="button" onClick={() => onChangeViewMode('studio')} className={`h-full px-2 sm:px-3 rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap min-w-0 transition cursor-pointer ${viewMode === 'studio' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}>
+              <LayoutGrid className="w-3.5 h-3.5 shrink-0" /><span className="xl:hidden">스튜디오</span><span className="hidden xl:inline">스튜디오 뷰</span>
             </button>
-            <button type="button" onClick={() => onChangeViewMode('table')} className={`h-full px-1.5 sm:px-3 rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap min-w-0 transition cursor-pointer ${viewMode === 'table' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}>
-              <List className="w-3.5 h-3.5 shrink-0" /><span className="sm:hidden">테이블</span><span className="hidden sm:inline">테이블 뷰</span>
+            <button type="button" onClick={() => onChangeViewMode('table')} className={`h-full px-2 sm:px-3 rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap min-w-0 transition cursor-pointer ${viewMode === 'table' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}>
+              <List className="w-3.5 h-3.5 shrink-0" /><span className="xl:hidden">테이블</span><span className="hidden xl:inline">테이블 뷰</span>
+            </button>
+            <button type="button" onClick={() => onChangeViewMode('directory')} className={`h-full px-2 sm:px-3 rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap min-w-0 transition cursor-pointer ${viewMode === 'directory' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}>
+              <FolderOpen className="w-3.5 h-3.5 shrink-0" /><span className="xl:hidden">디렉토리</span><span className="hidden xl:inline">디렉토리 뷰</span>
             </button>
           </div>
 
-          <button type="button" onClick={() => void handleQuickExcelExport('bunjang')} className="h-10 sm:h-9 w-full sm:w-auto px-2 sm:px-3.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-xs font-bold text-slate-800 inline-flex items-center justify-center gap-1.5 shadow-2xs whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer">
+          <button type="button" onClick={() => void handleQuickExcelExport('bunjang')} className="h-10 sm:h-9 w-full sm:w-auto px-3 sm:px-3.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-xs font-bold text-slate-800 inline-flex items-center justify-center gap-1.5 shadow-2xs whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer">
             <FileSpreadsheet className="w-4 h-4 text-rose-600 shrink-0" />
             <span className="truncate">번개장터 엑셀 {selectedIds.size > 0 ? `(${selectedIds.size})` : '(전체)'}</span>
           </button>
@@ -477,7 +484,7 @@ export function ProductListPage({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="코드, 관리품번, 케어라벨 품번, 상품명, 브랜드 검색..."
+              placeholder="코드, 관리품번, 옛 품번, 케어라벨 품번, 상품명, 브랜드 검색..."
               className="w-full h-10 sm:h-9 pl-9 pr-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
             />
           </div>
@@ -538,8 +545,15 @@ export function ProductListPage({
         onNavigateSettings={onNavigateSettings}
       />
 
-      {/* 빈 화면 가이드 또는 상품 목록 */}
-      {filtered.length === 0 ? (
+      {/* 빈 화면 가이드 또는 상품 목록 (디렉토리 뷰는 빈 상태에서도 폴더 탐색·생성을 허용) */}
+      {viewMode === 'directory' ? (
+        <DirectoryView
+          products={filtered}
+          allProducts={products}
+          onRefresh={onRefresh}
+          onEditProduct={onEditProduct}
+        />
+      ) : filtered.length === 0 ? (
         products.length > 0 ? (
           <div className="bg-white rounded-3xl border border-slate-200 p-12 text-center">
             <div className="w-12 h-12 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-center mx-auto mb-3">

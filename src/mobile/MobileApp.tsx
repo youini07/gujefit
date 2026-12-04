@@ -36,6 +36,7 @@ import { AiFittingModal } from '../components/AiFittingModal';
 import { PwaInstallGuideModal } from '../components/PwaInstallGuideModal';
 import { usePwaInstall } from '../lib/usePwaInstall';
 import { useToast } from '../components/ToastContext';
+import { StorageLocationChip, type StorageLocationInfo } from '../components/StorageLocationChip';
 
 type RecentUploadFilterKey = 'all' | 'none' | 'uploaded' | 'partial';
 
@@ -81,6 +82,9 @@ export function MobileApp({
   const [defectOpen, setDefectOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [sessionRegisteredCount, setSessionRegisteredCount] = useState(0);
+  // 저장 위치 칩이 보여 주는 작업 폴더 (null = 불러오기 실패 → 서버 기본값에 맡김)
+  const [storageInfo, setStorageInfo] = useState<StorageLocationInfo | null>(null);
+  const [storageRefreshKey, setStorageRefreshKey] = useState(0);
 
   const [quickUploadItem, setQuickUploadItem] = useState<ProductItem | null>(null);
   const [fittingItem, setFittingItem] = useState<ProductItem | null>(null);
@@ -161,6 +165,8 @@ export function MobileApp({
       await apiFetch('/api/products', {
         method: 'POST',
         body: JSON.stringify({
+          // 화면에 보이던 저장 위치를 명시해, PC에서 작업 폴더를 바꾼 직후에도 이 상품은 확인한 위치로 저장합니다.
+          ...(storageInfo ? { folderId: storageInfo.activeFolderId } : {}),
           base64Photos: draftPhotos.map((p, i) => ({
             base64: p.base64,
             mimeType: p.mimeType,
@@ -184,6 +190,7 @@ export function MobileApp({
       setDefect('');
       setDefectOpen(false);
       setSessionRegisteredCount((prev) => prev + 1);
+      setStorageRefreshKey((k) => k + 1); // 다음 품번 미리보기 갱신
       toast.success('클라우드 등록 완료. 다음 상품을 촬영하세요.');
       onRefreshAll();
     } catch (err: any) {
@@ -306,6 +313,7 @@ export function MobileApp({
       {/* 탭 1: 연속 촬영 & AI 분석 등록 */}
       {tab === 'shoot' && (
         <form onSubmit={handleMobileRegister} className="p-3.5 space-y-3.5 max-w-lg mx-auto">
+          <StorageLocationChip tone="dark" refreshKey={storageRefreshKey} onChanged={setStorageInfo} />
           {sessionRegisteredCount > 0 && (
             <div className="px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs font-bold flex items-center justify-between gap-2 tabular-nums">
               <span className="inline-flex items-center gap-1.5 min-w-0">
@@ -342,7 +350,7 @@ export function MobileApp({
                 type="text"
                 value={productCode}
                 onChange={(e) => setProductCode(e.target.value)}
-                placeholder="관리품번 (예: A-12)"
+                placeholder={storageInfo?.nextCode ? `비우면 자동 발급 · ${storageInfo.nextCode}` : '관리품번 (예: A-12)'}
                 maxLength={60}
                 className="min-w-0 min-h-11 px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:border-emerald-500 transition"
               />

@@ -13,7 +13,7 @@ import { ToastProvider, useToast } from './components/ToastContext';
 import { AuthPage } from './pages/AuthPage';
 import { LandingPage } from './pages/LandingPage';
 import { WorkspaceLayout, type StudioMenuKey } from './components/WorkspaceLayout';
-import { ProductListPage } from './pages/ProductListPage';
+import { ProductListPage, type ProductViewMode } from './pages/ProductListPage';
 import { ChannelExportPage } from './pages/ChannelExportPage';
 import { PcHelperPage } from './pages/PcHelperPage';
 import { ShippingPage } from './pages/ShippingPage';
@@ -41,7 +41,7 @@ function RootController() {
 
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [uploadModalMode, setUploadModalMode] = useState<'checklist' | 'sample'>('checklist');
-  const [productViewMode, setProductViewMode] = useState<'studio' | 'table'>('studio');
+  const [productViewMode, setProductViewMode] = useState<ProductViewMode>('studio');
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<ProductItem | null>(null);
   const [fittingProduct, setFittingProduct] = useState<ProductItem | null>(null);
@@ -395,7 +395,7 @@ function RootController() {
               onClose={() => setUploadModalOpen(false)}
               onUploaded={(createdCount = 1) => {
                 setActiveMenu('products');
-                setProductViewMode('studio');
+                setProductViewMode((prev) => (prev === 'directory' ? 'directory' : 'studio'));
                 setAnalyzingCount((prev) => Math.max(prev, createdCount));
                 void loadFullData();
               }}
