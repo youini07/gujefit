@@ -30,10 +30,10 @@ import {
   formatFolderPathLabel,
   previewNextProductCode,
 } from '../../../shared/productCodeRules';
+import { MarketLogo, MARKET_LOGO_META } from '../MarketLogo';
 import { isProductRegisteredOnChannel, WORKSPACE_CHANNELS } from '../WorkspaceChannelBar';
 import { BTN_SECONDARY } from './directoryActions';
 import type { DirCommandMap } from './directoryCommands';
-import { MarketDots } from './DirectoryMarketDots';
 import {
   formatDateTime,
   formatPrice,
@@ -341,14 +341,27 @@ export function DirectoryDetailsPanel({
               value={[product.size || '-', product.color || ''].filter(Boolean).join(' · ')}
             />
             <MetaRow label="위치" value={formatFolderPathLabel(folders, fid)} />
-            <div className="flex items-center justify-between gap-3 py-2 text-xs">
-              <dt className="text-slate-500 shrink-0">등록 채널</dt>
-              <dd className="flex items-center gap-1.5 min-w-0">
-                <MarketDots product={product} />
-                <span className="text-slate-700 font-bold truncate">
+            <div className="py-2 text-xs space-y-1.5">
+              <div className="flex items-center justify-between gap-3">
+                <dt className="text-slate-500 shrink-0">등록 채널</dt>
+                <dd className="text-slate-700 font-bold tabular-nums">
                   {regChannels.length > 0 ? `${regChannels.length}개` : '미등록'}
-                </span>
-              </dd>
+                </dd>
+              </div>
+              {regChannels.length > 0 && (
+                <dd className="flex flex-wrap gap-1">
+                  {regChannels.map((ch) => (
+                    <span
+                      key={ch.key}
+                      title={`${ch.label} 등록완료`}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold leading-none whitespace-nowrap"
+                    >
+                      <MarketLogo market={ch.key} size="2xs" />
+                      <span>{MARKET_LOGO_META[ch.key].shortLabel}</span>
+                    </span>
+                  ))}
+                </dd>
+              )}
             </div>
             {historyList.length > 0 && (
               <MetaRow label="옛 품번" value={historyList.slice(0, 3).join(', ')} mono />

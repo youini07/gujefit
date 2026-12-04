@@ -14,6 +14,11 @@ import { getAuthToken } from '../lib/api';
 import { formatMarketTitleWithCode } from '../../shared/priceUtils';
 import type { ProductItem } from '../../shared/types';
 import { useToast } from '../components/ToastContext';
+import {
+  MarketLogo,
+  MARKET_LOGO_META,
+  type MarketLogoKey,
+} from '../components/MarketLogo';
 
 interface UniversalQuickUploadModalProps {
   product: ProductItem | null;
@@ -324,7 +329,7 @@ export function UniversalQuickUploadModal({
       }}
     >
       <div
-        className="bg-slate-900 text-slate-100 border-t sm:border border-slate-700 rounded-t-3xl sm:rounded-3xl w-full max-w-lg max-h-[92vh] overflow-y-auto p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:pb-5 shadow-2xl space-y-4"
+        className="bg-slate-900 text-slate-100 border-t sm:border border-slate-700 rounded-t-3xl sm:rounded-3xl w-full max-w-lg max-h-[92vh] overflow-y-auto p-4 sm:p-5 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:pb-5 shadow-2xl space-y-4"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-2">
@@ -346,43 +351,71 @@ export function UniversalQuickUploadModal({
           </button>
         </div>
 
-        {/* 플랫폼별 제목 글자수·문구 양식 선택 */}
-        <div className="flex gap-1.5 overflow-x-auto pb-1">
-          {PLATFORM_PRESETS.map((p) => (
-            <button
-              key={p.key}
-              type="button"
-              onClick={() => setPreset(p.key)}
-              className={`min-h-10 px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition cursor-pointer ${
-                preset === p.key
-                  ? 'bg-white text-slate-950'
-                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-              }`}
-            >
-              {p.label}
-            </button>
-          ))}
+        {/* 플랫폼별 제목 글자수·문구 양식 선택 (7개 균등 1줄, 가로 스크롤 제거) */}
+        <div
+          role="radiogroup"
+          aria-label="판매 마켓 양식 선택"
+          className="grid grid-cols-7 gap-1"
+        >
+          {PLATFORM_PRESETS.map((p) => {
+            const active = preset === p.key;
+            const marketKey: MarketLogoKey | null = p.key === 'universal' ? null : p.key;
+            const fullTitle = marketKey ? MARKET_LOGO_META[marketKey].label : '범용';
+            const microLabel = marketKey ? MARKET_LOGO_META[marketKey].microLabel : '범용';
+            return (
+              <button
+                key={p.key}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                title={fullTitle}
+                onClick={() => setPreset(p.key)}
+                className={`flex flex-col items-center justify-center gap-1 py-1.5 px-0.5 min-h-[48px] min-w-0 rounded-lg border transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-slate-800 border-emerald-500 text-emerald-300'
+                    : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:bg-slate-800/70 hover:text-slate-200'
+                }`}
+              >
+                {marketKey ? (
+                  <MarketLogo market={marketKey} size="sm" dimmed={!active} />
+                ) : (
+                  <span
+                    className={`w-5 h-5 rounded-[5px] inline-flex items-center justify-center shrink-0 border ${
+                      active
+                        ? 'bg-slate-700 border-emerald-500/60 text-emerald-300'
+                        : 'bg-slate-900 border-slate-700 text-slate-400'
+                    }`}
+                  >
+                    <Globe className="w-3.5 h-3.5" />
+                  </span>
+                )}
+                <span className="text-[10px] font-bold leading-none truncate max-w-full">
+                  {microLabel}
+                </span>
+              </button>
+            );
+          })}
         </div>
 
         {/* 1단계: 톡톡 개별 사진 저장 & 전체 한 번에 저장 */}
-        <div className="p-4 rounded-2xl bg-slate-800/80 border border-slate-700 space-y-3">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <span className="text-xs font-extrabold text-white tabular-nums">
-              1. 사진 저장 ({savedIndices.size}/{product.images.length}장 저장됨)
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-slate-800/80 border border-slate-700 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-extrabold text-white tabular-nums truncate">
+              1. 사진 저장 ({savedIndices.size}/{product.images.length})
             </span>
-            <label className="min-h-8 flex items-center gap-1.5 text-[11px] text-emerald-300 font-bold whitespace-nowrap cursor-pointer">
+            <label className="min-h-8 flex items-center gap-1.5 text-[11px] text-emerald-300 font-bold whitespace-nowrap shrink-0 cursor-pointer">
               <input
                 type="checkbox"
                 checked={reverseOrderForGallery}
                 onChange={(e) => setReverseOrderForGallery(e.target.checked)}
                 className="w-4 h-4 accent-emerald-500"
               />
-              <span>대표순 정렬(역순 저장)</span>
+              <span>역순 저장(대표순)</span>
             </label>
           </div>
 
           <p className="text-[11px] text-slate-300 leading-snug">
-            사진을 톡 누르면 폰에 바로 저장됩니다. (저장한 사진은 체크 표시)
+            사진을 누르면 기기에 바로 저장됩니다.
           </p>
 
           <div className="grid grid-cols-3 gap-2.5">
@@ -437,13 +470,19 @@ export function UniversalQuickUploadModal({
         </div>
 
         {/* 2단계: 항목별 원터치 복사 패드 */}
-        <div className="p-4 rounded-2xl bg-slate-800/80 border border-slate-700 space-y-2.5">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-slate-800/80 border border-slate-700 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-extrabold text-white">
-              2. 항목별 복사 ({activePresetInfo.label} 기준)
+            <span className="text-xs font-extrabold text-white inline-flex items-center gap-1.5 min-w-0">
+              <span className="shrink-0">2. 항목별 복사</span>
+              {preset !== 'universal' && (
+                <MarketLogo market={preset} size="2xs" />
+              )}
+              <span className="text-slate-400 font-bold truncate">
+                {activePresetInfo.label}
+              </span>
             </span>
             {copiedKeys.size > 0 && (
-              <span className="text-[11px] font-bold text-emerald-400 tabular-nums">
+              <span className="text-[11px] font-bold text-emerald-400 whitespace-nowrap shrink-0 tabular-nums">
                 {copiedKeys.size}개 복사됨
               </span>
             )}
@@ -453,7 +492,7 @@ export function UniversalQuickUploadModal({
             <button
               type="button"
               onClick={() => void copyText('title', '제목', formattedTitle)}
-              className={`min-w-0 min-h-11 py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap border transition cursor-pointer ${
+              className={`min-w-0 min-h-11 py-2.5 px-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap border transition cursor-pointer ${
                 copiedKeys.has('title')
                   ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
                   : 'bg-slate-700 hover:bg-slate-600 border-transparent text-slate-100'
@@ -464,12 +503,12 @@ export function UniversalQuickUploadModal({
               ) : (
                 <Copy className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               )}
-              <span>{copiedKeys.has('title') ? '제목 복사됨' : '제목 복사'}</span>
+              <span className="truncate">{copiedKeys.has('title') ? '제목 복사됨' : '제목 복사'}</span>
             </button>
             <button
               type="button"
               onClick={() => void copyText('price', '판매가격', String(product.salePrice || ''))}
-              className={`min-w-0 min-h-11 py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap tabular-nums border transition cursor-pointer ${
+              className={`min-w-0 min-h-11 py-2.5 px-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap tabular-nums border transition cursor-pointer ${
                 copiedKeys.has('price')
                   ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
                   : 'bg-slate-700 hover:bg-slate-600 border-transparent text-slate-100'
@@ -482,14 +521,14 @@ export function UniversalQuickUploadModal({
               )}
               <span className="truncate">
                 {copiedKeys.has('price')
-                  ? `${(product.salePrice || 0).toLocaleString()}원 복사됨`
-                  : `가격 (${(product.salePrice || 0).toLocaleString()}원)`}
+                  ? '가격 복사됨'
+                  : `가격 ${(product.salePrice || 0).toLocaleString()}원`}
               </span>
             </button>
             <button
               type="button"
               onClick={() => void copyText('body', '상세본문', bodyText)}
-              className={`min-w-0 min-h-11 py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap border transition cursor-pointer ${
+              className={`min-w-0 min-h-11 py-2.5 px-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap border transition cursor-pointer ${
                 copiedKeys.has('body')
                   ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
                   : 'bg-slate-700 hover:bg-slate-600 border-transparent text-slate-100'
@@ -500,12 +539,12 @@ export function UniversalQuickUploadModal({
               ) : (
                 <FileText className="w-3.5 h-3.5 text-slate-300 shrink-0" />
               )}
-              <span>{copiedKeys.has('body') ? '상세본문 복사됨' : '상세본문 복사'}</span>
+              <span className="truncate">{copiedKeys.has('body') ? '본문 복사됨' : '본문 복사'}</span>
             </button>
             <button
               type="button"
               onClick={() => void copyText('size', measurementCopyLabel, measurementText)}
-              className={`min-w-0 min-h-11 py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap tabular-nums border transition cursor-pointer ${
+              className={`min-w-0 min-h-11 py-2.5 px-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap tabular-nums border transition cursor-pointer ${
                 copiedKeys.has('size')
                   ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
                   : 'bg-slate-700 hover:bg-slate-600 border-transparent text-slate-100'
@@ -517,13 +556,13 @@ export function UniversalQuickUploadModal({
                 <Ruler className="w-3.5 h-3.5 text-slate-300 shrink-0" />
               )}
               <span className="truncate">
-                {copiedKeys.has('size') ? '실측·품번 복사됨' : `실측·품번 (#${unifiedSeqNum})`}
+                {copiedKeys.has('size') ? '실측 복사됨' : `실측·#${unifiedSeqNum}`}
               </span>
             </button>
             <button
               type="button"
               onClick={() => void copyText('tags', '해시태그', product.hashtags)}
-              className={`min-w-0 min-h-11 py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap border transition cursor-pointer ${
+              className={`min-w-0 min-h-11 py-2.5 px-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap border transition cursor-pointer ${
                 copiedKeys.has('tags')
                   ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
                   : 'bg-slate-700 hover:bg-slate-600 border-transparent text-slate-100'
@@ -534,7 +573,7 @@ export function UniversalQuickUploadModal({
               ) : (
                 <Hash className="w-3.5 h-3.5 text-slate-300 shrink-0" />
               )}
-              <span>{copiedKeys.has('tags') ? '해시태그 복사됨' : '해시태그 복사'}</span>
+              <span className="truncate">{copiedKeys.has('tags') ? '태그 복사됨' : '해시태그'}</span>
             </button>
             <button
               type="button"
@@ -545,7 +584,7 @@ export function UniversalQuickUploadModal({
                   `${product.nameEN}\n\n${product.descEN}`.trim()
                 )
               }
-              className={`min-w-0 min-h-11 py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap border transition cursor-pointer ${
+              className={`min-w-0 min-h-11 py-2.5 px-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap border transition cursor-pointer ${
                 copiedKeys.has('en')
                   ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
                   : 'bg-slate-700 hover:bg-slate-600 border-transparent text-slate-100'
@@ -556,7 +595,7 @@ export function UniversalQuickUploadModal({
               ) : (
                 <Globe className="w-3.5 h-3.5 text-slate-300 shrink-0" />
               )}
-              <span>{copiedKeys.has('en') ? '영문 설명 복사됨' : '영문 설명 복사'}</span>
+              <span className="truncate">{copiedKeys.has('en') ? '영문 복사됨' : '영문 설명'}</span>
             </button>
           </div>
 
@@ -582,8 +621,8 @@ export function UniversalQuickUploadModal({
             )}
             <span>
               {copiedKeys.has('all')
-                ? '제목 + 가격 + 본문 전체 복사됨'
-                : '제목 + 가격 + 본문 전체 복사'}
+                ? '전체 묶음 복사됨'
+                : '전체 복사 (제목·가격·본문)'}
             </span>
           </button>
         </div>

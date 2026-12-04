@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, Check, CheckCircle2, RefreshCw, Trash2, X } from 'lucide-react';
+import { AlertCircle, Check, CheckCircle2, RefreshCw, Store, Trash2, X } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { launchPcHelperSync, warmPcHelperPairToken } from '../lib/pcHelperLauncher';
 import type {
@@ -8,6 +8,7 @@ import type {
   ProductItem,
   WorkspaceChannelKey,
 } from '../../shared/types';
+import { MarketLogo, type MarketLogoKey } from './MarketLogo';
 import { PcHelperLaunchModal } from './PcHelperLaunchModal';
 import { isProductRegisteredOnChannel, WORKSPACE_CHANNELS } from './WorkspaceChannelBar';
 import { useToast } from './ToastContext';
@@ -17,16 +18,24 @@ type SoldOriginKey = WorkspaceChannelKey | 'cafe24' | 'other';
 const SOLD_ORIGIN_OPTIONS: Array<{
   key: SoldOriginKey;
   label: string;
+  shortLabel: string;
   salePlatform: string;
+  logoKey?: MarketLogoKey;
 }> = [
-  { key: 'gujero', label: '구제로', salePlatform: '구제로' },
-  { key: 'smartstore', label: '스마트스토어', salePlatform: '스마트스토어' },
-  { key: 'bunjang', label: '번개장터', salePlatform: '번개장터' },
-  { key: 'joongna', label: '중고나라', salePlatform: '중고나라' },
-  { key: 'fruits', label: '후르츠', salePlatform: '후르츠' },
-  { key: 'charan', label: '차란', salePlatform: '차란' },
-  { key: 'cafe24', label: '카페24', salePlatform: '카페24' },
-  { key: 'other', label: '오프라인·기타', salePlatform: '오프라인·기타' },
+  { key: 'gujero', label: '구제로', shortLabel: '구제로', salePlatform: '구제로', logoKey: 'gujero' },
+  {
+    key: 'smartstore',
+    label: '스마트스토어',
+    shortLabel: '스스',
+    salePlatform: '스마트스토어',
+    logoKey: 'smartstore',
+  },
+  { key: 'bunjang', label: '번개장터', shortLabel: '번장', salePlatform: '번개장터', logoKey: 'bunjang' },
+  { key: 'joongna', label: '중고나라', shortLabel: '중고', salePlatform: '중고나라', logoKey: 'joongna' },
+  { key: 'fruits', label: '후르츠', shortLabel: '후르츠', salePlatform: '후르츠', logoKey: 'fruits' },
+  { key: 'charan', label: '차란', shortLabel: '차란', salePlatform: '차란', logoKey: 'charan' },
+  { key: 'cafe24', label: '카페24', shortLabel: '카페24', salePlatform: '카페24', logoKey: 'cafe24' },
+  { key: 'other', label: '오프라인·기타', shortLabel: '기타', salePlatform: '오프라인·기타' },
 ];
 
 interface SoldCleanupResponse {
@@ -307,7 +316,7 @@ export function SoldCleanupModal({
           {!effectiveCleanupOnly && (
             <div className="space-y-2">
               <div className="text-xs font-extrabold text-slate-800">어디서 판매되었나요?</div>
-              <div className="flex flex-wrap gap-1.5">
+              <div className="grid grid-cols-4 gap-1.5 sm:flex sm:flex-wrap">
                 {SOLD_ORIGIN_OPTIONS.map((opt) => {
                   const isSelected = soldOrigin === opt.key;
                   const isReg =
@@ -318,21 +327,31 @@ export function SoldCleanupModal({
                     <button
                       key={opt.key}
                       type="button"
+                      title={isReg ? `${opt.label} (등록됨)` : opt.label}
                       onClick={() => handleSelectSoldOrigin(opt.key)}
-                      className={`min-h-10 sm:min-h-0 sm:h-8 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 border transition cursor-pointer ${
+                      className={`relative flex flex-col items-center justify-center gap-1 py-2 px-1 min-h-[52px] min-w-0 sm:inline-flex sm:flex-row sm:gap-1.5 sm:py-0 sm:px-2.5 sm:min-h-0 sm:h-8 rounded-lg text-[11px] sm:text-xs font-bold leading-none whitespace-nowrap shrink-0 border transition cursor-pointer ${
                         isSelected
                           ? 'bg-slate-900 border-slate-900 text-white'
                           : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50 hover:border-slate-300'
                       }`}
                     >
+                      {opt.logoKey ? (
+                        <MarketLogo market={opt.logoKey} size="xs" dimmed={!isSelected} />
+                      ) : (
+                        <Store
+                          className={`w-4 h-4 shrink-0 ${
+                            isSelected ? 'text-slate-300' : 'text-slate-400'
+                          }`}
+                        />
+                      )}
+                      <span className="truncate max-w-full">{opt.shortLabel}</span>
                       {isReg && (
                         <span
-                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                          className={`absolute top-1 right-1 sm:static w-1.5 h-1.5 rounded-full shrink-0 ${
                             isSelected ? 'bg-emerald-400' : 'bg-emerald-500'
                           }`}
                         />
                       )}
-                      <span>{opt.label}</span>
                     </button>
                   );
                 })}
@@ -368,9 +387,12 @@ export function SoldCleanupModal({
                         key={ch.key}
                         className="px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-2 opacity-75"
                       >
-                        <span className="text-xs font-bold text-slate-600 whitespace-nowrap">
-                          {ch.label}
-                        </span>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <MarketLogo market={ch.key} size="sm" />
+                          <span className="text-xs font-bold text-slate-600 truncate">
+                            {ch.label}
+                          </span>
+                        </div>
                         <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold whitespace-nowrap shrink-0">
                           판매된 마켓
                         </span>
@@ -398,6 +420,7 @@ export function SoldCleanupModal({
                         >
                           {checked && <Check className="w-3 h-3" />}
                         </span>
+                        <MarketLogo market={ch.key} size="sm" dimmed={!checked} />
                         <span className="text-xs font-bold truncate">{ch.label}</span>
                       </div>
                       <span

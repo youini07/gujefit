@@ -9,7 +9,6 @@ import {
   Link2,
   RefreshCw,
   Settings2,
-  Store,
   Upload,
 } from 'lucide-react';
 import { apiDownloadFile, apiFetch } from '../lib/api';
@@ -20,6 +19,7 @@ import type {
   SmartStoreBundleGroupItem,
   UserProfile,
 } from '../../shared/types';
+import { MarketLogo } from '../components/MarketLogo';
 import { useToast } from '../components/ToastContext';
 
 interface ChannelExportPageProps {
@@ -379,7 +379,7 @@ export function ChannelExportPage({
         <div className="pb-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <Store className="w-4 h-4 text-emerald-600 shrink-0" />
+              <MarketLogo market="smartstore" size="md" />
               <h3 className="text-base sm:text-lg font-extrabold text-slate-900">
                 네이버 스마트스토어 커머스API 연동
               </h3>
@@ -798,7 +798,7 @@ export function ChannelExportPage({
           <div className="p-5 rounded-2xl border border-slate-200 bg-slate-50/60 flex flex-col justify-between gap-4">
             <div>
               <div className="flex items-center gap-2">
-                <Store className="w-4 h-4 text-rose-600 shrink-0" />
+                <MarketLogo market="bunjang" size="md" />
                 <span className="font-extrabold text-sm text-slate-900">번개장터 프로상점</span>
               </div>
               <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
@@ -822,7 +822,7 @@ export function ChannelExportPage({
           <div className="p-5 rounded-2xl border border-slate-200 bg-slate-50/60 flex flex-col justify-between gap-4">
             <div>
               <div className="flex items-center gap-2">
-                <Store className="w-4 h-4 text-emerald-600 shrink-0" />
+                <MarketLogo market="smartstore" size="md" />
                 <span className="font-extrabold text-sm text-slate-900">네이버 스마트스토어</span>
               </div>
               <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
@@ -842,7 +842,7 @@ export function ChannelExportPage({
           <div className="p-5 rounded-2xl border border-slate-200 bg-slate-50/60 flex flex-col justify-between gap-4">
             <div>
               <div className="flex items-center gap-2">
-                <Store className="w-4 h-4 text-slate-700 shrink-0" />
+                <MarketLogo market="cafe24" size="md" />
                 <span className="font-extrabold text-sm text-slate-900">카페24 자사몰</span>
               </div>
               <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
@@ -902,6 +902,7 @@ export function ChannelExportPage({
       <div className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 space-y-3.5 shadow-2xs">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 flex-wrap min-w-0">
+            <MarketLogo market="cafe24" size="md" />
             <h4 className="font-extrabold text-base text-slate-900">
               카페24 Open API 연동 설정
             </h4>

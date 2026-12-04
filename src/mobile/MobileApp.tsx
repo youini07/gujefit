@@ -39,6 +39,7 @@ import { PwaInstallGuideModal } from '../components/PwaInstallGuideModal';
 import { usePwaInstall } from '../lib/usePwaInstall';
 import { useToast } from '../components/ToastContext';
 import { StorageLocationChip, type StorageLocationInfo } from '../components/StorageLocationChip';
+import { MarketLogo, MARKET_LOGO_META } from '../components/MarketLogo';
 
 type RecentUploadFilterKey = 'all' | 'none' | 'uploaded' | 'partial';
 
@@ -268,7 +269,7 @@ export function MobileApp({
           <div className="text-[11px] text-slate-400 flex items-center gap-1.5 tabular-nums truncate mt-0.5">
             {analyzingCount > 0 && (
               <span className="inline-flex items-center gap-1 text-emerald-400 font-bold shrink-0">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                <Loader2 className="w-3 h-3 animate-spin shrink-0" />
                 <span>분석중 {analyzingCount}건</span>
               </span>
             )}
@@ -439,11 +440,11 @@ export function MobileApp({
       {/* 탭 2: 최근 상품 · 저장 */}
       {tab === 'recent' && (
         <div className="p-3.5 space-y-3 max-w-lg mx-auto">
-          <div className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-[11px] text-slate-400 leading-relaxed">
-            상세 편집 · 5대 마켓 업로드 · 배송 관리는 상단 [스튜디오] 탭에서 이용할 수 있습니다.
+          <div className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-[11px] text-slate-400 leading-snug">
+            상세 편집 · 6대 마켓 업로드 · 배송 관리는 상단 [스튜디오]에서 이용하세요.
           </div>
 
-          {/* 5대 채널 업로드 여부 4단 필터 */}
+          {/* 6대 채널 업로드 여부 4단 필터 */}
           <div
             role="tablist"
             aria-label="업로드 상태 필터"
@@ -452,8 +453,8 @@ export function MobileApp({
             {(
               [
                 { key: 'all', label: '전체', count: recentUploadCounts.all },
-                { key: 'none', label: '미업로드', count: recentUploadCounts.none },
-                { key: 'uploaded', label: '업로드됨', count: recentUploadCounts.uploaded },
+                { key: 'none', label: '미등록', count: recentUploadCounts.none },
+                { key: 'uploaded', label: '등록됨', count: recentUploadCounts.uploaded },
                 { key: 'partial', label: '일부누락', count: recentUploadCounts.partial },
               ] as const
             ).map((opt) => {
@@ -523,7 +524,7 @@ export function MobileApp({
                     key={p.id}
                     className="p-3.5 rounded-2xl bg-slate-900 border border-slate-800 flex gap-3"
                   >
-                    <div className="w-20 h-26 rounded-xl overflow-hidden bg-slate-800 border border-slate-800 shrink-0 relative">
+                    <div className="w-20 h-28 rounded-xl overflow-hidden bg-slate-800 border border-slate-800 shrink-0 relative self-start">
                       {p.thumbnailUrl && (
                         <img src={p.thumbnailUrl} alt="" className="w-full h-full object-cover" />
                       )}
@@ -555,18 +556,41 @@ export function MobileApp({
                         </div>
 
                         <div className="text-sm font-bold text-white line-clamp-1 mt-1">
-                          {p.productName || (isAnalyzing ? 'AI가 상품 정보를 분석하고 있습니다...' : '상품명 미입력')}
+                          {p.productName || (isAnalyzing ? 'AI 분석 중...' : '상품명 미입력')}
                         </div>
-                        <div className="flex items-center justify-between gap-2 mt-0.5">
-                          <div className="text-xs font-extrabold text-slate-300 tabular-nums truncate">
-                            {p.salePrice > 0 ? `${p.salePrice.toLocaleString()}원` : '가격 미입력'}
+
+                        <div className="text-xs font-extrabold text-slate-300 tabular-nums truncate mt-0.5">
+                          {p.salePrice > 0 ? `${p.salePrice.toLocaleString()}원` : '가격 미입력'}
+                        </div>
+
+                        {/* 6대 지원 마켓 미니 로고 스트립 (가로 스크롤 없이 1줄 고정 표시) */}
+                        <div
+                          className="flex items-center justify-between gap-1.5 mt-1.5"
+                          aria-label={`6대 마켓 등록 현황 ${regCount}/${totalChannels}`}
+                        >
+                          <div className="flex items-center gap-1 min-w-0">
+                            {WORKSPACE_CHANNELS.map((ch) => {
+                              const registered = isProductRegisteredOnChannel(p, ch.key);
+                              const marketLabel = MARKET_LOGO_META[ch.key].label;
+                              return (
+                                <span
+                                  key={ch.key}
+                                  title={`${marketLabel} ${registered ? '등록됨' : '미등록'}`}
+                                  className={`inline-flex items-center justify-center p-0.5 rounded-[6px] shrink-0 ${
+                                    registered
+                                      ? 'bg-emerald-500/15 ring-1 ring-emerald-500/70'
+                                      : 'bg-slate-900/60 ring-1 ring-slate-800'
+                                  }`}
+                                >
+                                  <MarketLogo market={ch.key} size="xs" dimmed={!registered} />
+                                </span>
+                              );
+                            })}
                           </div>
                           <span
                             className={`px-1.5 py-0.5 rounded-md border text-[10px] font-bold whitespace-nowrap shrink-0 tabular-nums ${channelBadgeCls}`}
                           >
-                            {regCount === 0
-                              ? `0/${totalChannels} 미등록`
-                              : `${regCount}/${totalChannels} 등록`}
+                            {regCount}/{totalChannels}
                           </span>
                         </div>
                       </div>
@@ -575,15 +599,16 @@ export function MobileApp({
                         <button
                           type="button"
                           onClick={() => setQuickUploadItem(p)}
-                          className="flex-1 min-h-10 py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-1 whitespace-nowrap transition cursor-pointer"
+                          title="사진 저장 · 텍스트 복사"
+                          className="flex-1 min-w-0 min-h-10 py-2 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-1 whitespace-nowrap transition cursor-pointer"
                         >
                           <Download className="w-3.5 h-3.5 shrink-0" />
-                          <span>사진저장·복사</span>
+                          <span className="truncate">저장·복사</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => setFittingItem(p)}
-                          className="min-h-10 py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
+                          className="min-h-10 py-2 px-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
                         >
                           <UserCheck className="w-3.5 h-3.5 shrink-0" />
                           <span>착샷</span>
@@ -593,7 +618,7 @@ export function MobileApp({
                           onClick={() => setSoldModalProduct(p)}
                           aria-label="판매완료 처리"
                           title="판매완료 · 타 마켓 정리"
-                          className="min-h-10 min-w-10 py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-bold inline-flex items-center justify-center shrink-0 transition cursor-pointer"
+                          className="min-h-10 min-w-10 py-2 px-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-bold inline-flex items-center justify-center shrink-0 transition cursor-pointer"
                         >
                           <CheckCircle2 className="w-4 h-4 shrink-0" />
                         </button>
