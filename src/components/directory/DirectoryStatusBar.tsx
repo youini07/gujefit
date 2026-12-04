@@ -25,7 +25,7 @@ export function DirectoryStatusBar({
   onClearClipboard,
 }: DirectoryStatusBarProps) {
   return (
-    <footer className="flex items-center justify-between gap-2 px-3 py-2 border-t border-slate-200 bg-slate-50/70 text-xs text-slate-600">
+    <footer className="flex items-center justify-between gap-2 px-3 py-1.5 border-t border-slate-200 bg-slate-50/70 text-xs text-slate-600">
       <div className="flex items-center gap-2 min-w-0 flex-wrap tabular-nums">
         <span className="font-semibold">{totalCount.toLocaleString()}개 항목</span>
         {selectedCount > 0 && (
@@ -109,7 +109,9 @@ export function DirectoryEmptyState({
         <>
           <div className="text-sm font-extrabold text-slate-900">검색 결과가 없습니다</div>
           <p className="text-xs text-slate-500 mt-1 mb-4">
-            현재 위치에서 입력한 이름·품번·옛 품번과 일치하는 항목이 없습니다.
+            {location.kind === 'root' || location.kind === 'folder'
+              ? '현재 위치와 하위 폴더에서 입력한 이름·품번·옛 품번과 일치하는 항목이 없습니다.'
+              : '현재 보기에서 입력한 이름·품번·옛 품번과 일치하는 항목이 없습니다.'}
           </p>
           <button
             type="button"
@@ -129,6 +131,33 @@ export function DirectoryEmptyState({
           <p className="text-xs text-slate-500 mt-1">
             모든 상품이 폴더에 정리되어 있거나 등록된 상품이 없습니다.
           </p>
+        </>
+      ) : location.kind === 'all' ? (
+        <>
+          <div className="text-sm font-extrabold text-slate-900">표시할 상품이 없습니다</div>
+          <p className="text-xs text-slate-500 mt-1">
+            등록된 상품이 없거나 상단 필터 조건에 맞는 상품이 없습니다.
+          </p>
+        </>
+      ) : location.kind === 'root' ? (
+        <>
+          <div className="text-sm font-extrabold text-slate-900">내 폴더가 비어 있습니다</div>
+          <p className="text-xs text-slate-500 mt-1 mb-4">
+            새 폴더를 만들거나 상품을 등록하면 이곳에 표시됩니다.
+          </p>
+          {canCreateFolder && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onCreateFolder();
+              }}
+              className={BTN_SECONDARY}
+            >
+              <FolderPlus className="w-3.5 h-3.5 shrink-0" />
+              <span>새 폴더 만들기</span>
+            </button>
+          )}
         </>
       ) : (
         <>

@@ -24,6 +24,7 @@ import { AlertCircle, RefreshCw } from 'lucide-react';
 import type { ProductFolder, ProductItem } from '../../../shared/types';
 import {
   buildFolderPath,
+  collectDescendantFolderIds,
   formatFolderPathLabel,
   getFolderDepth,
 } from '../../../shared/productCodeRules';
@@ -55,6 +56,7 @@ import {
   pickTopLevelFolderIds,
   productFolderId,
   productKey,
+  ROOT_LOCATION,
   sortFolders,
   sortProducts,
   splitItemKeys,
@@ -92,12 +94,13 @@ export function DirectoryView({
   const { folders, settings, activeFolderId, loading, error, reload, setActiveFolderIdLocal } =
     useFolderTreeData();
   const { location, navigate, replace, back, forward, canBack, canForward } =
-    useDirectoryNavigation(ALL_LOCATION);
+    useDirectoryNavigation(ROOT_LOCATION);
 
   const [inFolderQuery, setInFolderQuery] = useState('');
   const [sortKey, setSortKey] = useState<DirSortKey>('updated');
   const [sortDir, setSortDir] = useState<DirSortDir>('desc');
   const [viewStyle, setViewStyle] = useState<DirViewStyle>('icons');
+  const [showDetailsPanel, setShowDetailsPanel] = useState(true);
   const [visibleLimit, setVisibleLimit] = useState(DIRECTORY_PAGE_SIZE);
   const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
   const [clipboardKeys, setClipboardKeys] = useState<string[]>([]);
@@ -153,11 +156,11 @@ export function DirectoryView({
     return set;
   }, [allProducts]);
 
-  // 현재 보고 있던 폴더가 삭제되었으면 최상위(전체 상품)로 안전하게 복귀합니다.
+  // 현재 보고 있던 폴더가 삭제되었으면 최상위(내 폴더)로 안전하게 복귀합니다.
   useEffect(() => {
     if (loading) return;
     if (location.kind === 'folder' && !folderIndex.byId.has(location.id)) {
-      replace(ALL_LOCATION);
+      replace(ROOT_LOCATION);
     }
   }, [loading, location, replace, folderIndex.byId]);
 
@@ -199,21 +202,40 @@ export function DirectoryView({
     });
   }, [folderIndex.byId, productsById]);
 
-  // 현재 위치의 하위 폴더 · 상품 계산 (현재 폴더만 정렬·필터)
+  // 현재 위치의 하위 폴더 · 상품 계산 (검색어가 있으면 현재 위치와 하위 폴더까지 검색)
   const { sortedFolders, sortedProducts } = useMemo(() => {
     const q = inFolderQuery.trim().toLowerCase();
     let rawFolders: ProductFolder[] = [];
     let rawProducts: ProductItem[] = [];
 
-    if (location.kind === 'all') {
-      rawFolders = folderIndex.childrenByParent.get(null) || [];
-      rawProducts = products;
+    if (location.kind === 'root') {
+      if (q) {
+        rawFolders = folders;
+        rawProducts = products;
+      } else {
+        // 기본 루트(내 폴더): 최상위 폴더 + 아직 어떤 폴더에도 넣지 않은 미분류 상품만 표시
+        rawFolders = folderIndex.childrenByParent.get(null) || [];
+        rawProducts = productsByFolder.get(null) || [];
+      }
+    } else if (location.kind === 'folder') {
+      if (q) {
+        const subtreeIds = new Set(collectDescendantFolderIds(folders, location.id));
+        rawFolders = folders.filter((f) => f.id !== location.id && subtreeIds.has(f.id));
+        rawProducts = products.filter((p) => {
+          const fid = productFolderId(p, folderIndex.byId);
+          return fid !== null && subtreeIds.has(fid);
+        });
+      } else {
+        rawFolders = folderIndex.childrenByParent.get(location.id) || [];
+        rawProducts = productsByFolder.get(location.id) || [];
+      }
     } else if (location.kind === 'unfiled') {
       rawFolders = [];
       rawProducts = productsByFolder.get(null) || [];
     } else {
-      rawFolders = folderIndex.childrenByParent.get(location.id) || [];
-      rawProducts = productsByFolder.get(location.id) || [];
+      // 전체 상품(평면 모아보기): 폴더 카드를 옆에 중복 노출하지 않고 전체 상품만 표시
+      rawFolders = [];
+      rawProducts = products;
     }
 
     const filteredFolders = q ? rawFolders.filter((f) => matchesFolderQuery(f, q)) : rawFolders;
@@ -223,7 +245,17 @@ export function DirectoryView({
       sortedFolders: sortFolders(filteredFolders, sortKey, sortDir),
       sortedProducts: sortProducts(filteredProducts, sortKey, sortDir),
     };
-  }, [location, folderIndex.childrenByParent, products, productsByFolder, inFolderQuery, sortKey, sortDir]);
+  }, [
+    location,
+    folders,
+    folderIndex.byId,
+    folderIndex.childrenByParent,
+    products,
+    productsByFolder,
+    inFolderQuery,
+    sortKey,
+    sortDir,
+  ]);
 
   const visibleProducts = useMemo(
     () => sortedProducts.slice(0, visibleLimit),
@@ -260,10 +292,12 @@ export function DirectoryView({
 
   const crumbs = useMemo<DirectoryCrumb[]>(() => {
     const list: DirectoryCrumb[] = [
-      { key: 'all', label: '전체 상품', location: ALL_LOCATION, dropFolderId: null },
+      { key: 'root', label: '내 폴더', location: ROOT_LOCATION, dropFolderId: null },
     ];
     if (location.kind === 'unfiled') {
       list.push({ key: 'unfiled', label: '미분류', location: UNFILED_LOCATION, dropFolderId: null });
+    } else if (location.kind === 'all') {
+      list.push({ key: 'all', label: '전체 상품', location: ALL_LOCATION });
     } else if (location.kind === 'folder') {
       for (const f of buildFolderPath(folders, location.id)) {
         list.push({
@@ -277,16 +311,16 @@ export function DirectoryView({
     return list;
   }, [location, folders]);
 
-  const canUp = location.kind !== 'all';
+  const canUp = location.kind !== 'root';
   const handleUp = useCallback(() => {
-    if (location.kind === 'all') return;
-    if (location.kind === 'unfiled') {
-      navigate(ALL_LOCATION);
+    if (location.kind === 'root') return;
+    if (location.kind === 'unfiled' || location.kind === 'all') {
+      navigate(ROOT_LOCATION);
       return;
     }
     const current = folderIndex.byId.get(location.id);
     const parentId = current ? effectiveParentId(current, folderIndex.byId) : null;
-    navigate(parentId !== null ? { kind: 'folder', id: parentId } : ALL_LOCATION);
+    navigate(parentId !== null ? { kind: 'folder', id: parentId } : ROOT_LOCATION);
   }, [location, navigate, folderIndex.byId]);
 
   const currentDepth = location.kind === 'folder' ? getFolderDepth(folders, location.id) : 0;
@@ -352,7 +386,7 @@ export function DirectoryView({
       try {
         const res = await moveFoldersSequentially(folders, movingFolderIds, targetFolderId);
         const targetLabel =
-          targetFolderId === null ? '미분류(최상위)' : formatFolderPathLabel(folders, targetFolderId);
+          targetFolderId === null ? '내 폴더(최상위)' : formatFolderPathLabel(folders, targetFolderId);
         if (res.movedCount > 0) {
           toast.success(`폴더 ${res.movedCount}개 이동`, `대상: ${targetLabel}`);
         }
@@ -417,7 +451,7 @@ export function DirectoryView({
             }
           },
           paste: () => {
-            if (clipboardKeys.length === 0) return;
+            if (clipboardKeys.length === 0 || location.kind === 'all') return;
             void requestMove(clipboardKeys, locationFolderId(location), {
               pickTarget: false,
               fromClipboard: true,
@@ -702,10 +736,12 @@ export function DirectoryView({
         onSortDir={setSortDir}
         viewStyle={viewStyle}
         onViewStyle={setViewStyle}
+        detailsOpen={showDetailsPanel}
+        onToggleDetails={() => setShowDetailsPanel((v) => !v)}
       />
 
-      <div className="flex min-h-[460px] lg:h-[calc(100vh-20.5rem)] lg:min-h-[520px] lg:max-h-[820px]">
-        <aside className="hidden lg:flex flex-col w-56 xl:w-60 shrink-0 border-r border-slate-200 bg-slate-50/40">
+      <div className="flex min-h-[480px] lg:h-[calc(100vh-12.5rem)] lg:min-h-[540px] lg:max-h-[900px]">
+        <aside className="hidden lg:flex flex-col w-48 xl:w-52 shrink-0 border-r border-slate-200 bg-slate-50/40">
           <FolderTree
             index={folderIndex}
             counts={folderCounts}
@@ -785,22 +821,24 @@ export function DirectoryView({
           )}
         </div>
 
-        <DirectoryDetailsPanel
-          location={location}
-          selected={selected}
-          folders={folders}
-          folderIndex={folderIndex}
-          folderCounts={folderCounts}
-          allProducts={allProducts}
-          productsById={productsById}
-          totalVisibleProducts={products.length}
-          settings={settings}
-          activeFolderId={activeFolderId}
-          takenCodes={takenCodes}
-          commands={commands}
-          onEditProduct={onEditProduct}
-          onOpenFolder={(id) => navigate({ kind: 'folder', id })}
-        />
+        {showDetailsPanel && (
+          <DirectoryDetailsPanel
+            location={location}
+            selected={selected}
+            folders={folders}
+            folderIndex={folderIndex}
+            folderCounts={folderCounts}
+            allProducts={allProducts}
+            productsById={productsById}
+            totalVisibleProducts={products.length}
+            settings={settings}
+            activeFolderId={activeFolderId}
+            takenCodes={takenCodes}
+            commands={commands}
+            onEditProduct={onEditProduct}
+            onOpenFolder={(id) => navigate({ kind: 'folder', id })}
+          />
+        )}
       </div>
 
       <DirectoryStatusBar

@@ -1,15 +1,16 @@
 /**
  * [src/components/directory/DirectoryToolbar.tsx]
- * 탐색기 툴바: 새 폴더(유일한 초록 메인 버튼) + 회색 보조 버튼 + 정렬 · 보기 · 더보기
+ * 탐색기 툴바: 새 폴더(유일한 초록 메인 버튼) + 회색 보조 버튼 + 정렬 · 보기 · 세부 정보 토글 · 더보기
  *
  * 왜 이렇게 배치했는가 (버튼 과밀 방지):
  * - 메인 행동은 '새 폴더' 하나만 초록 솔리드로 두고, 나머지는 아이콘 + 짧은 글자 회색 버튼입니다.
- * - 화면이 좁아지면 잘라내기~삭제(md 미만), 작업 폴더·폴더 설정(2xl 미만)을 '더보기'로 접어 넣습니다.
- *   같은 명령 객체를 쓰므로 어느 위치에서 눌러도 결과가 같습니다.
+ * - display 유틸리티(inline-flex / hidden)를 공통 스타일에서 분리해 반응형 충돌을 없앴습니다.
+ * - 화면이 좁아지면 잘라내기~삭제(md 미만), 작업 폴더·폴더 설정(xl 미만)을 '더보기'로 접어 넣고,
+ *   xl 이상에서는 더보기(...)를 완전히 숨기고 우측 세부 정보 패널 토글을 표시합니다.
  */
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowUpDown, Check, Ellipsis, LayoutGrid, List } from 'lucide-react';
+import { ArrowUpDown, Check, Ellipsis, LayoutGrid, List, PanelRight } from 'lucide-react';
 import type { DirCommand, DirCommandMap } from './directoryCommands';
 import { SORT_LABELS, type DirSortDir, type DirSortKey, type DirViewStyle } from './directoryModel';
 
@@ -21,10 +22,13 @@ interface DirectoryToolbarProps {
   onSortDir: (dir: DirSortDir) => void;
   viewStyle: DirViewStyle;
   onViewStyle: (style: DirViewStyle) => void;
+  detailsOpen: boolean;
+  onToggleDetails: () => void;
 }
 
-const TOOL_BTN =
-  'h-10 lg:h-9 px-2.5 rounded-lg inline-flex items-center justify-center gap-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:text-slate-300 disabled:hover:bg-transparent whitespace-nowrap shrink-0 transition cursor-pointer disabled:cursor-default';
+/** display(inline-flex/hidden)는 호출부에서 지정해 hidden md:inline-flex 등과 충돌하지 않게 합니다. */
+const TOOL_BTN_BASE =
+  'h-9 lg:h-8 px-2 rounded-lg items-center justify-center gap-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:text-slate-300 disabled:hover:bg-transparent whitespace-nowrap shrink-0 transition cursor-pointer disabled:cursor-default';
 
 /** 버튼을 누르면 아래로 펼쳐지는 작은 메뉴. 바깥 클릭·ESC로 닫힙니다. */
 function ToolbarDropdown({
@@ -61,7 +65,12 @@ function ToolbarDropdown({
 
   return (
     <div ref={wrapRef} className={`relative shrink-0 ${className}`}>
-      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className={TOOL_BTN}>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className={`inline-flex ${TOOL_BTN_BASE}`}
+      >
         {icon}
         {label}
       </button>
@@ -85,7 +94,7 @@ function MenuRow({
   danger,
   icon,
   label,
-  className = '',
+  displayClass = 'flex',
   onClick,
 }: {
   active?: boolean;
@@ -93,7 +102,7 @@ function MenuRow({
   danger?: boolean;
   icon?: ReactNode;
   label: string;
-  className?: string;
+  displayClass?: string;
   onClick: () => void;
 }) {
   return (
@@ -102,9 +111,9 @@ function MenuRow({
       role="menuitem"
       disabled={disabled}
       onClick={onClick}
-      className={`w-full min-h-10 px-3 flex items-center gap-2 text-left text-xs font-bold transition cursor-pointer disabled:text-slate-300 disabled:cursor-default ${
+      className={`${displayClass} w-full min-h-9 px-3 items-center gap-2 text-left text-xs font-bold transition cursor-pointer disabled:text-slate-300 disabled:cursor-default ${
         danger ? 'text-rose-600 hover:bg-rose-50' : 'text-slate-700 hover:bg-slate-50'
-      } ${className}`}
+      }`}
     >
       <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">{icon}</span>
       <span className="flex-1 truncate">{label}</span>
@@ -113,7 +122,13 @@ function MenuRow({
   );
 }
 
-function CommandButton({ cmd, className = '' }: { cmd: DirCommand; className?: string }) {
+function CommandButton({
+  cmd,
+  displayClass = 'inline-flex',
+}: {
+  cmd: DirCommand;
+  displayClass?: string;
+}) {
   const Icon = cmd.icon;
   return (
     <button
@@ -122,7 +137,7 @@ function CommandButton({ cmd, className = '' }: { cmd: DirCommand; className?: s
       disabled={!cmd.enabled}
       title={cmd.label}
       aria-label={cmd.label}
-      className={`${TOOL_BTN} ${cmd.danger && cmd.enabled ? 'text-rose-600 hover:bg-rose-50' : ''} ${className}`}
+      className={`${displayClass} ${TOOL_BTN_BASE} ${cmd.danger && cmd.enabled ? 'text-rose-600 hover:bg-rose-50' : ''}`}
     >
       <Icon className="w-4 h-4 shrink-0" />
       <span className="hidden lg:inline">{cmd.label}</span>
@@ -138,29 +153,31 @@ export function DirectoryToolbar({
   onSortDir,
   viewStyle,
   onViewStyle,
+  detailsOpen,
+  onToggleDetails,
 }: DirectoryToolbarProps) {
   const NewFolderIcon = commands.newFolder.icon;
   const editGroup = [commands.cut, commands.paste, commands.rename, commands.delete];
   const folderGroup = [commands.setActive, commands.folderSettings];
 
   return (
-    <div className="flex items-center gap-1 px-2.5 sm:px-3 py-2 border-b border-slate-200 bg-slate-50/60">
+    <div className="flex items-center gap-1 px-2.5 py-1.5 border-b border-slate-200 bg-slate-50/60">
       <button
         type="button"
         onClick={commands.newFolder.run}
         disabled={!commands.newFolder.enabled}
         title={commands.newFolder.enabled ? '새 폴더' : '이 위치에는 폴더를 만들 수 없습니다'}
-        className="h-10 lg:h-9 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-2xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+        className="h-9 lg:h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-2xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
       >
         <NewFolderIcon className="w-4 h-4 shrink-0" />
         <span>새 폴더</span>
       </button>
 
-      <span className="hidden md:block w-px h-5 bg-slate-200 mx-1 shrink-0" />
+      <span className="hidden md:block w-px h-4 bg-slate-200 mx-0.5 shrink-0" />
       {editGroup.map((cmd) => (
-        <CommandButton key={cmd.id} cmd={cmd} className="hidden md:inline-flex" />
+        <CommandButton key={cmd.id} cmd={cmd} displayClass="hidden md:inline-flex" />
       ))}
-      <span className="w-px h-5 bg-slate-200 mx-1 shrink-0" />
+      <span className="w-px h-4 bg-slate-200 mx-0.5 shrink-0" />
 
       <ToolbarDropdown label={<span className="hidden sm:inline">정렬</span>} icon={<ArrowUpDown className="w-4 h-4 shrink-0" />}>
         {(close) => (
@@ -191,11 +208,25 @@ export function DirectoryToolbar({
       <div className="flex-1" />
 
       {folderGroup.map((cmd) => (
-        <CommandButton key={cmd.id} cmd={cmd} className="hidden 2xl:inline-flex" />
+        <CommandButton key={cmd.id} cmd={cmd} displayClass="hidden xl:inline-flex" />
       ))}
 
+      <span className="hidden xl:block w-px h-4 bg-slate-200 mx-0.5 shrink-0" />
+      <button
+        type="button"
+        onClick={onToggleDetails}
+        aria-pressed={detailsOpen}
+        title={detailsOpen ? '세부 정보 패널 숨기기' : '세부 정보 패널 표시'}
+        className={`hidden xl:inline-flex ${TOOL_BTN_BASE} ${
+          detailsOpen ? 'bg-slate-200/80 text-slate-900 hover:bg-slate-200' : ''
+        }`}
+      >
+        <PanelRight className="w-4 h-4 shrink-0" />
+        <span>세부 정보</span>
+      </button>
+
       <ToolbarDropdown
-        className="2xl:hidden"
+        className="xl:hidden"
         align="right"
         label={<span className="sr-only">더보기</span>}
         icon={<Ellipsis className="w-4 h-4 shrink-0" />}
@@ -207,7 +238,7 @@ export function DirectoryToolbar({
               return (
                 <MenuRow
                   key={cmd.id}
-                  className="md:hidden"
+                  displayClass="flex md:hidden"
                   icon={<Icon className="w-4 h-4" />}
                   label={cmd.label}
                   danger={cmd.danger}

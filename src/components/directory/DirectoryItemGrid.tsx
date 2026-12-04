@@ -3,8 +3,8 @@
  * 가운데 목록: 큰 아이콘 타일 보기 (자세히 보기는 DirectoryDetailsList로 위임)
  *
  * 왜 이렇게 짰는가:
- * - 상품 타일은 정면 대표 썸네일(3:4) + 상품명 2줄 + 관리품번·판매가·마켓 등록 점만 두어
- *   수백 개가 한 화면에 있어도 한눈에 훑을 수 있게 합니다.
+ * - 상품 타일은 정면 대표 썸네일(3:4) + 상품명 2줄 + 하단 2줄(판매가·마켓 점 / 관리품번 단독)로
+ *   분리해 좁은 타일에서도 품번과 판매가가 절대 잘리지 않게 합니다.
  * - 썸네일은 loading="lazy" + decoding="async"로 화면 밖 이미지는 내려받지 않습니다.
  * - 모바일(lg 미만)은 항상 2열 썸네일 그리드로 고정합니다.
  */
@@ -63,7 +63,7 @@ export function DirectoryItemGrid(props: DirectoryItemGridProps) {
     } ${cutKeys.has(key) ? 'opacity-50' : ''}`;
 
   return (
-    <div role="listbox" aria-multiselectable="true" className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-[repeat(auto-fill,minmax(132px,1fr))] gap-1.5 sm:gap-2">
+    <div role="listbox" aria-multiselectable="true" className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-[repeat(auto-fill,minmax(146px,1fr))] gap-2">
       {folders.map((folder) => {
         const key = folderKey(folder.id);
         return (
@@ -119,12 +119,17 @@ export function DirectoryItemGrid(props: DirectoryItemGridProps) {
             <div className="mt-1.5 text-xs font-bold text-slate-900 leading-snug line-clamp-2 min-h-8 break-all">
               {p.productName || '이름 없는 상품'}
             </div>
-            <div className="mt-1 flex items-center gap-1.5 min-w-0 text-[11px] text-slate-500 tabular-nums">
-              <span className="font-mono truncate">{p.productCode || `#${p.seqNum}`}</span>
-              <span className="text-slate-300">·</span>
-              <span className="font-bold text-slate-700 whitespace-nowrap">{formatPrice(p.salePrice)}</span>
-              <span className="flex-1" />
+            <div className="mt-1 flex items-center justify-between gap-1">
+              <span className="text-xs font-extrabold text-slate-900 whitespace-nowrap tabular-nums">
+                {formatPrice(p.salePrice)}
+              </span>
               <MarketDots product={p} />
+            </div>
+            <div
+              className="mt-0.5 text-[11px] font-mono text-slate-500 truncate tabular-nums"
+              title={p.productCode || `#${p.seqNum}`}
+            >
+              {p.productCode || `#${p.seqNum}`}
             </div>
           </div>
         );

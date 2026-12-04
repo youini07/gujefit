@@ -17,8 +17,8 @@ export interface DirectoryCrumb {
   key: string;
   label: string;
   location: DirLocation;
-  /** 드래그 놓기 대상 폴더 ID (전체 상품·미분류 = null) */
-  dropFolderId: number | null;
+  /** 드래그 놓기 대상 폴더 ID (내 폴더·미분류 = null, 전체 상품처럼 놓기 불가면 undefined) */
+  dropFolderId?: number | null;
 }
 
 interface DirectoryAddressBarProps {
@@ -37,8 +37,9 @@ interface DirectoryAddressBarProps {
   onCrumbDrop: (folderId: number | null, e: DragEvent) => void;
 }
 
-const ICON_BTN =
-  'w-10 h-10 lg:w-9 lg:h-9 rounded-lg inline-flex items-center justify-center text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:text-slate-300 disabled:hover:bg-transparent shrink-0 transition cursor-pointer disabled:cursor-default';
+/** display(hidden lg:inline-flex)는 버튼에 직접 부여해 반응형 충돌을 막습니다. */
+const ICON_BTN_BASE =
+  'w-9 h-9 lg:w-8 lg:h-8 rounded-lg items-center justify-center text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:text-slate-300 disabled:hover:bg-transparent shrink-0 transition cursor-pointer disabled:cursor-default';
 
 export function DirectoryAddressBar({
   crumbs,
@@ -56,7 +57,7 @@ export function DirectoryAddressBar({
   onCrumbDrop,
 }: DirectoryAddressBarProps) {
   const trailRef = useRef<HTMLDivElement>(null);
-  const currentLabel = crumbs[crumbs.length - 1]?.label || '전체 상품';
+  const currentLabel = crumbs[crumbs.length - 1]?.label || '내 폴더';
 
   useEffect(() => {
     const el = trailRef.current;
@@ -64,12 +65,12 @@ export function DirectoryAddressBar({
   }, [crumbs]);
 
   return (
-    <div className="flex flex-col lg:flex-row lg:items-center gap-2 px-2.5 sm:px-3 py-2.5 border-b border-slate-200">
+    <div className="flex flex-col lg:flex-row lg:items-center gap-1.5 lg:gap-2 px-2.5 py-1.5 border-b border-slate-200">
       <div className="flex items-center gap-1 min-w-0 flex-1">
-        <button type="button" onClick={onBack} disabled={!canBack} aria-label="뒤로" title="뒤로 (Alt+←)" className={`${ICON_BTN} hidden lg:inline-flex`}>
+        <button type="button" onClick={onBack} disabled={!canBack} aria-label="뒤로" title="뒤로 (Alt+←)" className={`hidden lg:inline-flex ${ICON_BTN_BASE}`}>
           <ArrowLeft className="w-4 h-4" />
         </button>
-        <button type="button" onClick={onForward} disabled={!canForward} aria-label="앞으로" title="앞으로 (Alt+→)" className={`${ICON_BTN} hidden lg:inline-flex`}>
+        <button type="button" onClick={onForward} disabled={!canForward} aria-label="앞으로" title="앞으로 (Alt+→)" className={`hidden lg:inline-flex ${ICON_BTN_BASE}`}>
           <ArrowRight className="w-4 h-4" />
         </button>
         <button
@@ -78,7 +79,7 @@ export function DirectoryAddressBar({
           disabled={!canUp}
           aria-label="상위 폴더"
           title="상위 폴더 (Backspace)"
-          className="h-10 lg:h-9 px-2.5 lg:px-0 lg:w-9 rounded-lg inline-flex items-center justify-center gap-1 text-xs font-bold text-slate-700 lg:text-slate-600 border border-slate-200 lg:border-0 hover:bg-slate-100 disabled:text-slate-300 disabled:hover:bg-transparent shrink-0 transition cursor-pointer disabled:cursor-default"
+          className="h-9 lg:h-8 px-2.5 lg:px-0 lg:w-8 rounded-lg inline-flex items-center justify-center gap-1 text-xs font-bold text-slate-700 lg:text-slate-600 border border-slate-200 lg:border-0 hover:bg-slate-100 disabled:text-slate-300 disabled:hover:bg-transparent shrink-0 transition cursor-pointer disabled:cursor-default"
         >
           <ArrowUp className="w-4 h-4 shrink-0" />
           <span className="lg:hidden whitespace-nowrap">상위 폴더</span>
@@ -87,22 +88,23 @@ export function DirectoryAddressBar({
         <div
           ref={trailRef}
           aria-label="현재 경로"
-          className="flex-1 min-w-0 h-10 lg:h-9 ml-1 px-1.5 rounded-lg border border-slate-200 bg-slate-50 flex items-center overflow-x-auto [scrollbar-width:none]"
+          className="flex-1 min-w-0 h-9 lg:h-8 ml-0.5 px-1.5 rounded-lg border border-slate-200 bg-slate-50 flex items-center overflow-x-auto [scrollbar-width:none]"
         >
           {crumbs.map((crumb, i) => {
             const isLast = i === crumbs.length - 1;
             const hoverKey = `crumb:${crumb.key}`;
+            const canDrop = crumb.dropFolderId !== undefined;
             return (
               <Fragment key={crumb.key}>
                 {i > 0 && <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
                 <button
                   type="button"
                   onClick={() => onNavigate(crumb.location)}
-                  onDragOver={(e) => onCrumbDragOver(hoverKey, crumb.dropFolderId, e)}
-                  onDrop={(e) => onCrumbDrop(crumb.dropFolderId, e)}
+                  onDragOver={canDrop ? (e) => onCrumbDragOver(hoverKey, crumb.dropFolderId!, e) : undefined}
+                  onDrop={canDrop ? (e) => onCrumbDrop(crumb.dropFolderId!, e) : undefined}
                   aria-current={isLast ? 'location' : undefined}
-                  className={`h-8 lg:h-7 px-1.5 rounded-md text-xs whitespace-nowrap shrink-0 transition cursor-pointer ${
-                    dropHoverKey === hoverKey
+                  className={`h-7 lg:h-6 px-1.5 rounded-md text-xs whitespace-nowrap shrink-0 transition cursor-pointer ${
+                    canDrop && dropHoverKey === hoverKey
                       ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600/40'
                       : isLast
                         ? 'font-extrabold text-slate-900 hover:bg-white'
@@ -117,8 +119,8 @@ export function DirectoryAddressBar({
         </div>
       </div>
 
-      <div className="relative lg:w-60 xl:w-72 shrink-0">
-        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+      <div className="relative lg:w-56 xl:w-64 shrink-0">
+        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
         <input
           type="text"
           value={query}
@@ -130,14 +132,14 @@ export function DirectoryAddressBar({
             }
           }}
           placeholder={`${currentLabel} 검색 (이름 · 품번 · 옛 품번)`}
-          className="w-full h-10 lg:h-9 pl-9 pr-9 rounded-lg border border-slate-200 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
+          className="w-full h-9 lg:h-8 pl-8 pr-8 rounded-lg border border-slate-200 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
         />
         {query && (
           <button
             type="button"
             aria-label="검색어 지우기"
             onClick={() => onQueryChange('')}
-            className="absolute right-1 top-1/2 -translate-y-1/2 w-8 h-8 rounded-md inline-flex items-center justify-center text-slate-400 hover:text-slate-700 cursor-pointer"
+            className="absolute right-0.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-md inline-flex items-center justify-center text-slate-400 hover:text-slate-700 cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>

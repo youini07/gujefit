@@ -9,7 +9,7 @@
  *   어두운 버튼(bg-slate-900)과 흰 테두리 보조 버튼만 사용합니다.
  */
 
-import { Edit3, Folder, FolderOpen, ImageOff, Inbox, Layers, Pin, Settings2 } from 'lucide-react';
+import { Edit3, Folder, FolderOpen, Home, ImageOff, Inbox, Layers, Pin, Settings2 } from 'lucide-react';
 import type { ProductCodeSettings, ProductFolder, ProductItem } from '../../../shared/types';
 import {
   buildFolderCodePrefix,
@@ -53,6 +53,9 @@ const STATUS_LABELS: Record<ProductItem['status'], string> = {
   reserved: '예약중',
   sold: '판매완료',
 };
+
+const PANEL_CLASS =
+  'hidden xl:flex flex-col w-64 shrink-0 border-l border-slate-200 bg-white overflow-y-auto p-3.5';
 
 function MetaRow({
   label,
@@ -200,7 +203,7 @@ export function DirectoryDetailsPanel({
     const registeredCount = selectedProducts.filter(isMarketRegistered).length;
 
     return (
-      <aside aria-label="세부 정보" className="hidden xl:flex flex-col w-72 shrink-0 border-l border-slate-200 bg-white overflow-y-auto p-4 space-y-4">
+      <aside aria-label="세부 정보" className={`${PANEL_CLASS} space-y-4`}>
         <div className="pt-2">
           <div className="text-xs font-bold text-slate-400">다중 선택</div>
           <div className="text-base font-extrabold text-slate-900 mt-0.5 tabular-nums">
@@ -244,7 +247,7 @@ export function DirectoryDetailsPanel({
     const folder = folderIndex.byId.get(folderIds[0]);
     if (folder) {
       return (
-        <aside aria-label="세부 정보" className="hidden xl:flex flex-col w-72 shrink-0 border-l border-slate-200 bg-white overflow-y-auto p-4">
+        <aside aria-label="세부 정보" className={PANEL_CLASS}>
           <FolderSummaryContent
             folder={folder}
             folders={folders}
@@ -271,7 +274,7 @@ export function DirectoryDetailsPanel({
       const historyList = Array.isArray(product.codeHistory) ? product.codeHistory.filter(Boolean) : [];
 
       return (
-        <aside aria-label="세부 정보" className="hidden xl:flex flex-col w-72 shrink-0 border-l border-slate-200 bg-white overflow-y-auto p-4 space-y-4">
+        <aside aria-label="세부 정보" className={`${PANEL_CLASS} space-y-3.5`}>
           <button
             type="button"
             onClick={() => onEditProduct(product)}
@@ -342,12 +345,12 @@ export function DirectoryDetailsPanel({
     }
   }
 
-  // 4) 미선택 — 현재 폴더 또는 루트(전체 상품 · 미분류) 요약
+  // 4) 미선택 — 현재 폴더 또는 루트(내 폴더 · 미분류 · 전체 상품) 요약
   if (location.kind === 'folder') {
     const current = folderIndex.byId.get(location.id);
     if (current) {
       return (
-        <aside aria-label="세부 정보" className="hidden xl:flex flex-col w-72 shrink-0 border-l border-slate-200 bg-white overflow-y-auto p-4">
+        <aside aria-label="세부 정보" className={PANEL_CLASS}>
           <FolderSummaryContent
             folder={current}
             folders={folders}
@@ -365,39 +368,57 @@ export function DirectoryDetailsPanel({
     }
   }
 
+  const topFolderCount = (folderIndex.childrenByParent.get(null) || []).length;
   const unfiledCount = folderCounts.get(null) || 0;
   const activeLabel = activeFolderId ? formatFolderPathLabel(folders, activeFolderId) : '미분류';
 
+  const summaryMeta =
+    location.kind === 'root'
+      ? {
+          icon: <Home className="w-7 h-7 text-slate-500" strokeWidth={1.5} />,
+          title: '내 폴더',
+          subtitle: '최상위 폴더와 미분류 상품',
+        }
+      : location.kind === 'unfiled'
+        ? {
+            icon: <Inbox className="w-7 h-7 text-slate-500" strokeWidth={1.5} />,
+            title: '미분류',
+            subtitle: '폴더에 넣지 않은 상품 목록',
+          }
+        : {
+            icon: <Layers className="w-7 h-7 text-slate-500" strokeWidth={1.5} />,
+            title: '전체 상품',
+            subtitle: '폴더 구분 없이 모든 상품 모아보기',
+          };
+
   return (
-    <aside aria-label="세부 정보" className="hidden xl:flex flex-col w-72 shrink-0 border-l border-slate-200 bg-white overflow-y-auto p-4 space-y-4">
-      <div className="flex flex-col items-center text-center pt-2 pb-1">
-        <div className="w-16 h-16 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-center mb-2.5">
-          {location.kind === 'unfiled' ? (
-            <Inbox className="w-8 h-8 text-slate-500" strokeWidth={1.5} />
-          ) : (
-            <Layers className="w-8 h-8 text-slate-500" strokeWidth={1.5} />
-          )}
+    <aside aria-label="세부 정보" className={`${PANEL_CLASS} space-y-4`}>
+      <div className="flex flex-col items-center text-center pt-1.5 pb-1">
+        <div className="w-14 h-14 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-center mb-2">
+          {summaryMeta.icon}
         </div>
-        <div className="text-sm font-extrabold text-slate-900">
-          {location.kind === 'unfiled' ? '미분류' : '전체 상품'}
-        </div>
-        <div className="text-[11px] text-slate-500 mt-0.5">
-          {location.kind === 'unfiled'
-            ? '폴더에 넣지 않은 상품 목록'
-            : '항목을 선택하면 세부 정보가 표시됩니다'}
-        </div>
+        <div className="text-sm font-extrabold text-slate-900">{summaryMeta.title}</div>
+        <div className="text-[11px] text-slate-500 mt-0.5">{summaryMeta.subtitle}</div>
       </div>
 
       <dl className="divide-y divide-slate-100 border-t border-b border-slate-100">
-        {location.kind === 'all' ? (
+        {location.kind === 'root' && (
+          <>
+            <MetaRow label="최상위 폴더" value={`${topFolderCount.toLocaleString()}개`} />
+            <MetaRow label="미분류 상품" value={`${unfiledCount.toLocaleString()}개`} />
+            <MetaRow label="전체 등록 상품" value={`${allProducts.length.toLocaleString()}개`} />
+          </>
+        )}
+        {location.kind === 'unfiled' && (
+          <MetaRow label="미분류 상품" value={`${unfiledCount.toLocaleString()}개`} />
+        )}
+        {location.kind === 'all' && (
           <>
             <MetaRow label="표시 상품" value={`${totalVisibleProducts.toLocaleString()}개`} />
             <MetaRow label="전체 등록 상품" value={`${allProducts.length.toLocaleString()}개`} />
             <MetaRow label="전체 폴더" value={`${folders.length.toLocaleString()}개`} />
             <MetaRow label="미분류 상품" value={`${unfiledCount.toLocaleString()}개`} />
           </>
-        ) : (
-          <MetaRow label="미분류 상품" value={`${unfiledCount.toLocaleString()}개`} />
         )}
         <MetaRow label="현재 작업 폴더" value={activeLabel} />
         <MetaRow

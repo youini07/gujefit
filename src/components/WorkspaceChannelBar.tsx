@@ -315,6 +315,7 @@ interface WorkspaceChannelBarProps {
   helperStatus: PcHelperStatusResponse | null;
   busyChannel: string | null;
   fruitsMode: FruitsUploadMode;
+  collapsed?: boolean;
   onChangeFruitsMode: (mode: FruitsUploadMode) => void;
   onRunMultiChannelAction: (
     channels: WorkspaceChannelKey[],
@@ -334,6 +335,7 @@ export function WorkspaceChannelBar({
   helperStatus,
   busyChannel,
   fruitsMode,
+  collapsed = false,
   onChangeFruitsMode,
   onRunMultiChannelAction,
   onCancelHelperJobs,
@@ -534,8 +536,8 @@ export function WorkspaceChannelBar({
     selectedIds.size > 0
       ? `선택 ${selectedIds.size}건`
       : singleMeta
-        ? `판매중 미등록 ${eligibleForSingleIds.length}건`
-        : `판매중 ${onsaleDoneProducts.length}건 (${selectedChannels.length}개 채널)`;
+        ? `미등록 ${eligibleForSingleIds.length}건`
+        : `대상 ${onsaleDoneProducts.length}건 · ${selectedChannels.length}채널`;
 
   const uploadLabel = busyChannel?.endsWith(':upload')
     ? '전송 중...'
@@ -547,210 +549,221 @@ export function WorkspaceChannelBar({
     ? `${singleMeta.label} 삭제`
     : `${selectedChannels.length}개 채널 삭제`;
 
+  // 디렉토리 뷰 기본 접힘 상태에서 실행·완료된 헬퍼 작업이 없으면 불필요한 빈 카드를 렌더링하지 않습니다.
+  if (collapsed && !visibleJob) return null;
+
   return (
     <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs">
-      <div className="px-3 sm:px-3.5 py-2.5 flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-2.5">
-        {/* 좌측: 전체 + 5채널 다중 선택 토글 + 후르츠 모드 토글 (모바일 가로 스와이프 지원) */}
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 lg:flex-wrap lg:overflow-visible lg:pb-0">
-          <button
-            type="button"
-            onClick={handleToggleAll}
-            className={`min-h-9 sm:min-h-0 sm:h-8 px-2.5 rounded-lg text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer ${
-              allSelected
-                ? 'bg-slate-900 text-white shadow-2xs'
-                : 'bg-slate-50 border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-            }`}
-          >
-            <span>전체</span>
-          </button>
+      {!collapsed && (
+        <div className="px-2.5 sm:px-3 py-2 flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-2 lg:gap-1.5">
+          {/* 좌측: 전체 + 5채널 다중 선택 토글 + 후르츠 모드 토글 (모바일 가로 스와이프 지원) */}
+          <div className="flex items-center gap-1.5 lg:gap-1 xl:gap-1.5 overflow-x-auto no-scrollbar pb-0.5 lg:flex-wrap lg:overflow-visible lg:pb-0">
+            <button
+              type="button"
+              onClick={handleToggleAll}
+              className={`min-h-9 sm:min-h-0 sm:h-8 px-2 rounded-lg text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer ${
+                allSelected
+                  ? 'bg-slate-900 text-white shadow-2xs'
+                  : 'bg-slate-50 border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              <span>전체</span>
+            </button>
 
-          {WORKSPACE_CHANNELS.map((ch) => {
-            const isSelected = selectedChannels.includes(ch.key);
-            const regCount = channelRegisteredCounts[ch.key];
-            return (
-              <button
-                key={ch.key}
-                type="button"
-                onClick={() => handleToggleChannel(ch.key)}
-                className={`min-h-9 sm:min-h-0 sm:h-8 px-2.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer ${
-                  isSelected
-                    ? 'bg-slate-900 text-white shadow-2xs'
-                    : 'bg-slate-50 border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                }`}
-              >
-                {isSelected && <Check className="w-3 h-3 text-emerald-400 shrink-0" />}
-                <span>{ch.label}</span>
-                {regCount > 0 && (
-                  <span
-                    className={`text-[10px] font-extrabold tabular-nums ${
-                      isSelected ? 'text-emerald-300' : 'text-emerald-700'
-                    }`}
-                  >
-                    {regCount}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-
-          {includesFruits && (
-            <div className="min-h-9 sm:min-h-0 sm:h-8 inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 ml-0.5 shrink-0">
-              {(
-                [
-                  { key: 'web', label: '웹' },
-                  { key: 'ldplayer', label: 'LDPlayer' },
-                ] as const
-              ).map((m) => (
+            {WORKSPACE_CHANNELS.map((ch) => {
+              const isSelected = selectedChannels.includes(ch.key);
+              const regCount = channelRegisteredCounts[ch.key];
+              return (
                 <button
-                  key={m.key}
+                  key={ch.key}
                   type="button"
-                  onClick={() => onChangeFruitsMode(m.key)}
-                  className={`h-full px-2 rounded-md text-[11px] font-bold whitespace-nowrap shrink-0 transition cursor-pointer ${
-                    fruitsMode === m.key
-                      ? 'bg-white text-slate-900 shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                  onClick={() => handleToggleChannel(ch.key)}
+                  className={`min-h-9 sm:min-h-0 sm:h-8 px-2 rounded-lg text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer ${
+                    isSelected
+                      ? 'bg-slate-900 text-white shadow-2xs'
+                      : 'bg-slate-50 border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                   }`}
                 >
-                  {m.label}
+                  {isSelected && <Check className="w-3 h-3 text-emerald-400 shrink-0" />}
+                  <span>{ch.label}</span>
+                  {regCount > 0 && (
+                    <span
+                      className={`text-[10px] font-extrabold tabular-nums ${
+                        isSelected ? 'text-emerald-300' : 'text-emerald-700'
+                      }`}
+                    >
+                      {regCount}
+                    </span>
+                  )}
                 </button>
-              ))}
-            </div>
-          )}
-        </div>
+              );
+            })}
 
-        {/* 우측: 대상 건수 · 업로드/삭제/더보기 · PC 헬퍼 상태 칩 (모바일 2줄 균등 정렬 / 데스크톱 1줄 유지) */}
-        <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:gap-2">
-          <div className="flex items-center justify-between gap-2 lg:contents">
-            <span
-              className={`h-8 px-2.5 rounded-lg text-xs font-bold border inline-flex items-center min-w-0 truncate tabular-nums lg:shrink-0 lg:order-1 ${
-                selectedIds.size > 0
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                  : 'bg-slate-50 border-slate-200 text-slate-600'
-              }`}
-            >
-              {targetBadgeText}
-            </span>
-
-            <button
-              type="button"
-              onClick={onNavigateSettings}
-              title="상점 설정에서 PC 헬퍼 연결 · 설치파일 관리"
-              className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer lg:order-last ${
-                connected
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
-                  : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-              }`}
-            >
-              <span
-                className={`w-2 h-2 rounded-full shrink-0 ${
-                  connected ? 'bg-emerald-500' : 'bg-slate-300'
-                }`}
-              />
-              <span className="max-w-[140px] truncate">
-                {connected ? `헬퍼 연결됨 (${helperStatus?.pcName || '내 PC'})` : '헬퍼 설정'}
-              </span>
-            </button>
+            {includesFruits && (
+              <div className="min-h-9 sm:min-h-0 sm:h-8 inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 ml-0.5 shrink-0">
+                {(
+                  [
+                    { key: 'web', label: '웹' },
+                    { key: 'ldplayer', label: 'LDPlayer' },
+                  ] as const
+                ).map((m) => (
+                  <button
+                    key={m.key}
+                    type="button"
+                    onClick={() => onChangeFruitsMode(m.key)}
+                    className={`h-full px-2 rounded-md text-[11px] font-bold whitespace-nowrap shrink-0 transition cursor-pointer ${
+                      fruitsMode === m.key
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
-          <div className="grid grid-cols-[1fr_1fr_auto] gap-1.5 lg:contents">
-            <button
-              type="button"
-              disabled={Boolean(busyChannel)}
-              onClick={() => void dispatchAction('upload')}
-              className="w-full lg:w-auto h-9 lg:h-8 px-2 sm:px-3 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-55 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap min-w-0 lg:shrink-0 transition cursor-pointer lg:order-2"
-            >
-              <Upload className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              <span className="truncate">{uploadLabel}</span>
-            </button>
+          {/* 우측: 대상 건수 · 업로드/삭제/더보기 · PC 헬퍼 상태 칩 (모바일 2줄 균등 정렬 / 데스크톱 1줄 유지) */}
+          <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:gap-1.5">
+            <div className="flex items-center justify-between gap-2 lg:contents">
+              <span
+                className={`h-8 px-2 rounded-lg text-xs font-bold border inline-flex items-center min-w-0 truncate tabular-nums lg:shrink-0 lg:order-1 ${
+                  selectedIds.size > 0
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                    : 'bg-slate-50 border-slate-200 text-slate-600'
+                }`}
+              >
+                {targetBadgeText}
+              </span>
 
-            <button
-              type="button"
-              disabled={Boolean(busyChannel)}
-              onClick={() => void dispatchAction('delete')}
-              className="w-full lg:w-auto h-9 lg:h-8 px-2 sm:px-2.5 rounded-lg border border-rose-200 bg-white text-rose-700 hover:bg-rose-50 disabled:opacity-55 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap min-w-0 lg:shrink-0 transition cursor-pointer lg:order-3"
-            >
-              <Trash2 className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{deleteLabel}</span>
-            </button>
+              <button
+                type="button"
+                onClick={onNavigateSettings}
+                title="상점 설정에서 PC 헬퍼 연결 · 설치파일 관리"
+                className={`h-8 px-2 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer lg:order-last ${
+                  connected
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                    : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    connected ? 'bg-emerald-500' : 'bg-slate-300'
+                  }`}
+                />
+                <span className="max-w-[116px] xl:max-w-[140px] truncate">
+                  {connected ? `헬퍼 연결됨 (${helperStatus?.pcName || '내 PC'})` : '헬퍼 설정'}
+                </span>
+              </button>
+            </div>
 
-            <div ref={moreRef} className="relative shrink-0 lg:order-4">
+            <div className="grid grid-cols-[1fr_1fr_auto] gap-1.5 lg:contents">
               <button
                 type="button"
                 disabled={Boolean(busyChannel)}
-                onClick={() => {
-                  // 좁은 모바일 화면에서 더보기 버튼이 좌측에 위치할 때 드롭다운이 화면 밖으로 잘리지 않도록 정렬 방향을 결정합니다.
-                  if (!moreOpen && moreRef.current) {
-                    const rect = moreRef.current.getBoundingClientRect();
-                    setMoreAlignLeft(rect.right < 224);
-                  }
-                  setMoreOpen((v) => !v);
-                }}
-                className="h-9 lg:h-8 px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-55 text-slate-700 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
+                onClick={() => void dispatchAction('upload')}
+                className="w-full lg:w-auto h-9 lg:h-8 px-2 sm:px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-55 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap min-w-0 lg:shrink-0 transition cursor-pointer lg:order-2"
               >
-                <span>더보기</span>
-                <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                <Upload className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span className="truncate">{uploadLabel}</span>
               </button>
-              {moreOpen && (
-                <div
-                  className={`absolute ${
-                    moreAlignLeft ? 'left-0 sm:left-auto sm:right-0' : 'right-0 sm:right-0'
-                  } mt-1.5 w-52 max-w-[calc(100vw-2rem)] rounded-xl bg-white border border-slate-200 shadow-lg py-1 z-30 text-xs`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => void dispatchAction('rotate')}
-                    className="w-full px-3 py-2.5 sm:py-2 text-left text-slate-700 hover:bg-slate-50 font-bold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer"
-                  >
-                    <RotateCw className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                    <span>순환 재업로드 (삭제→재등록)</span>
-                  </button>
-                  {hasFourMarket && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => void dispatchAction('bump')}
-                        className="w-full px-3 py-2.5 sm:py-2 text-left text-slate-700 hover:bg-slate-50 font-bold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer"
-                      >
-                        <ArrowUpCircle className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                        <span>상단업 (끌어올리기)</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void dispatchAction('update_price')}
-                        className="w-full px-3 py-2.5 sm:py-2 text-left text-slate-700 hover:bg-slate-50 font-bold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                        <span>판매가 동기화</span>
-                      </button>
-                    </>
-                  )}
-                  <div className="my-1 border-t border-slate-100" />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMoreOpen(false);
-                      onNavigateSettings();
-                    }}
-                    className="w-full px-3 py-2.5 sm:py-2 text-left text-slate-700 hover:bg-slate-50 font-semibold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer"
-                  >
-                    <Clock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                    <span>자동 순환 · 예약 설정</span>
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
 
-          <span aria-hidden="true" className="hidden lg:block w-px h-5 bg-slate-200 shrink-0 lg:order-5" />
+              <button
+                type="button"
+                disabled={Boolean(busyChannel)}
+                onClick={() => void dispatchAction('delete')}
+                className="w-full lg:w-auto h-9 lg:h-8 px-2 rounded-lg border border-rose-200 bg-white text-rose-700 hover:bg-rose-50 disabled:opacity-55 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap min-w-0 lg:shrink-0 transition cursor-pointer lg:order-3"
+              >
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{deleteLabel}</span>
+              </button>
+
+              <div ref={moreRef} className="relative shrink-0 lg:order-4">
+                <button
+                  type="button"
+                  disabled={Boolean(busyChannel)}
+                  onClick={() => {
+                    // 좁은 모바일 화면에서 더보기 버튼이 좌측에 위치할 때 드롭다운이 화면 밖으로 잘리지 않도록 정렬 방향을 결정합니다.
+                    if (!moreOpen && moreRef.current) {
+                      const rect = moreRef.current.getBoundingClientRect();
+                      setMoreAlignLeft(rect.right < 224);
+                    }
+                    setMoreOpen((v) => !v);
+                  }}
+                  className="h-9 lg:h-8 px-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-55 text-slate-700 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
+                >
+                  <span>더보기</span>
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                </button>
+                {moreOpen && (
+                  <div
+                    className={`absolute ${
+                      moreAlignLeft ? 'left-0 sm:left-auto sm:right-0' : 'right-0 sm:right-0'
+                    } mt-1.5 w-52 max-w-[calc(100vw-2rem)] rounded-xl bg-white border border-slate-200 shadow-lg py-1 z-30 text-xs`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => void dispatchAction('rotate')}
+                      className="w-full px-3 py-2.5 sm:py-2 text-left text-slate-700 hover:bg-slate-50 font-bold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer"
+                    >
+                      <RotateCw className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                      <span>순환 재업로드 (삭제→재등록)</span>
+                    </button>
+                    {hasFourMarket && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void dispatchAction('bump')}
+                          className="w-full px-3 py-2.5 sm:py-2 text-left text-slate-700 hover:bg-slate-50 font-bold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer"
+                        >
+                          <ArrowUpCircle className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                          <span>상단업 (끌어올리기)</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void dispatchAction('update_price')}
+                          className="w-full px-3 py-2.5 sm:py-2 text-left text-slate-700 hover:bg-slate-50 font-bold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                          <span>판매가 동기화</span>
+                        </button>
+                      </>
+                    )}
+                    <div className="my-1 border-t border-slate-100" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        onNavigateSettings();
+                      }}
+                      className="w-full px-3 py-2.5 sm:py-2 text-left text-slate-700 hover:bg-slate-50 font-semibold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer"
+                    >
+                      <Clock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                      <span>자동 순환 · 예약 설정</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <span aria-hidden="true" className="hidden lg:block w-px h-5 bg-slate-200 shrink-0 lg:order-5" />
+          </div>
         </div>
-      </div>
+      )}
 
       {/* 실시간 PC 헬퍼 작업 진행 스트립 */}
       {visibleJob && (
         <>
           <div
-            className={`bg-slate-50 border-t border-slate-100 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs ${
-              showLogs ? '' : 'rounded-b-2xl'
+            className={`bg-slate-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs ${
+              collapsed
+                ? showLogs
+                  ? 'rounded-t-2xl'
+                  : 'rounded-2xl'
+                : showLogs
+                  ? 'border-t border-slate-100'
+                  : 'border-t border-slate-100 rounded-b-2xl'
             }`}
           >
             <div className="flex items-center gap-2 min-w-0 flex-wrap">

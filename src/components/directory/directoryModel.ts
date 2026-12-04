@@ -12,16 +12,18 @@ import type { FolderDeleteMode, ProductFolder, ProductItem } from '../../../shar
 import { buildFolderPath, collectDescendantFolderIds } from '../../../shared/productCodeRules';
 import { isProductRegisteredOnChannel, WORKSPACE_CHANNELS } from '../WorkspaceChannelBar';
 
-/** 탐색 위치: 전체 상품(최상위) · 미분류 · 사용자 폴더 */
+/** 탐색 위치: 내 폴더(최상위 루트) · 미분류 · 전체 상품(평면 모아보기) · 사용자 폴더 */
 export type DirLocation =
-  | { kind: 'all' }
+  | { kind: 'root' }
   | { kind: 'unfiled' }
+  | { kind: 'all' }
   | { kind: 'folder'; id: number };
 
 export type DirSortKey = 'name' | 'code' | 'price' | 'updated';
 export type DirSortDir = 'asc' | 'desc';
 export type DirViewStyle = 'icons' | 'details';
 
+export const ROOT_LOCATION: DirLocation = { kind: 'root' };
 export const ALL_LOCATION: DirLocation = { kind: 'all' };
 export const UNFILED_LOCATION: DirLocation = { kind: 'unfiled' };
 
@@ -60,7 +62,7 @@ export function isSameLocation(a: DirLocation, b: DirLocation): boolean {
   return a.kind === b.kind;
 }
 
-/** 위치에 붙여넣을 때의 실제 대상 폴더 ID (전체 상품 · 미분류는 최상위 = null) */
+/** 위치에 붙여넣을 때의 실제 대상 폴더 ID (내 폴더 · 미분류 · 전체 상품은 최상위 = null) */
 export function locationFolderId(loc: DirLocation): number | null {
   return loc.kind === 'folder' ? loc.id : null;
 }

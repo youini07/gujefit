@@ -1,15 +1,16 @@
 /**
  * [src/components/directory/FolderTree.tsx]
- * 왼쪽 폴더 트리 (전체 상품 · 미분류 · 사용자 폴더 펼침/접힘)
+ * 왼쪽 폴더 트리 (내 폴더 · 미분류 · 전체 상품 · 사용자 폴더 펼침/접힘)
  *
  * 왜 이렇게 짰는가:
  * - 재귀 컴포넌트 대신 "펼쳐진 폴더만 깊이 우선으로 평탄화한 행 목록"을 그려
  *   폴더가 많아도 렌더 비용이 펼친 만큼만 들도록 했습니다.
- * - 각 행은 드래그 놓기 대상이라 상품·폴더를 트리 위로 끌어 바로 옮길 수 있습니다.
+ * - 내 폴더·미분류·개별 폴더 행은 드래그 놓기 대상이고, 평면 모아보기인 '전체 상품'은
+ *   놓기 혼선을 막기 위해 드롭 대상에서 제외했습니다.
  */
 
 import type { DragEvent, ReactNode } from 'react';
-import { ChevronRight, Folder, FolderOpen, Inbox, Layers, Pin } from 'lucide-react';
+import { ChevronRight, Folder, FolderOpen, Home, Inbox, Layers, Pin } from 'lucide-react';
 import type { DirLocation, FolderIndex } from './directoryModel';
 import type { ProductFolder } from '../../../shared/types';
 
@@ -61,7 +62,7 @@ export function FolderTree({
   const rows = visibleRows(index, expanded);
 
   const rowClass = (current: boolean, hover: boolean) =>
-    `group w-full h-9 pr-2 rounded-lg flex items-center gap-1.5 text-left text-xs transition cursor-pointer ${
+    `group w-full h-8 pr-2 rounded-lg flex items-center gap-1.5 text-left text-xs transition cursor-pointer ${
       hover
         ? 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-600/40'
         : current
@@ -69,29 +70,48 @@ export function FolderTree({
           : 'text-slate-700 font-semibold hover:bg-slate-100'
     }`;
 
-  const fixedNode = (key: 'all' | 'unfiled', label: string, icon: ReactNode, count: number) => {
+  const fixedNode = (
+    key: 'root' | 'unfiled' | 'all',
+    label: string,
+    icon: ReactNode,
+    opts?: { count?: number; droppable?: boolean }
+  ) => {
     const hoverKey = `tree:${key}`;
+    const droppable = Boolean(opts?.droppable);
     return (
       <button
         type="button"
         onClick={() => onNavigate({ kind: key })}
-        onDragOver={(e) => onNodeDragOver(hoverKey, null, e)}
-        onDrop={(e) => onNodeDrop(null, e)}
-        className={`${rowClass(location.kind === key, dropHoverKey === hoverKey)} pl-2`}
+        onDragOver={droppable ? (e) => onNodeDragOver(hoverKey, null, e) : undefined}
+        onDrop={droppable ? (e) => onNodeDrop(null, e) : undefined}
+        className={`${rowClass(location.kind === key, droppable && dropHoverKey === hoverKey)} pl-2`}
       >
         {icon}
         <span className="flex-1 truncate">{label}</span>
-        <span className="text-[11px] font-semibold text-slate-400 tabular-nums">{count.toLocaleString()}</span>
+        {opts?.count !== undefined && (
+          <span className="text-[11px] font-semibold text-slate-400 tabular-nums">
+            {opts.count.toLocaleString()}
+          </span>
+        )}
       </button>
     );
   };
 
   return (
-    <nav aria-label="폴더 트리" className="h-full overflow-y-auto p-2 space-y-0.5">
-      {fixedNode('all', '전체 상품', <Layers className="w-4 h-4 text-slate-500 shrink-0" />, totalCount)}
-      {fixedNode('unfiled', '미분류', <Inbox className="w-4 h-4 text-slate-500 shrink-0" />, counts.get(null) || 0)}
+    <nav aria-label="폴더 트리" className="h-full overflow-y-auto p-1.5 space-y-0.5">
+      {fixedNode('root', '내 폴더', <Home className="w-4 h-4 text-slate-500 shrink-0" />, {
+        droppable: true,
+      })}
+      {fixedNode('unfiled', '미분류', <Inbox className="w-4 h-4 text-slate-500 shrink-0" />, {
+        count: counts.get(null) || 0,
+        droppable: true,
+      })}
+      {fixedNode('all', '전체 상품', <Layers className="w-4 h-4 text-slate-500 shrink-0" />, {
+        count: totalCount,
+        droppable: false,
+      })}
 
-      <div className="pt-3 pb-1 px-2 text-[11px] font-bold text-slate-400">폴더</div>
+      <div className="pt-2.5 pb-1 px-2 text-[11px] font-bold text-slate-400">폴더</div>
       {rows.length === 0 && (
         <p className="px-2 py-1.5 text-xs text-slate-400">{loading ? '불러오는 중' : '아직 만든 폴더가 없습니다'}</p>
       )}
@@ -108,7 +128,7 @@ export function FolderTree({
             onClick={() => onNavigate({ kind: 'folder', id: folder.id })}
             onDragOver={(e) => onNodeDragOver(hoverKey, folder.id, e)}
             onDrop={(e) => onNodeDrop(folder.id, e)}
-            style={{ paddingLeft: 4 + depth * 14 }}
+            style={{ paddingLeft: 4 + depth * 12 }}
             className={rowClass(current, dropHoverKey === hoverKey)}
             title={folder.code ? `${folder.name} (코드 ${folder.code})` : folder.name}
           >

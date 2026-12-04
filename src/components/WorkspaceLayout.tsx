@@ -123,53 +123,53 @@ export function WorkspaceLayout({
       </header>
 
       {/* 데스크톱 좌측 사이드바 */}
-      <aside className="hidden lg:flex lg:w-64 lg:sticky lg:top-0 lg:h-screen lg:overflow-y-auto bg-white border-r border-slate-200 flex-col shrink-0">
-        <div className="px-4 py-3.5 flex items-center justify-between gap-2 border-b border-slate-100">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-black text-sm shadow-2xs shrink-0">
+      <aside className="hidden lg:flex lg:w-56 lg:sticky lg:top-0 lg:h-screen lg:overflow-y-auto bg-white border-r border-slate-200 flex-col shrink-0">
+        <div className="px-3 py-3 flex items-center justify-between gap-1.5 border-b border-slate-100">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-emerald-600 text-white flex items-center justify-center font-black text-xs shadow-2xs shrink-0">
               G
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span className="font-extrabold text-sm text-slate-900 whitespace-nowrap shrink-0">
+              <div className="flex items-center gap-1 min-w-0">
+                <span className="font-extrabold text-[13px] text-slate-900 whitespace-nowrap shrink-0">
                   {BRAND_NAME}
                 </span>
                 {user.role === 'admin' && (
-                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold whitespace-nowrap shrink-0">
-                    슈퍼관리자
+                  <span className="px-1 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold whitespace-nowrap shrink-0">
+                    관리자
                   </span>
                 )}
               </div>
-              <div className="text-[11px] text-slate-500 truncate mt-0.5">
+              <div className="text-[11px] text-slate-500 truncate leading-tight mt-0.5">
                 {user.shopName || user.username}
               </div>
             </div>
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center shrink-0">
             <button
               type="button"
               onClick={onLogout}
               title={`로그아웃 (${user.username})`}
-              className="h-8 px-2.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 hover:text-slate-900 text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
+              className="h-7 px-2 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 hover:text-slate-900 text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
             >
-              <LogOut className="w-3.5 h-3.5 shrink-0" />
+              <LogOut className="w-3 h-3 shrink-0" />
               <span>로그아웃</span>
             </button>
           </div>
         </div>
 
-        <div className="p-3.5">
+        <div className="p-3">
           <button
             type="button"
             onClick={onOpenUploadModal}
-            className="w-full h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-2xs whitespace-nowrap transition cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+            className="w-full h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs whitespace-nowrap transition cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
           >
             <Plus className="w-4 h-4 shrink-0" />
             <span>새 상품 AI 등록</span>
           </button>
         </div>
 
-        <nav className="px-3 flex flex-col gap-1.5 pb-3 flex-1">
+        <nav className="px-2.5 flex flex-col gap-1 pb-2.5 flex-1">
           {navItems.map((item) => {
             const active = activeMenu === item.key;
             return (
@@ -177,20 +177,20 @@ export function WorkspaceLayout({
                 key={item.key}
                 type="button"
                 onClick={() => onSelectMenu(item.key)}
-                className={`group flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl border text-sm whitespace-nowrap w-full transition cursor-pointer ${
+                className={`group flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border text-[13px] whitespace-nowrap w-full transition cursor-pointer ${
                   active
                     ? 'bg-emerald-50 border-emerald-200/80 text-emerald-800 font-bold'
                     : 'border-transparent text-slate-600 font-semibold hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
-                <span className="flex items-center gap-2.5 min-w-0">
+                <span className="flex items-center gap-2 min-w-0">
                   <span className={active ? 'text-emerald-600 shrink-0' : 'text-slate-400 group-hover:text-slate-600 shrink-0'}>
                     {item.icon}
                   </span>
                   <span className="truncate">{item.label}</span>
                 </span>
                 {item.badge !== undefined && (
-                  <span className="px-2 py-0.5 min-w-5 text-center text-[11px] font-extrabold rounded-full bg-emerald-600 text-white tabular-nums shrink-0">
+                  <span className="px-1.5 py-0.5 min-w-5 text-center text-[11px] font-extrabold rounded-full bg-emerald-600 text-white tabular-nums shrink-0">
                     {item.badge}
                   </span>
                 )}
@@ -200,8 +200,8 @@ export function WorkspaceLayout({
         </nav>
 
         {/* 하단 크레딧 요약 & 스마트폰 QR 버튼 */}
-        <div className="p-4 border-t border-slate-100 space-y-3 shrink-0">
-          <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2">
+        <div className="p-3 border-t border-slate-100 space-y-2 shrink-0">
+          <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5">
             <div className="flex items-center justify-between gap-2 text-xs">
               <span className="text-slate-500 font-medium flex items-center gap-1.5 whitespace-nowrap">
                 <Sparkles className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
@@ -225,7 +225,7 @@ export function WorkspaceLayout({
           <button
             type="button"
             onClick={onOpenQrModal}
-            className="w-full h-10 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-2 whitespace-nowrap transition cursor-pointer"
+            className="w-full h-9 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition cursor-pointer"
           >
             <QrCode className="w-4 h-4 text-emerald-400 shrink-0" />
             <span>내 스마트폰 QR 연결</span>
@@ -234,7 +234,7 @@ export function WorkspaceLayout({
       </aside>
 
       {/* 우측 본문 (모바일에서는 하단 고정 탭바 높이만큼 하단 여백 확보) */}
-      <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 pb-[calc(5.25rem+env(safe-area-inset-bottom))] lg:pb-8 max-w-[1600px] w-full mx-auto">
+      <main className="flex-1 min-w-0 p-3 sm:p-4 lg:px-5 lg:py-4 pb-[calc(5.25rem+env(safe-area-inset-bottom))] lg:pb-5 max-w-[1840px] w-full mx-auto">
         {children}
       </main>
 

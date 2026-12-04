@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search, FileSpreadsheet, Trash2, Edit3, CheckCircle2, RefreshCw,
   RotateCcw, Plus, LayoutGrid, List, FolderOpen, Package, Image as ImageIcon, UserCheck,
+  ChevronDown, ChevronUp, X,
 } from 'lucide-react';
 import { apiDownloadFile, apiFetch } from '../lib/api';
 import { launchPcHelperSync, warmPcHelperPairToken } from '../lib/pcHelperLauncher';
@@ -51,6 +52,7 @@ export function ProductListPage({
   const [statusFilter, setStatusFilter] = useState<'onsale' | 'sold' | 'all'>('onsale');
   const [uploadFilter, setUploadFilter] = useState<UploadFilterKey>('all');
   const [query, setQuery] = useState('');
+  const [directoryChannelBarOpen, setDirectoryChannelBarOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [codeDrafts, setCodeDrafts] = useState<Record<number, string>>({});
   const [priceDrafts, setPriceDrafts] = useState<Record<number, string>>({});
@@ -407,18 +409,22 @@ export function ProductListPage({
 
   const onsaleCount = products.filter((p) => p.status !== 'sold').length;
   const soldCount = products.filter((p) => p.status === 'sold').length;
+  const hasRunningHelperJob = useMemo(
+    () =>
+      (helperStatus?.activeJobs || []).some(
+        (j) => j.status === 'running' || j.status === 'queued'
+      ),
+    [helperStatus?.activeJobs]
+  );
 
   return (
-    <div className="space-y-4">
-      {/* 상단 헤더 */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div className="space-y-2.5">
+      {/* 상단 1줄 슬림 헤더 */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div className="flex items-center justify-between gap-2 min-w-0">
-          <div className="min-w-0">
-            <h2 className="text-lg sm:text-xl lg:text-2xl font-extrabold text-slate-900 tracking-tight">내 상품 워크스페이스</h2>
-            <p className="hidden sm:block text-xs lg:text-sm text-slate-500 mt-0.5">
-              상품 데이터를 검수하고 5대 채널 업로드·관리와 엑셀 출력을 실행합니다.
-            </p>
-          </div>
+          <h2 className="text-base sm:text-lg lg:text-xl font-extrabold text-slate-900 tracking-tight truncate">
+            내 상품 워크스페이스
+          </h2>
           {/* 모바일·태블릿 전용 빠른 상품 등록 버튼 (데스크톱은 좌측 사이드바 버튼 사용) */}
           <button
             type="button"
@@ -430,72 +436,59 @@ export function ProductListPage({
           </button>
         </div>
 
-        <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto shrink-0">
-          <div className="grid grid-cols-3 sm:inline-flex h-10 sm:h-9 w-full sm:w-auto items-center rounded-xl border border-slate-200 bg-slate-100 p-0.5 shrink-0">
-            <button type="button" onClick={() => onChangeViewMode('studio')} className={`h-full px-2 sm:px-3 rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap min-w-0 transition cursor-pointer ${viewMode === 'studio' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}>
+        <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 w-full sm:w-auto shrink-0">
+          <div className="grid grid-cols-3 sm:inline-flex h-9 lg:h-8 w-full sm:w-auto items-center rounded-xl lg:rounded-lg border border-slate-200 bg-slate-100 p-0.5 shrink-0">
+            <button type="button" onClick={() => onChangeViewMode('studio')} className={`h-full px-2 sm:px-2.5 rounded-lg lg:rounded-md text-xs font-extrabold inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap min-w-0 transition cursor-pointer ${viewMode === 'studio' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}>
               <LayoutGrid className="w-3.5 h-3.5 shrink-0" /><span className="xl:hidden">스튜디오</span><span className="hidden xl:inline">스튜디오 뷰</span>
             </button>
-            <button type="button" onClick={() => onChangeViewMode('table')} className={`h-full px-2 sm:px-3 rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap min-w-0 transition cursor-pointer ${viewMode === 'table' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}>
+            <button type="button" onClick={() => onChangeViewMode('table')} className={`h-full px-2 sm:px-2.5 rounded-lg lg:rounded-md text-xs font-extrabold inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap min-w-0 transition cursor-pointer ${viewMode === 'table' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}>
               <List className="w-3.5 h-3.5 shrink-0" /><span className="xl:hidden">테이블</span><span className="hidden xl:inline">테이블 뷰</span>
             </button>
-            <button type="button" onClick={() => onChangeViewMode('directory')} className={`h-full px-2 sm:px-3 rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap min-w-0 transition cursor-pointer ${viewMode === 'directory' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}>
+            <button type="button" onClick={() => onChangeViewMode('directory')} className={`h-full px-2 sm:px-2.5 rounded-lg lg:rounded-md text-xs font-extrabold inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap min-w-0 transition cursor-pointer ${viewMode === 'directory' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}>
               <FolderOpen className="w-3.5 h-3.5 shrink-0" /><span className="xl:hidden">디렉토리</span><span className="hidden xl:inline">디렉토리 뷰</span>
             </button>
           </div>
 
-          <button type="button" onClick={() => void handleQuickExcelExport('bunjang')} className="h-10 sm:h-9 w-full sm:w-auto px-3 sm:px-3.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-xs font-bold text-slate-800 inline-flex items-center justify-center gap-1.5 shadow-2xs whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer">
-            <FileSpreadsheet className="w-4 h-4 text-rose-600 shrink-0" />
+          <button type="button" onClick={() => void handleQuickExcelExport('bunjang')} className="h-9 lg:h-8 w-full sm:w-auto px-3 rounded-xl lg:rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-xs font-bold text-slate-800 inline-flex items-center justify-center gap-1.5 shadow-2xs whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer">
+            <FileSpreadsheet className="w-3.5 h-3.5 text-rose-600 shrink-0" />
             <span className="truncate">번개장터 엑셀 {selectedIds.size > 0 ? `(${selectedIds.size})` : '(전체)'}</span>
           </button>
         </div>
       </div>
 
-      {/* 필터 바 */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-3 sm:px-3.5 sm:py-3 flex flex-col gap-2.5 shadow-2xs">
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
-          <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-1.5">
-            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 sm:bg-transparent sm:p-0 sm:flex sm:items-center sm:gap-1.5">
-              {[
-                { key: 'onsale', label: `판매중 (${onsaleCount})` },
-                { key: 'sold', label: `판매완료 (${soldCount})` },
-                { key: 'all', label: `전체 (${products.length})` },
-              ].map((tab) => (
-                <button key={tab.key} type="button" onClick={() => setStatusFilter(tab.key as any)} className={`h-8 px-1.5 sm:px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center whitespace-nowrap tabular-nums transition cursor-pointer ${statusFilter === tab.key ? 'bg-slate-900 text-white shadow-2xs sm:shadow-none' : 'text-slate-600 hover:text-slate-900 sm:bg-slate-100 sm:hover:bg-slate-200'}`}>
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-
-            {selectedIds.size > 0 && (
-              <button
-                type="button"
-                onClick={() => void handleBulkDelete()}
-                className="h-9 sm:h-8 w-full sm:w-auto sm:ml-1 px-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-600 hover:bg-rose-100 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                <span>선택 삭제 ({selectedIds.size})</span>
-              </button>
-            )}
-          </div>
-
-          <div className="relative sm:w-80">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="코드, 관리품번, 옛 품번, 케어라벨 품번, 상품명, 브랜드 검색..."
-              className="w-full h-10 sm:h-9 pl-9 pr-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
-            />
-          </div>
+      {/* 데스크톱 1줄 통합 필터 바 (모바일은 3열 판매상태 + 4열 업로드상태 + 하단 슬롯 유지) */}
+      <div className="bg-white rounded-2xl border border-slate-200 px-2.5 sm:px-3 py-2 flex flex-col gap-2 lg:flex-row lg:flex-wrap lg:items-center lg:gap-2 shadow-2xs">
+        {/* 판매 상태 필터 */}
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 lg:bg-transparent lg:p-0 lg:flex lg:items-center lg:gap-1 lg:shrink-0">
+          {[
+            { key: 'onsale', label: `판매중(${onsaleCount})` },
+            { key: 'sold', label: `판매완료(${soldCount})` },
+            { key: 'all', label: `전체(${products.length})` },
+          ].map((tab) => (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setStatusFilter(tab.key as any)}
+              className={`h-8 px-1.5 sm:px-2.5 lg:px-2.5 rounded-lg text-xs font-bold inline-flex items-center justify-center whitespace-nowrap tabular-nums transition cursor-pointer ${
+                statusFilter === tab.key
+                  ? 'bg-slate-900 text-white shadow-2xs lg:shadow-none'
+                  : 'text-slate-600 hover:text-slate-900 lg:bg-slate-100 lg:hover:bg-slate-200'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
         </div>
 
-        {/* 2행: 5대 채널 업로드 여부 4단 필터 */}
-        <div className="pt-2.5 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center gap-2">
-          <span className="hidden sm:inline text-xs font-bold text-slate-500 whitespace-nowrap shrink-0">
+        {/* 데스크톱 세로 구분선 */}
+        <span aria-hidden="true" className="hidden lg:block w-px h-5 bg-slate-200 shrink-0" />
+
+        {/* 5대 채널 업로드 상태 필터 */}
+        <div className="pt-2 border-t border-slate-100 lg:pt-0 lg:border-t-0 flex items-center gap-1.5 lg:shrink-0">
+          <span className="hidden 2xl:inline text-xs font-bold text-slate-500 whitespace-nowrap shrink-0">
             업로드 상태
           </span>
-          <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-slate-100 sm:bg-transparent sm:p-0 sm:flex sm:items-center sm:gap-1.5">
+          <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-slate-100 w-full lg:w-auto lg:bg-transparent lg:p-0 lg:flex lg:items-center lg:gap-1 lg:shrink-0">
             {(
               [
                 { key: 'all', label: '전체', count: uploadFilterCounts.all },
@@ -510,10 +503,10 @@ export function ProductListPage({
                   key={opt.key}
                   type="button"
                   onClick={() => setUploadFilter(opt.key)}
-                  className={`h-8 px-1 sm:px-3 rounded-lg text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-0.5 sm:gap-1 whitespace-nowrap tabular-nums transition cursor-pointer ${
+                  className={`h-8 px-1 sm:px-2.5 lg:px-2.5 rounded-lg text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-0.5 whitespace-nowrap tabular-nums transition cursor-pointer ${
                     active
-                      ? 'bg-slate-900 text-white shadow-2xs sm:shadow-none'
-                      : 'text-slate-600 hover:text-slate-900 sm:bg-slate-100 sm:hover:bg-slate-200'
+                      ? 'bg-slate-900 text-white shadow-2xs lg:shadow-none'
+                      : 'text-slate-600 hover:text-slate-900 lg:bg-slate-100 lg:hover:bg-slate-200'
                   }`}
                 >
                   <span>{opt.label}</span>
@@ -530,6 +523,78 @@ export function ProductListPage({
             })}
           </div>
         </div>
+
+        {/* 선택 삭제 버튼 */}
+        {selectedIds.size > 0 && (
+          <button
+            type="button"
+            onClick={() => void handleBulkDelete()}
+            className="h-9 lg:h-8 w-full lg:w-auto px-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-600 hover:bg-rose-100 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5 shrink-0" />
+            <span>선택 삭제 ({selectedIds.size})</span>
+          </button>
+        )}
+
+        {/* 우측 슬롯: 디렉토리 뷰는 중복 검색창을 숨기고 초기화 칩(잔류 시) + 5대 채널 토글 표시 */}
+        <div className="flex items-center gap-1.5 lg:ml-auto lg:shrink-0">
+          {viewMode === 'directory' ? (
+            <>
+              {query.trim() && (
+                <button
+                  type="button"
+                  onClick={() => setQuery('')}
+                  title="이전 뷰에서 입력된 검색 필터 해제"
+                  className="h-9 lg:h-8 max-w-[180px] px-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 hover:bg-amber-100 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
+                >
+                  <span className="truncate">검색: &quot;{query.trim()}&quot;</span>
+                  <X className="w-3 h-3 shrink-0" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setDirectoryChannelBarOpen((v) => !v)}
+                aria-expanded={directoryChannelBarOpen}
+                className={`h-9 lg:h-8 flex-1 lg:flex-none px-2.5 rounded-lg border text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer ${
+                  directoryChannelBarOpen
+                    ? 'bg-slate-900 border-slate-900 text-white'
+                    : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                {hasRunningHelperJob && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                )}
+                <span>5대 채널 업로드</span>
+                {directoryChannelBarOpen ? (
+                  <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                )}
+              </button>
+            </>
+          ) : (
+            <div className="relative w-full lg:w-52 xl:w-64 2xl:w-72">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="품번 · 상품명 · 브랜드 검색"
+                className="w-full h-9 lg:h-8 pl-8 pr-7 rounded-xl lg:rounded-lg border border-slate-200 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
+              />
+              {query && (
+                <button
+                  type="button"
+                  aria-label="검색어 지우기"
+                  onClick={() => setQuery('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded text-slate-400 hover:text-slate-700 cursor-pointer transition"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* 5대 채널 통합 업로드 · 삭제 · 진행률 바 */}
@@ -539,6 +604,7 @@ export function ProductListPage({
         helperStatus={helperStatus}
         busyChannel={busyChannel}
         fruitsMode={fruitsMode}
+        collapsed={viewMode === 'directory' && !directoryChannelBarOpen}
         onChangeFruitsMode={setFruitsMode}
         onRunMultiChannelAction={handleMultiChannelAction}
         onCancelHelperJobs={handleCancelHelperJobs}

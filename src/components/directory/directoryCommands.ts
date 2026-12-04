@@ -80,11 +80,14 @@ export function buildDirectoryCommands(ctx: CommandContext): DirCommandMap {
       'newFolder',
       '새 폴더',
       FolderPlus,
-      // 미분류는 폴더를 담지 않는 보기이고, 최대 깊이에서는 하위 폴더를 만들 수 없습니다.
-      ctx.location.kind !== 'unfiled' && ctx.currentDepth < MAX_FOLDER_DEPTH
+      // 미분류·전체 상품(평면 보기)은 폴더를 담지 않고, 최대 깊이에서는 하위 폴더를 만들 수 없습니다.
+      ctx.location.kind !== 'unfiled' &&
+        ctx.location.kind !== 'all' &&
+        ctx.currentDepth < MAX_FOLDER_DEPTH
     ),
     cut: make('cut', '잘라내기', Scissors, count > 0),
-    paste: make('paste', '붙여넣기', ClipboardPaste, ctx.clipboardCount > 0),
+    // 전체 상품은 폴더 구분 없는 평면 모아보기이므로 붙여넣기를 비활성화합니다.
+    paste: make('paste', '붙여넣기', ClipboardPaste, ctx.location.kind !== 'all' && ctx.clipboardCount > 0),
     rename: make('rename', single && !isFolderKey(single) ? '상세 편집' : '이름 바꾸기', PencilLine, single !== null),
     delete: make('delete', '삭제', Trash2, count > 0, true),
     move: make('move', '이동', FolderInput, count > 0),
@@ -94,7 +97,7 @@ export function buildDirectoryCommands(ctx: CommandContext): DirCommandMap {
       Pin,
       folderTarget !== null && folderTarget !== ctx.activeFolderId
     ),
-    // 대상 폴더가 없으면(전체 상품·미분류·여러 개 선택) 계정 공통 품번 규칙 창을 엽니다.
+    // 대상 폴더가 없으면(내 폴더·미분류·전체 상품·여러 개 선택) 계정 공통 품번 규칙 창을 엽니다.
     folderSettings: make('folderSettings', '폴더 설정', Settings2, true),
   };
 }
