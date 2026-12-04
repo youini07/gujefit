@@ -11,6 +11,7 @@ import {
   buildSmartStoreOriginProductPayload,
   decryptSmartStoreSecret,
   encryptSmartStoreSecret,
+  extractRestrictedSellerTagWords,
   maskSmartStoreSecret,
   normalizeImageForNaver,
 } from '../server/src/services/platforms/naverSmartStoreService.js';
@@ -853,6 +854,32 @@ async function verifyNaverSmartStoreIntegrity(baseUrl: string, token: string): P
     hatPayload.originProduct.detailAttribute.productInfoProvidedNotice
       .productInfoProvidedNoticeType,
     'FASHION_ITEMS'
+  );
+
+  // 금지 태그(sellerTags) 2중 방어 검증: 1차 브랜드 토큰 사전 필터 + 2차 오류 응답 금지 단어 파싱
+  const brandTagPayload = buildSmartStoreOriginProductPayload({
+    product: {
+      ...baseProd,
+      brand: '칼하트',
+      hashtags: '#칼하트 #칼하트반팔 #포켓티 #빈티지',
+    },
+  });
+  assert.deepEqual(
+    brandTagPayload.originProduct.detailAttribute.seoInfo?.sellerTags,
+    [{ text: '포켓티' }, { text: '빈티지' }],
+    '브랜드명 포함 sellerTags 1차 사전 필터 실패'
+  );
+  assert.equal(
+    brandTagPayload.originProduct.detailAttribute.naverShoppingSearchInfo.brandName,
+    '칼하트',
+    'brandName은 필터링으로 변형되면 안 됩니다.'
+  );
+  assert.deepEqual(
+    extractRestrictedSellerTagWords(
+      'originProduct.detailAttribute.seoInfo.sellerTags: 태그 항목에 등록불가인 단어(칼하트, 나이키)가 포함되어 있습니다.'
+    ),
+    ['칼하트', '나이키'],
+    '네이버 금지 태그 오류 단어 파싱(extractRestrictedSellerTagWords) 실패'
   );
 
   // 4) PUT/GET /api/platforms/connections 시크릿 보안 비노출 검증

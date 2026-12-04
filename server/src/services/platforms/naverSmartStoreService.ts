@@ -623,15 +623,97 @@ function sanitizeSmartStoreTitle(raw: string): string {
     .trim();
 }
 
-function extractSmartStoreSellerTags(rawHashtags: string): string[] {
-  return Array.from(
+function buildBrandFilterTokens(brand?: string): string[] {
+  const raw = String(brand || '').trim();
+  if (!raw) return [];
+  const tokens = new Set<string>();
+  const compact = raw.replace(/[^가-힣a-zA-Z0-9]/g, '').toLowerCase();
+  if (compact) {
+    tokens.add(compact);
+  }
+  for (const part of raw.split(/[^가-힣a-zA-Z0-9]+/)) {
+    const clean = part.trim().toLowerCase();
+    if (clean.length >= 2) {
+      tokens.add(clean);
+    }
+  }
+  return Array.from(tokens);
+}
+
+/**
+ * 1차 사전 필터: 스마트스토어 `sellerTags`에서 브랜드명 토큰과 일치·포함되는 태그를 자동 제외합니다.
+ * - 네이버 스마트스토어는 상표권/브랜드 키워드가 태그에 들어가면 등록을 거절하므로 사전 정제합니다.
+ * - 원본 `product.hashtags`, `productName`, `brandName`은 절대 변형하지 않습니다.
+ */
+function extractSmartStoreSellerTags(rawHashtags: string, brand?: string): string[] {
+  const brandTokens = buildBrandFilterTokens(brand);
+  const uniqueTags = Array.from(
     new Set(
       String(rawHashtags || '')
         .split(/[\s,]+/)
         .map((t) => t.replace(/#/g, '').replace(/[^가-힣a-zA-Z0-9]/g, '').trim())
         .filter((t) => t.length >= 1 && t.length <= 20)
     )
-  ).slice(0, 10);
+  );
+
+  if (brandTokens.length === 0) {
+    return uniqueTags.slice(0, 10);
+  }
+
+  return uniqueTags
+    .filter((tag) => {
+      const tagLower = tag.toLowerCase();
+      return !brandTokens.some(
+        (token) => tagLower === token || (token.length >= 2 && tagLower.includes(token))
+      );
+    })
+    .slice(0, 10);
+}
+
+/**
+ * 2차 자가복구용 파서: 네이버 커머스API 오류 응답에서 `sellerTags` 등록불가 단어를 전역 추출합니다.
+ */
+export function extractRestrictedSellerTagWords(errText: string): string[] {
+  const sources: string[] = [];
+  const raw = String(errText || '');
+  if (raw) {
+    sources.push(raw);
+  }
+
+  try {
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (parsed && typeof parsed === 'object') {
+      if (typeof parsed.message === 'string') sources.push(parsed.message);
+      if (Array.isArray(parsed.invalidInputs)) {
+        for (const item of parsed.invalidInputs) {
+          if (typeof item?.message === 'string') sources.push(item.message);
+        }
+      }
+    }
+  } catch {
+    // 평문 오류 응답은 원문 그대로 정규식 파싱합니다.
+  }
+
+  const words = new Set<string>();
+  const pattern = /등록불가인\s*단어\(([^)]+)\)/g;
+  for (const src of sources) {
+    pattern.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(src)) !== null) {
+      const inside = String(match[1] || '');
+      for (const part of inside.split(/[,\s]+/)) {
+        const cleaned = part.replace(/^['"`]+|['"`]+$/g, '').trim();
+        if (cleaned) {
+          words.add(cleaned);
+        }
+      }
+    }
+  }
+  return Array.from(words);
+}
+
+function isSellerTagRestrictionError(resText: string): boolean {
+  return /sellerTags|태그\s*항목에\s*등록불가/i.test(String(resText || ''));
 }
 
 /**
@@ -817,7 +899,7 @@ export function buildSmartStoreOriginProductPayload(params: {
     String(creds.afterServiceGuide || '').trim() ||
     '빈티지 의류 특성상 구매 전 실측 사이즈 및 상세 사진을 꼭 확인해 주세요. 문의 사항은 네이버 톡톡으로 연락 주시면 빠르게 안내드리겠습니다.';
 
-  const sellerTags = extractSmartStoreSellerTags(product.hashtags);
+  const sellerTags = extractSmartStoreSellerTags(product.hashtags, product.brand);
   const brandLabel = String(product.brand || '').trim() || '빈티지';
 
   const originProduct: Record<string, any> = {
@@ -1128,7 +1210,7 @@ export async function uploadProductsToSmartStore(params: {
         naverImageUrls,
       });
 
-      const res = await naverCommerceFetch({
+      let res = await naverCommerceFetch({
         clientId: creds.clientId,
         clientSecret: creds.clientSecret,
         path: '/v2/products',
@@ -1137,6 +1219,64 @@ export async function uploadProductsToSmartStore(params: {
         body: JSON.stringify(payload),
         timeoutMs: 30_000,
       });
+
+      // 2차 자가복구(최대 2회): 네이버 금지 태그(sellerTags) 거절 시 기업로드된 naverImageUrls를 재사용해 자동 정제 후 재시도합니다.
+      if (
+        !res.ok &&
+        isSellerTagRestrictionError(res.text) &&
+        Array.isArray(payload.originProduct.detailAttribute?.seoInfo?.sellerTags) &&
+        payload.originProduct.detailAttribute.seoInfo.sellerTags.length > 0
+      ) {
+        const currentTags: Array<{ text: string }> =
+          payload.originProduct.detailAttribute.seoInfo.sellerTags;
+        const restrictedLower = extractRestrictedSellerTagWords(res.text).map((w) =>
+          w.toLowerCase()
+        );
+        const filteredTags =
+          restrictedLower.length > 0
+            ? currentTags.filter((item) => {
+                const tagLower = String(item?.text || '').toLowerCase();
+                return !restrictedLower.some(
+                  (word) => tagLower === word || (word.length >= 2 && tagLower.includes(word))
+                );
+              })
+            : [];
+
+        if (filteredTags.length > 0 && filteredTags.length < currentTags.length) {
+          payload.originProduct.detailAttribute.seoInfo.sellerTags = filteredTags;
+        } else {
+          delete payload.originProduct.detailAttribute.seoInfo;
+        }
+
+        // 재시도 1: 금지 단어 포함 태그만 정제(또는 전부 제외 시 seoInfo 제거)
+        res = await naverCommerceFetch({
+          clientId: creds.clientId,
+          clientSecret: creds.clientSecret,
+          path: '/v2/products',
+          method: 'POST',
+          contentType: 'application/json',
+          body: JSON.stringify(payload),
+          timeoutMs: 30_000,
+        });
+
+        // 재시도 2: 여전히 sellerTags 금지 단어 오류가 남고 seoInfo가 남아 있으면 태그 전체 제외 후 최종 1회 재호출
+        if (
+          !res.ok &&
+          isSellerTagRestrictionError(res.text) &&
+          payload.originProduct.detailAttribute?.seoInfo
+        ) {
+          delete payload.originProduct.detailAttribute.seoInfo;
+          res = await naverCommerceFetch({
+            clientId: creds.clientId,
+            clientSecret: creds.clientSecret,
+            path: '/v2/products',
+            method: 'POST',
+            contentType: 'application/json',
+            body: JSON.stringify(payload),
+            timeoutMs: 30_000,
+          });
+        }
+      }
 
       if (!res.ok) {
         throw new Error(parseNaverApiError(res.status, res.text, '스마트스토어 원상품 등록 실패'));
