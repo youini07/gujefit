@@ -926,7 +926,7 @@ export function AiFittingModal({ product, onClose, onApplied }: AiFittingModalPr
               )}
 
               <p className="text-[11px] text-slate-400">
-                얼굴 미노출 착샷의 포즈·배경은 관리자 검수 후 스타일 프리셋으로 활용될 수 있습니다.
+                생성된 AI 모델 착샷의 포즈·배경은 스타일 프리셋 및 공용 모델 뱅크로 활용될 수 있습니다.
               </p>
             </div>
           </div>

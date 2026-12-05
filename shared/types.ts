@@ -454,14 +454,14 @@ export interface AiFittingOptions {
   vtonRecipe?: VtonRecipeKey;
 }
 
-/** AI 착샷 프리셋 큐레이션 승인 상태 (대기 · 승인 · 거절 · 개인 전용) */
+/** AI 착샷 프리셋 큐레이션 상태 (대기 · 승인/자동공개 · 관리자 제외/거절 · 개인 전용) */
 export type FittingPresetStatus = 'pending' | 'approved' | 'rejected' | 'personal';
 
-/** AI 착샷 모델/프리셋 생성 출처 (고객 착샷 적용 자동수집 · 수동 저장 · 테스트 시드) */
-export type FittingPresetSourceType = 'auto_applied' | 'manual' | 'seed';
+/** AI 착샷 모델/프리셋 생성 출처 (생성 즉시 자동수집 · 대표적용 폴백 자동수집 · 수동 저장 · 테스트 시드) */
+export type FittingPresetSourceType = 'auto_generated' | 'auto_applied' | 'manual' | 'seed';
 
 /**
- * 고객 착샷 적용 시 자동 수집되어 관리자 검수 및 고객 프리셋 원클릭 복원에 활용되는 스튜디오 옵션 스냅샷
+ * AI 착샷 생성 시 즉시 자동 수집되어 고객 프리셋 원클릭 복원 및 슈퍼관리자 사후 제외/일괄 관리에 활용되는 스튜디오 옵션 스냅샷
  */
 export interface FittingPresetMetadata {
   gender: '남성' | '여성';

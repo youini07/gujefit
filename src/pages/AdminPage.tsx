@@ -282,7 +282,7 @@ export function AdminPage() {
             계정관리 · AI 사용량 콘솔
           </h2>
           <p className="text-xs lg:text-sm text-slate-500 mt-0.5">
-            아이디별 AI 사용량·크레딧 관리 및 착샷 프리셋 검수·트랙 오픈 설정을 운영합니다.
+            아이디별 AI 사용량·크레딧 관리 및 수집된 AI 모델핏 관리·트랙 오픈 설정을 운영합니다.
           </p>
         </div>
         {activeTab === 'users' && (
@@ -322,7 +322,7 @@ export function AdminPage() {
           }`}
         >
           <Images className="w-3.5 h-3.5 shrink-0" />
-          <span>AI 프리셋 검수 · 오픈 설정</span>
+          <span>AI 모델핏 수집 관리 · 오픈 설정</span>
         </button>
       </div>
 

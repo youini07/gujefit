@@ -25,6 +25,12 @@ const VALID_PRESET_MODERATION_STATUSES = new Set<'pending' | 'approved' | 'rejec
   'approved',
   'rejected',
 ]);
+const VALID_BULK_PRESET_ACTIONS = new Set<'exclude' | 'approve' | 'delete'>([
+  'exclude',
+  'approve',
+  'delete',
+]);
+const MAX_BULK_PRESET_IDS = 200;
 
 // 전체 가입 셀러 목록 + 아이디별 AI 사용량/예상 원가 집계 및 전체 요약 조회
 adminRouter.get('/users', async (_req, res) => {
@@ -279,6 +285,69 @@ adminRouter.delete('/fitting-presets/seeded/all', async (_req, res) => {
     res.status(500).json({
       success: false,
       error: err?.message || '시드 베이스 모델 일괄 정리 중 오류가 발생했습니다.',
+    });
+  }
+});
+
+// 슈퍼관리자 모델핏 프리셋 일괄 관리(사후 제외 · 재승인 · 영구 삭제) — /:id 파라미터 충돌 방지를 위해 먼저 등록
+adminRouter.post('/fitting-presets/bulk', async (req: AuthenticatedRequest, res) => {
+  try {
+    const action = String(req.body?.action || '').trim() as 'exclude' | 'approve' | 'delete';
+    if (!VALID_BULK_PRESET_ACTIONS.has(action)) {
+      res.status(400).json({
+        success: false,
+        error: "유효하지 않은 일괄 작업(action)입니다. ('exclude' | 'approve' | 'delete')",
+      });
+      return;
+    }
+
+    const rawIds = req.body?.ids;
+    if (!Array.isArray(rawIds) || rawIds.length === 0 || rawIds.length > MAX_BULK_PRESET_IDS) {
+      res.status(400).json({
+        success: false,
+        error: `처리할 프리셋 ID 배열(ids)은 최소 1건 이상, 최대 ${MAX_BULK_PRESET_IDS}건 이하로 전달해 주세요.`,
+      });
+      return;
+    }
+
+    const parsedIds: number[] = [];
+    for (const raw of rawIds) {
+      if (typeof raw === 'boolean' || raw === null || raw === '') {
+        res.status(400).json({
+          success: false,
+          error: 'ids 배열에는 양의 정수 ID만 포함되어야 합니다.',
+        });
+        return;
+      }
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n <= 0) {
+        res.status(400).json({
+          success: false,
+          error: 'ids 배열에는 양의 정수 ID만 포함되어야 합니다.',
+        });
+        return;
+      }
+      parsedIds.push(n);
+    }
+
+    const uniqueIds = Array.from(new Set(parsedIds));
+    let affectedCount = 0;
+    if (action === 'exclude') {
+      const { updatedCount } = await dbStore.bulkUpdateModelArchiveStatus(uniqueIds, 'rejected');
+      affectedCount = updatedCount;
+    } else if (action === 'approve') {
+      const { updatedCount } = await dbStore.bulkUpdateModelArchiveStatus(uniqueIds, 'approved');
+      affectedCount = updatedCount;
+    } else {
+      const { deletedCount } = await dbStore.bulkDeleteModelArchives(uniqueIds);
+      affectedCount = deletedCount;
+    }
+
+    res.json({ success: true, action, affectedCount });
+  } catch (err: any) {
+    res.status(400).json({
+      success: false,
+      error: err?.message || '프리셋 일괄 작업 처리에 실패했습니다.',
     });
   }
 });

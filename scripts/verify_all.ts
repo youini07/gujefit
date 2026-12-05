@@ -6,6 +6,9 @@ import * as XLSX from 'xlsx';
 import { Jimp } from 'jimp';
 import { createServerApp } from '../server/src/index.js';
 import { dbStore } from '../server/src/db/store.js';
+import { issueAuthToken } from '../server/src/middleware/authMiddleware.js';
+import { autoCollectGeneratedModelFit } from '../server/src/routes/fittingRoutes.js';
+import { selectBestBaseModelForGarment } from '../server/src/services/ai/serverlessVtonService.js';
 import { buildGujeroCandidateMasterCodes } from '../server/src/services/platforms/gujeroService.js';
 import {
   buildNaverClientSecretSign,
@@ -34,6 +37,7 @@ import {
   INITIAL_FREE_ANALYSIS_CREDITS,
   INITIAL_FREE_FITTING_CREDITS,
   type CourierProvider,
+  type FittingPresetMetadata,
   type ProductItem,
 } from '../shared/types.js';
 
@@ -406,6 +410,10 @@ async function main() {
     console.log('🔍 [6+++/6] 스마트스토어 양방향 주문·배송 자동 연동 무결성(24h 윈도우 · 상태분류 · 멱등 업서트 · 상품매칭 · 택배사 매핑 · 취소 제외) 검증...');
     await verifySmartStoreOrderSyncIntegrity(baseUrl, token, userId);
     console.log('   ✅ 72h 슬라이딩 윈도우 · 상세파싱/상태분류 · 멱등 업서트/수동송장 보존 · 3단계 상품매칭 · 5대 택배사 왕복 · 취소주문 엑셀 제외 통과');
+
+    console.log('🔍 [6++++/6] AI 모델핏 생성 즉시 자동수집(Opt-Out) · 슈퍼관리자 사후제외/일괄관리 · VTON 거울셀카 감점 검증...');
+    await verifyFittingAutoCollectionAndAdminExclusion(baseUrl, token, userId, productId);
+    console.log('   ✅ neck_down/mirror_selfie 자동수집 · 중복차단 · 관리자 제외 보존(/apply 무덮어쓰기) · bulk API · VTON 구도 우선순위 통과');
 
     // 프로덕션 정적 번들(/ 및 /m 모바일 PWA 라우트) 응답 검증
     const rootHtmlRes = await fetch(`${baseUrl}/`, { headers: { Connection: 'close' } });
@@ -1680,4 +1688,438 @@ async function verifySmartStoreOrderSyncIntegrity(
     '일반 설정 저장 시 기존 lastOrderSyncedAt이 유실되었습니다.'
   );
   assert.equal(togglePutJson.connection.credentials.hasClientSecret, true);
+}
+
+/**
+ * AI 모델핏 생성 즉시 자동수집(Opt-Out) + 슈퍼관리자 사후 제외/일괄 관리 + VTON 구도 매칭 회귀 검증
+ * 1) autoCollectGeneratedModelFit: neck_down / mirror_selfie 모두 approved + isPublic=true + sourceType='auto_generated' 수집 및 조회 노출
+ * 2) 동일 imageUrl 재수집 시 중복 생성 차단 (collected === false, skippedReason === 'already_exists')
+ * 3) 슈퍼관리자 PUT /api/admin/fitting-presets/:id rejected 처리 시 고객 프리셋/아카이브 즉시 미노출 + 후속 POST /api/fitting/apply 호출에도 rejected 보존
+ * 4) POST /api/admin/fitting-presets/bulk (exclude / approve / delete) 및 잘못된 action / 빈 ids HTTP 400 차단
+ * 5) selectBestBaseModelForGarment 자동 매칭 시 neck_down 우선 선택, 명시적 baseModelId 지정 시 mirror_selfie 반환
+ */
+async function verifyFittingAutoCollectionAndAdminExclusion(
+  baseUrl: string,
+  userToken: string,
+  userId: number,
+  productId: number
+): Promise<void> {
+  // 0) 슈퍼관리자 토큰 발급 (기본 시딩된 admin 로그인 우선, 기존 DB 존재 시 issueAuthToken 안전 폴백)
+  const adminUsername = (process.env.ADMIN_USERNAME || 'admin').trim();
+  const adminPassword = process.env.ADMIN_PASSWORD || 'admin1234!';
+  let adminToken = '';
+  const adminLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ loginId: adminUsername, password: adminPassword }),
+  });
+  if (adminLoginRes.ok) {
+    const adminLoginJson: any = await adminLoginRes.json();
+    adminToken = String(adminLoginJson.token || '');
+  } else {
+    await adminLoginRes.text().catch(() => {});
+    const allUsers = await dbStore.listAllUsers();
+    const existingAdmin = allUsers.find((u) => u.role === 'admin');
+    if (existingAdmin) {
+      adminToken = issueAuthToken({
+        userId: existingAdmin.id,
+        username: existingAdmin.username,
+        role: 'admin',
+        purpose: 'web',
+      });
+    }
+  }
+  assert.ok(adminToken, '슈퍼관리자 테스트 JWT 토큰을 발급받지 못했습니다.');
+
+  const stamp = Date.now();
+  const neckDownUrl = `https://img.gujefit.com/verify/auto_neck_down_${stamp}.png`;
+  const mirrorSelfieUrl = `https://img.gujefit.com/verify/auto_mirror_selfie_${stamp}.png`;
+  const applyFallbackUrl = `https://img.gujefit.com/verify/apply_fallback_mirror_${stamp}.png`;
+  const vtonIgnoreUrl = `https://img.gujefit.com/verify/vton_ignore_${stamp}.jpg`;
+
+  const neckDownMeta: FittingPresetMetadata = {
+    gender: '남성',
+    heightCm: 178,
+    bodyType: 'level_2',
+    backgroundTheme: 'seongsu_concrete',
+    bgLabel: '성수동 시멘트',
+    framing: 'neck_down',
+    stylingMood: 'street_wide',
+    poseStyle: 'calm_lookbook',
+    zipperState: 'closed',
+    ethnicity: 'korean',
+    ageGroup: '20s30s',
+    volumeTier: 'mid_outer',
+    category: '아우터 > 자켓',
+    fitSummary: '정면 스냅샷 테스트 핏',
+  };
+
+  const mirrorSelfieMeta: FittingPresetMetadata = {
+    gender: '남성',
+    heightCm: 178,
+    bodyType: 'level_2',
+    backgroundTheme: 'home_mirror',
+    bgLabel: '개인 옷방',
+    framing: 'mirror_selfie',
+    stylingMood: 'street_wide',
+    poseStyle: 'auto',
+    zipperState: 'open',
+    ethnicity: 'korean',
+    ageGroup: '20s30s',
+    volumeTier: 'mid_outer',
+    category: '아우터 > 자켓',
+    fitSummary: '거울 셀카 테스트 핏',
+  };
+
+  // 1) 빈 URL 방어 + neck_down & mirror_selfie 즉시 자동 수집 검증
+  const emptyCollect = await autoCollectGeneratedModelFit({
+    userId,
+    imageUrl: '   ',
+    meta: neckDownMeta,
+    sourceType: 'auto_generated',
+  });
+  assert.equal(emptyCollect.collected, false);
+  assert.equal(emptyCollect.skippedReason, 'empty_url');
+
+  const neckCollect = await autoCollectGeneratedModelFit({
+    userId,
+    imageUrl: neckDownUrl,
+    meta: neckDownMeta,
+    sourceType: 'auto_generated',
+  });
+  assert.equal(neckCollect.collected, true, 'neck_down 즉시 자동수집 실패');
+  assert.ok(neckCollect.item, 'neck_down 수집 결과 레코드 누락');
+  assert.equal(neckCollect.item.presetStatus, 'approved');
+  assert.equal(neckCollect.item.isPublic, true);
+  assert.equal(neckCollect.item.sourceType, 'auto_generated');
+  assert.equal(neckCollect.item.optionsMeta?.framing, 'neck_down');
+
+  const mirrorCollect = await autoCollectGeneratedModelFit({
+    userId,
+    imageUrl: mirrorSelfieUrl,
+    meta: mirrorSelfieMeta,
+    sourceType: 'auto_generated',
+  });
+  assert.equal(mirrorCollect.collected, true, 'mirror_selfie 즉시 자동수집 실패');
+  assert.ok(mirrorCollect.item, 'mirror_selfie 수집 결과 레코드 누락');
+  assert.equal(mirrorCollect.item.presetStatus, 'approved');
+  assert.equal(mirrorCollect.item.isPublic, true);
+  assert.equal(mirrorCollect.item.sourceType, 'auto_generated');
+  assert.equal(mirrorCollect.item.optionsMeta?.framing, 'mirror_selfie');
+
+  const neckId = neckCollect.item.id;
+  const mirrorId = mirrorCollect.item.id;
+
+  // 고객 프리셋 목록 및 관리자 approved 목록 즉시 노출 검증
+  const presetsRes1 = await fetch(`${baseUrl}/api/fitting/presets`, {
+    headers: { Authorization: `Bearer ${userToken}` },
+  });
+  const presetsJson1: any = await presetsRes1.json();
+  assert.equal(presetsRes1.status, 200);
+  assert.ok(
+    presetsJson1.items.some((it: any) => it.id === neckId),
+    'neck_down 수집 모델이 GET /api/fitting/presets에 즉시 노출되지 않았습니다.'
+  );
+  assert.ok(
+    presetsJson1.items.some((it: any) => it.id === mirrorId),
+    'mirror_selfie 수집 모델이 GET /api/fitting/presets에 즉시 노출되지 않았습니다.'
+  );
+
+  const adminApprovedRes = await fetch(`${baseUrl}/api/admin/fitting-presets?status=approved`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  const adminApprovedJson: any = await adminApprovedRes.json();
+  assert.equal(adminApprovedRes.status, 200);
+  assert.ok(
+    adminApprovedJson.items.some((it: any) => it.id === neckId),
+    'neck_down 수집 모델이 GET /api/admin/fitting-presets?status=approved에 노출되지 않았습니다.'
+  );
+  assert.ok(
+    adminApprovedJson.items.some((it: any) => it.id === mirrorId),
+    'mirror_selfie 수집 모델이 GET /api/admin/fitting-presets?status=approved에 노출되지 않았습니다.'
+  );
+
+  // 2) 동일 imageUrl 재수집 시 중복 생성 차단 검증
+  const dupCollect = await autoCollectGeneratedModelFit({
+    userId,
+    imageUrl: neckDownUrl,
+    meta: neckDownMeta,
+    sourceType: 'auto_generated',
+  });
+  assert.equal(dupCollect.collected, false, '동일 imageUrl 재수집이 차단되지 않았습니다.');
+  assert.equal(dupCollect.skippedReason, 'already_exists');
+  assert.equal(dupCollect.item?.id, neckId);
+
+  // 관리자 수동 공용 저장(POST /api/fitting/archives, isPublic=true) 시 중복 생성 대신 기존 레코드 갱신 반환 검증
+  const manualDupRes = await fetch(`${baseUrl}/api/fitting/archives`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminToken}`,
+    },
+    body: JSON.stringify({
+      imageUrl: neckDownUrl,
+      label: '수동 라벨 보정 테스트',
+      bgLabel: '성수동 시멘트',
+      volumeTier: 'mid_outer',
+      isPublic: true,
+    }),
+  });
+  const manualDupJson: any = await manualDupRes.json();
+  assert.equal(manualDupRes.status, 200, `수동 공용 저장 중복 갱신 실패: ${JSON.stringify(manualDupJson)}`);
+  assert.equal(manualDupJson.item.id, neckId, '중복 URL 수동 공용 저장이 새 카드를 생성했습니다.');
+  assert.equal(manualDupJson.item.label, '수동 라벨 보정 테스트');
+
+  // 3) 슈퍼관리자 사후 제외(rejected) -> 프리셋/아카이브 즉시 미노출 + 후속 POST /api/fitting/apply 무덮어쓰기 보존 검증
+  const rejectRes = await fetch(`${baseUrl}/api/admin/fitting-presets/${mirrorId}`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminToken}`,
+    },
+    body: JSON.stringify({ presetStatus: 'rejected' }),
+  });
+  const rejectJson: any = await rejectRes.json();
+  assert.equal(rejectRes.status, 200, `관리자 제외 처리 실패: ${JSON.stringify(rejectJson)}`);
+  assert.equal(rejectJson.item.presetStatus, 'rejected');
+  assert.equal(rejectJson.item.isPublic, false);
+
+  const presetsAfterReject: any = await (
+    await fetch(`${baseUrl}/api/fitting/presets`, {
+      headers: { Authorization: `Bearer ${userToken}` },
+    })
+  ).json();
+  assert.ok(
+    !presetsAfterReject.items.some((it: any) => it.id === mirrorId),
+    '관리자가 제외한 모델이 GET /api/fitting/presets에서 제거되지 않았습니다.'
+  );
+
+  const archivesAfterReject: any = await (
+    await fetch(`${baseUrl}/api/fitting/archives`, {
+      headers: { Authorization: `Bearer ${userToken}` },
+    })
+  ).json();
+  assert.ok(
+    !archivesAfterReject.items.some((it: any) => it.id === mirrorId),
+    '관리자가 제외한 모델이 GET /api/fitting/archives에서 제거되지 않았습니다.'
+  );
+
+  // 고객이 관리자가 제외한 imageUrl로 POST /api/fitting/apply 호출 -> 관리자 제외(rejected, isPublic=false)가 절대 덮어쓰기되면 안 됨
+  const applyExcludedRes = await fetch(`${baseUrl}/api/fitting/apply`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${userToken}`,
+    },
+    body: JSON.stringify({
+      productId,
+      imageUrl: mirrorSelfieUrl,
+      track: 'premium_gemini',
+      appliedOptions: mirrorSelfieMeta,
+    }),
+  });
+  const applyExcludedJson: any = await applyExcludedRes.json();
+  assert.equal(
+    applyExcludedRes.status,
+    200,
+    `제외된 URL의 대표 적용 API 응답 실패: ${JSON.stringify(applyExcludedJson)}`
+  );
+
+  const preservedAfterApply = await dbStore.findModelArchiveByImageUrl(mirrorSelfieUrl);
+  assert.ok(preservedAfterApply, '제외된 레코드가 사라졌습니다.');
+  assert.equal(preservedAfterApply.id, mirrorId);
+  assert.equal(
+    preservedAfterApply.presetStatus,
+    'rejected',
+    '고객 /apply 호출이 슈퍼관리자 제외(rejected) 결정을 덮어썼습니다!'
+  );
+  assert.equal(
+    preservedAfterApply.isPublic,
+    false,
+    '고객 /apply 호출이 슈퍼관리자 비공개(isPublic=false) 결정을 덮어썼습니다!'
+  );
+
+  // 과거 미수집 mirror_selfie 컷은 /apply 시 폴백 자동수집(auto_applied), standard_vton은 수집 제외 검증
+  const applyFallbackRes = await fetch(`${baseUrl}/api/fitting/apply`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${userToken}`,
+    },
+    body: JSON.stringify({
+      productId,
+      imageUrl: applyFallbackUrl,
+      track: 'premium_gemini',
+      appliedOptions: mirrorSelfieMeta,
+    }),
+  });
+  assert.equal(applyFallbackRes.status, 200);
+  await applyFallbackRes.text();
+  const fallbackSaved = await dbStore.findModelArchiveByImageUrl(applyFallbackUrl);
+  assert.ok(fallbackSaved, '미수집 mirror_selfie /apply 폴백 자동수집 실패');
+  assert.equal(fallbackSaved.presetStatus, 'approved');
+  assert.equal(fallbackSaved.isPublic, true);
+  assert.equal(fallbackSaved.sourceType, 'auto_applied');
+
+  const applyVtonRes = await fetch(`${baseUrl}/api/fitting/apply`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${userToken}`,
+    },
+    body: JSON.stringify({
+      productId,
+      imageUrl: vtonIgnoreUrl,
+      track: 'standard_vton',
+      appliedOptions: neckDownMeta,
+    }),
+  });
+  assert.equal(applyVtonRes.status, 200);
+  await applyVtonRes.text();
+  const vtonSaved = await dbStore.findModelArchiveByImageUrl(vtonIgnoreUrl);
+  assert.equal(vtonSaved, null, 'standard_vton 결과물이 자동 수집되어서는 안 됩니다.');
+
+  // 4) POST /api/admin/fitting-presets/bulk (유효성 400 차단 + exclude / approve / delete) 검증
+  const bulkEmptyRes = await fetch(`${baseUrl}/api/admin/fitting-presets/bulk`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminToken}`,
+    },
+    body: JSON.stringify({ action: 'exclude', ids: [] }),
+  });
+  assert.equal(bulkEmptyRes.status, 400, '빈 ids bulk 요청이 HTTP 400으로 차단되지 않았습니다.');
+  await bulkEmptyRes.text();
+
+  const bulkBadActionRes = await fetch(`${baseUrl}/api/admin/fitting-presets/bulk`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminToken}`,
+    },
+    body: JSON.stringify({ action: 'invalid_action', ids: [neckId] }),
+  });
+  assert.equal(
+    bulkBadActionRes.status,
+    400,
+    '잘못된 action bulk 요청이 HTTP 400으로 차단되지 않았습니다.'
+  );
+  await bulkBadActionRes.text();
+
+  const bulkTooManyRes = await fetch(`${baseUrl}/api/admin/fitting-presets/bulk`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminToken}`,
+    },
+    body: JSON.stringify({
+      action: 'exclude',
+      ids: Array.from({ length: 201 }, (_, idx) => idx + 1),
+    }),
+  });
+  assert.equal(
+    bulkTooManyRes.status,
+    400,
+    '200건 초과 ids bulk 요청이 HTTP 400으로 차단되지 않았습니다.'
+  );
+  await bulkTooManyRes.text();
+
+  const bulkIds = [neckId, mirrorId, fallbackSaved.id];
+
+  // 일괄 exclude
+  const bulkExcludeRes = await fetch(`${baseUrl}/api/admin/fitting-presets/bulk`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminToken}`,
+    },
+    body: JSON.stringify({ action: 'exclude', ids: bulkIds }),
+  });
+  const bulkExcludeJson: any = await bulkExcludeRes.json();
+  assert.equal(bulkExcludeRes.status, 200);
+  assert.equal(bulkExcludeJson.success, true);
+  assert.equal(bulkExcludeJson.action, 'exclude');
+  assert.equal(bulkExcludeJson.affectedCount, 3);
+  const presetsAfterBulkExclude: any = await (
+    await fetch(`${baseUrl}/api/fitting/presets`, {
+      headers: { Authorization: `Bearer ${userToken}` },
+    })
+  ).json();
+  for (const id of bulkIds) {
+    assert.ok(
+      !presetsAfterBulkExclude.items.some((it: any) => it.id === id),
+      `bulk exclude 후 ID=${id}가 프리셋 목록에 남아 있습니다.`
+    );
+  }
+
+  // 일괄 approve
+  const bulkApproveRes = await fetch(`${baseUrl}/api/admin/fitting-presets/bulk`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminToken}`,
+    },
+    body: JSON.stringify({ action: 'approve', ids: bulkIds }),
+  });
+  const bulkApproveJson: any = await bulkApproveRes.json();
+  assert.equal(bulkApproveRes.status, 200);
+  assert.equal(bulkApproveJson.success, true);
+  assert.equal(bulkApproveJson.action, 'approve');
+  assert.equal(bulkApproveJson.affectedCount, 3);
+  const presetsAfterBulkApprove: any = await (
+    await fetch(`${baseUrl}/api/fitting/presets`, {
+      headers: { Authorization: `Bearer ${userToken}` },
+    })
+  ).json();
+  for (const id of bulkIds) {
+    assert.ok(
+      presetsAfterBulkApprove.items.some((it: any) => it.id === id),
+      `bulk approve 후 ID=${id}가 프리셋 목록에 복구되지 않았습니다.`
+    );
+  }
+
+  // 5) selectBestBaseModelForGarment: 자동 매칭 시 neck_down 우선, 명시적 baseModelId 시 mirror_selfie 반환 검증
+  const mirrorModel = (await dbStore.findModelArchiveByImageUrl(mirrorSelfieUrl))!;
+  const neckModel = (await dbStore.findModelArchiveByImageUrl(neckDownUrl))!;
+  // mirrorModel을 배열 앞쪽(더 최신/상위 순위)에 두고 희망 배경까지 일치시켜도 정면 스냅샷(neck_down)이 우선 선택되어야 함
+  const autoSelected = selectBestBaseModelForGarment([mirrorModel, neckModel], {
+    desiredGender: '남성',
+    garmentVolumeTier: 'mid_outer',
+    preferredBodyType: 'level_2',
+    preferredBgLabel: mirrorModel.bgLabel,
+  });
+  assert.equal(
+    autoSelected?.id,
+    neckModel.id,
+    'VTON 자동 매칭에서 mirror_selfie보다 neck_down 정면 모델이 우선 선택되어야 합니다.'
+  );
+
+  const explicitSelected = selectBestBaseModelForGarment([mirrorModel, neckModel], {
+    baseModelId: mirrorModel.id,
+    desiredGender: '남성',
+    garmentVolumeTier: 'mid_outer',
+  });
+  assert.equal(
+    explicitSelected?.id,
+    mirrorModel.id,
+    '명시적 baseModelId 지정 시에는 mirror_selfie 모델도 그대로 선택되어야 합니다.'
+  );
+
+  // 일괄 delete (테스트 데이터 정리 포함)
+  const bulkDeleteRes = await fetch(`${baseUrl}/api/admin/fitting-presets/bulk`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminToken}`,
+    },
+    body: JSON.stringify({ action: 'delete', ids: bulkIds }),
+  });
+  const bulkDeleteJson: any = await bulkDeleteRes.json();
+  assert.equal(bulkDeleteRes.status, 200);
+  assert.equal(bulkDeleteJson.success, true);
+  assert.equal(bulkDeleteJson.action, 'delete');
+  assert.equal(bulkDeleteJson.affectedCount, 3);
+  assert.equal(await dbStore.findModelArchiveByImageUrl(neckDownUrl), null);
+  assert.equal(await dbStore.findModelArchiveByImageUrl(mirrorSelfieUrl), null);
+  assert.equal(await dbStore.findModelArchiveByImageUrl(applyFallbackUrl), null);
 }

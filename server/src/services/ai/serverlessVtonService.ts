@@ -195,7 +195,7 @@ export interface SelectBaseModelOptions {
  * - baseModelId가 명시되면 사용자의 직접 선택을 최우선 존중합니다.
  * - 자동 매칭 시: 성별 일치 모델 풀을 우선 필터링한 뒤,
  *   [같은 체급 최우선 > slim_outer 만능 베이스 > 역방향 매칭(헤비 베이스 위 경량 상의) 강력 감점] +
- *   희망 체형/배경 가산점 규칙으로 점수를 산출합니다.
+ *   희망 체형/배경 가산점 + 거울 셀카(mirror_selfie) 구도 감점 규칙으로 점수를 산출합니다.
  */
 export function selectBestBaseModelForGarment(
   archives: ArchivedFittingModel[],
@@ -271,6 +271,13 @@ export function selectBestBaseModelForGarment(
       String(model.bgLabel || '').trim() === normalizedPreferredBgLabel
     ) {
       score += 12;
+    }
+
+    // 자동 매칭 시 스마트폰이 상반신을 가리는 거울 셀카(mirror_selfie)보다
+    // 정면 스냅샷(neck_down) 베이스 모델이 우선 매칭되도록 감점을 적용합니다.
+    // (명시적 baseModelId 지정 시에는 1단계에서 최우선 반환되므로 영향 없음)
+    if (model.optionsMeta?.framing === 'mirror_selfie') {
+      score -= 30;
     }
 
     // 동점 시 dbStore.listModelArchives 정렬 순서(본인 모델 우선 -> 최신순)를 유지하기 위한 미세 타이브레이커

@@ -62,7 +62,7 @@ function buildMobileMetaSummary(p: ProductItem): string {
 
 /**
  * 워크스페이스 상품 목록 테이블 뷰
- * - 모바일·태블릿(< lg): 가로 스크롤 없이 360px 1화면에 수납되는 컴팩트 3단 리스트
+ * - 모바일·태블릿(< lg): 마켓 아이콘 전용 + 작업 버튼 통합 초슬림 2단 리스트 (360px 폭 수납)
  * - 데스크톱(lg+): 관리품번·가격 열을 슬림화한 고밀도 작업 테이블
  */
 export function ProductTableView({
@@ -177,7 +177,7 @@ export function ProductTableView({
 
   return (
     <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-2xs">
-      {/* 모바일·태블릿 전용 무스크롤 1화면 리스트 (360px 폭 완벽 수납) */}
+      {/* 모바일·태블릿 전용 초슬림 2단 리스트 (360px 폭 1화면 다건 열람 최적화) */}
       <div className="lg:hidden">
         <div className="px-2.5 py-2 border-b border-slate-200 bg-slate-50/80 flex items-center justify-between gap-2">
           <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer select-none min-w-0">
@@ -210,7 +210,7 @@ export function ProductTableView({
             return (
               <div
                 key={p.id}
-                className={`px-2.5 py-2.5 space-y-2 transition ${
+                className={`px-2.5 py-2 space-y-1.5 transition ${
                   isChecked ? 'bg-emerald-50/35' : 'bg-white'
                 }`}
               >
@@ -226,7 +226,7 @@ export function ProductTableView({
 
                   <div
                     onClick={() => onOpenGallery(p)}
-                    className="w-12 h-15 rounded-lg overflow-hidden bg-slate-100 border border-slate-200 hover:border-emerald-500 relative shrink-0 cursor-pointer transition"
+                    className="w-11 h-14 rounded-lg overflow-hidden bg-slate-100 border border-slate-200 hover:border-emerald-500 relative shrink-0 cursor-pointer transition"
                   >
                     {p.thumbnailUrl && (
                       <img
@@ -240,7 +240,7 @@ export function ProductTableView({
                     </span>
                   </div>
 
-                  <div className="min-w-0 flex-1 space-y-1">
+                  <div className="min-w-0 flex-1 space-y-0.5">
                     <div className="flex items-center gap-1 min-w-0">
                       {p.analysisStatus === 'analyzing' && (
                         <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold whitespace-nowrap shrink-0">
@@ -250,18 +250,18 @@ export function ProductTableView({
                       )}
                       <div
                         onClick={() => onEditProduct(p)}
-                        className="font-bold text-xs text-slate-900 hover:text-emerald-700 cursor-pointer line-clamp-1 leading-snug min-w-0 flex-1 transition"
+                        className="text-xs font-bold text-slate-900 hover:text-emerald-700 cursor-pointer line-clamp-1 leading-tight min-w-0 flex-1 transition"
                       >
                         {p.productName}
                       </div>
                     </div>
 
-                    <div className="text-[11px] text-slate-500 truncate tabular-nums">
+                    <div className="text-[10.5px] text-slate-500 truncate leading-tight tabular-nums">
                       {buildMobileMetaSummary(p)}
                     </div>
 
                     <div className="flex items-center gap-1.5">
-                      <div className="w-[98px] h-7 shrink-0 rounded-md border border-slate-300 bg-white inline-flex items-center overflow-hidden focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-600/15 transition">
+                      <div className="w-[88px] h-[26px] shrink-0 rounded-md border border-slate-300 bg-white inline-flex items-center overflow-hidden focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-600/15 transition">
                         <span
                           title={`시스템 고유 코드 #${p.seqNum}`}
                           className="h-full px-1.5 text-[10px] font-mono font-extrabold bg-slate-100 border-r border-slate-200 text-slate-600 inline-flex items-center shrink-0 tabular-nums"
@@ -282,7 +282,7 @@ export function ProductTableView({
                         />
                       </div>
 
-                      <div className="flex-1 min-w-0 max-w-[116px] h-7 relative">
+                      <div className="flex-1 min-w-0 max-w-[106px] h-[26px] relative">
                         <input
                           type="text"
                           inputMode="numeric"
@@ -307,105 +307,60 @@ export function ProductTableView({
                   </div>
                 </div>
 
-                {/* 2단: 6대 채널 1줄 균등 로고 칩 */}
-                <ProductChannelChips
-                  product={p}
-                  fullWidthOnMobile
-                  busyChannel={busyChannel}
-                  onRunChannelAction={onRunChannelAction}
-                />
+                {/* 2단: 6대 채널 아이콘 전용 마크 + 초슬림 작업 버튼 통합 바 */}
+                <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                  <ProductChannelChips
+                    product={p}
+                    iconOnly
+                    busyChannel={busyChannel}
+                    onRunChannelAction={onRunChannelAction}
+                  />
 
-                {/* 3단: 작업 버튼 1줄 균등 배치 */}
-                {p.status !== 'sold' ? (
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className="inline-flex items-center gap-1 shrink-0">
                     <button
                       type="button"
                       onClick={() => onFittingProduct(p)}
-                      className="h-9 px-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200/70 text-emerald-800 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap min-w-0 transition cursor-pointer"
+                      className="h-7 px-2 rounded-md bg-emerald-50 hover:bg-emerald-100 border border-emerald-200/70 text-emerald-800 text-[11px] font-bold inline-flex items-center justify-center whitespace-nowrap shrink-0 transition cursor-pointer"
                     >
-                      <UserCheck className="w-3.5 h-3.5 shrink-0" />
-                      <span>착샷</span>
+                      착샷
                     </button>
                     <button
                       type="button"
                       onClick={() => onEditProduct(p)}
-                      className="h-9 px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap min-w-0 transition cursor-pointer"
+                      className="h-7 px-2 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-bold inline-flex items-center justify-center whitespace-nowrap shrink-0 transition cursor-pointer"
                     >
-                      <Edit3 className="w-3.5 h-3.5 shrink-0" />
-                      <span>상세</span>
+                      상세
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => onRequestMarkSold(p)}
-                      className="h-9 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap min-w-0 transition cursor-pointer"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                      <span>판매완료</span>
-                    </button>
+                    {p.status !== 'sold' ? (
+                      <button
+                        type="button"
+                        onClick={() => onRequestMarkSold(p)}
+                        className="h-7 px-2 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold inline-flex items-center justify-center whitespace-nowrap shrink-0 transition cursor-pointer"
+                      >
+                        판매완료
+                      </button>
+                    ) : (
+                      <>
+                        {remainingRegCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => onRequestMarkSold(p)}
+                            className="h-7 px-2 rounded-md border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-[11px] font-bold inline-flex items-center justify-center whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer"
+                          >
+                            타삭제({remainingRegCount})
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void onRestoreOnSale(p)}
+                          className="h-7 px-2 rounded-md bg-amber-100 hover:bg-amber-200 text-amber-900 text-[11px] font-bold inline-flex items-center justify-center whitespace-nowrap shrink-0 transition cursor-pointer"
+                        >
+                          복귀
+                        </button>
+                      </>
+                    )}
                   </div>
-                ) : remainingRegCount > 0 ? (
-                  <div className="grid grid-cols-4 gap-1">
-                    <button
-                      type="button"
-                      onClick={() => onFittingProduct(p)}
-                      className="h-9 px-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200/70 text-emerald-800 text-[11px] font-bold inline-flex items-center justify-center gap-0.5 whitespace-nowrap min-w-0 transition cursor-pointer"
-                    >
-                      <UserCheck className="w-3 h-3 shrink-0" />
-                      <span>착샷</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onEditProduct(p)}
-                      className="h-9 px-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-bold inline-flex items-center justify-center gap-0.5 whitespace-nowrap min-w-0 transition cursor-pointer"
-                    >
-                      <Edit3 className="w-3 h-3 shrink-0" />
-                      <span>상세</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onRequestMarkSold(p)}
-                      className="h-9 px-1 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-[11px] font-bold inline-flex items-center justify-center gap-0.5 whitespace-nowrap min-w-0 tabular-nums transition cursor-pointer"
-                    >
-                      <Trash2 className="w-3 h-3 shrink-0" />
-                      <span className="truncate">타 삭제({remainingRegCount})</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void onRestoreOnSale(p)}
-                      className="h-9 px-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-[11px] font-bold inline-flex items-center justify-center gap-0.5 whitespace-nowrap min-w-0 transition cursor-pointer"
-                    >
-                      <RotateCcw className="w-3 h-3 shrink-0" />
-                      <span>복귀</span>
-                    </button>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-3 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => onFittingProduct(p)}
-                      className="h-9 px-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200/70 text-emerald-800 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap min-w-0 transition cursor-pointer"
-                    >
-                      <UserCheck className="w-3.5 h-3.5 shrink-0" />
-                      <span>착샷</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onEditProduct(p)}
-                      className="h-9 px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap min-w-0 transition cursor-pointer"
-                    >
-                      <Edit3 className="w-3.5 h-3.5 shrink-0" />
-                      <span>상세</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void onRestoreOnSale(p)}
-                      className="h-9 px-2 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap min-w-0 transition cursor-pointer"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                      <span>복귀</span>
-                    </button>
-                  </div>
-                )}
+                </div>
               </div>
             );
           })}

@@ -120,7 +120,7 @@ export function getProductChannelUrl(
 interface ProductChannelChipsProps {
   product: ProductItem;
   compact?: boolean;
-  fullWidthOnMobile?: boolean;
+  iconOnly?: boolean;
   busyChannel: string | null;
   onRunChannelAction: (
     channel: WorkspaceChannelKey,
@@ -132,11 +132,12 @@ interface ProductChannelChipsProps {
 /**
  * 테이블 뷰와 스튜디오 카드가 공유하는 상품별 6채널 인터랙티브 칩 바
  * - 미등록 클릭 시 즉시 업로드, 등록됨 클릭 시 뷰포트 고정 팝오버(채널별 지원 액션)를 엽니다.
+ * - iconOnly 모드에서는 모바일 초슬림 카드에 맞춰 텍스트 없이 24x24 정사각형 공식 마크만 표시합니다.
  */
 export function ProductChannelChips({
   product,
   compact = false,
-  fullWidthOnMobile = false,
+  iconOnly = false,
   busyChannel,
   onRunChannelAction,
 }: ProductChannelChipsProps) {
@@ -215,8 +216,8 @@ export function ProductChannelChips({
     <div
       ref={rootRef}
       className={
-        fullWidthOnMobile
-          ? 'grid grid-cols-6 gap-1 w-full sm:w-auto sm:inline-flex sm:flex-wrap sm:items-center sm:gap-1'
+        iconOnly
+          ? 'inline-flex items-center gap-1 shrink-0'
           : 'inline-flex flex-wrap items-center gap-1'
       }
     >
@@ -229,36 +230,32 @@ export function ProductChannelChips({
             type="button"
             disabled={disabled && !registered}
             onClick={(e) => handleChipClick(e, ch.key, registered)}
+            aria-label={`${ch.label} ${registered ? '등록완료' : '미등록'}`}
             title={
               registered
                 ? `${ch.label} 등록완료 (클릭하여 관리)`
                 : `${ch.label} 미등록 (클릭하여 즉시 업로드)`
             }
-            className={`${
-              fullWidthOnMobile
-                ? 'flex flex-col items-center justify-center gap-0.5 py-1 px-0.5 min-h-[42px] min-w-0 sm:inline-flex sm:flex-row sm:gap-1 sm:px-1.5 sm:py-0.5 sm:min-h-0 sm:h-6'
-                : 'inline-flex items-center gap-1 px-1.5 py-0.5 h-6'
-            } rounded-md border text-[11px] font-bold leading-none whitespace-nowrap shrink-0 transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-              registered
-                ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
-                : 'bg-slate-50 border-slate-200 text-slate-400 hover:bg-white hover:border-emerald-600 hover:text-emerald-700'
-            }`}
+            className={
+              iconOnly
+                ? `w-6 h-6 rounded-md border inline-flex items-center justify-center shrink-0 transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                    registered
+                      ? 'bg-emerald-50 border-emerald-400 hover:bg-emerald-100'
+                      : 'bg-slate-50 border-slate-200/80 hover:bg-white hover:border-emerald-600'
+                  }`
+                : `inline-flex items-center gap-1 px-1.5 py-0.5 h-6 rounded-md border text-[11px] font-bold leading-none whitespace-nowrap shrink-0 transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                    registered
+                      ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                      : 'bg-slate-50 border-slate-200 text-slate-400 hover:bg-white hover:border-emerald-600 hover:text-emerald-700'
+                  }`
+            }
           >
             <MarketLogo
               market={ch.key}
-              size={fullWidthOnMobile ? 'xs' : '2xs'}
+              size={iconOnly ? 'xs' : '2xs'}
               dimmed={!registered}
-              className={fullWidthOnMobile ? 'sm:w-3.5 sm:h-3.5' : undefined}
             />
-            <span
-              className={
-                fullWidthOnMobile
-                  ? 'text-[10px] sm:text-[11px] font-bold leading-none truncate max-w-full'
-                  : 'leading-none'
-              }
-            >
-              {microLabel}
-            </span>
+            {!iconOnly && <span className="leading-none">{microLabel}</span>}
           </button>
         );
       })}

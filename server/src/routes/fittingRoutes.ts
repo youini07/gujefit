@@ -360,6 +360,56 @@ function buildAutoCollectedPresetLabel(meta: FittingPresetMetadata): string {
   return `${meta.gender} ${lvTag} · ${moodShort} · ${cleanBg}`.slice(0, 100);
 }
 
+/**
+ * 생성 또는 대표 적용된 프리미엄 AI 모델핏을 공용 모델 데이터베이스에 자동 수집합니다 (Opt-Out 정책).
+ *
+ * 왜 중복 URL 검사 시 기존 레코드를 절대 덮어쓰지 않는가:
+ * - 동일 이미지의 중복 카드 생성을 방지할 뿐 아니라, 슈퍼관리자가 품질 검수 후 사후 제외('rejected', isPublic=false)한
+ *   모델핏을 고객의 후속 적용(/apply) 요청이 실수로 재승인·재공개하는 정책 위반을 원천 차단하기 위함입니다.
+ */
+export async function autoCollectGeneratedModelFit(params: {
+  userId: number;
+  imageUrl: string;
+  meta: FittingPresetMetadata;
+  sourceType: 'auto_generated' | 'auto_applied';
+}): Promise<{
+  collected: boolean;
+  skippedReason?: 'empty_url' | 'already_exists';
+  item?: ArchivedFittingModel;
+}> {
+  const cleanUrl = String(params.imageUrl || '').trim();
+  if (!cleanUrl) {
+    return { collected: false, skippedReason: 'empty_url' };
+  }
+
+  const existing = await dbStore.findModelArchiveByImageUrl(cleanUrl);
+  if (existing) {
+    return {
+      collected: false,
+      skippedReason: 'already_exists',
+      item: existing,
+    };
+  }
+
+  const created = await dbStore.createModelArchive({
+    userId: params.userId,
+    label: buildAutoCollectedPresetLabel(params.meta),
+    gender: params.meta.gender,
+    heightCm: params.meta.heightCm,
+    bodyType: params.meta.bodyType,
+    volumeTier: params.meta.volumeTier,
+    bgLabel: params.meta.bgLabel,
+    zipperState: params.meta.zipperState === 'open' ? 'open' : 'closed',
+    isPublic: true,
+    presetStatus: 'approved',
+    sourceType: params.sourceType,
+    optionsMeta: params.meta,
+    imageUrl: cleanUrl,
+  });
+
+  return { collected: true, item: created };
+}
+
 const MAX_PRODUCT_FITTING_HISTORY = 30;
 const GENERIC_FITTING_LABELS = new Set([
   '',
@@ -719,7 +769,9 @@ fittingRouter.post('/generate', requireAuth, async (req: AuthenticatedRequest, r
         reqOrigin: resolveReqOrigin(req),
       });
 
-      // 나노바나나(프리미엄 실사) 성공 시 정규화된 9종 옵션 스냅샷을 캐시해 /apply 자동수집 시 100% 정확도를 보장합니다.
+      // 나노바나나(프리미엄 실사) 성공 시 정규화된 9종 옵션 스냅샷을 캐시하고,
+      // Opt-Out 정책에 따라 구도(neck_down · mirror_selfie)와 무관하게 공용 모델핏 DB에 즉시 자동 수집합니다.
+      // (standard_vton은 기존 베이스 모델 재사용 2차 합성이므로 재귀 중복·화질 열화 방지를 위해 수집 제외 유지)
       let appliedOptions: FittingPresetMetadata | null = null;
       if (track === 'premium_gemini') {
         appliedOptions = buildCanonicalPresetMetadata({
@@ -731,6 +783,18 @@ fittingRouter.post('/generate', requireAuth, async (req: AuthenticatedRequest, r
           appliedFitSummary: genRes.appliedFitSummary,
         });
         setGeneratedPresetMeta(uploaded.url, appliedOptions);
+
+        // 자동 수집 실패가 착샷 생성 응답이나 크레딧 환불 흐름을 건드리지 않도록 독립 try/catch로 완전히 격리합니다.
+        try {
+          await autoCollectGeneratedModelFit({
+            userId,
+            imageUrl: uploaded.url,
+            meta: appliedOptions,
+            sourceType: 'auto_generated',
+          });
+        } catch (collectErr) {
+          console.warn('[FittingGenerate] 모델핏 즉시 자동수집 생략:', collectErr);
+        }
       }
 
       // 생성 완료된 모든 착샷 컷을 상품별 영구 착샷 이력에 즉시 기록해 브라우저 새로고침·대표 변경 시에도 유실되지 않게 합니다.
@@ -806,7 +870,7 @@ fittingRouter.post('/generate', requireAuth, async (req: AuthenticatedRequest, r
   }
 });
 
-// 생성된 AI 모델 착샷을 상품 1번 대표 이미지로 확정 반영 (기존 착샷 이력 100% 보존 + 마켓 중복 업로드 방지 + 관리자 검수 대기 프리셋 자동수집)
+// 생성된 AI 모델 착샷을 상품 1번 대표 이미지로 확정 반영 (기존 착샷 이력 100% 보존 + 마켓 중복 업로드 방지 + 미수집 컷 폴백 자동수집)
 fittingRouter.post('/apply', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
     const userId = req.authUser!.userId;
@@ -897,8 +961,10 @@ fittingRouter.post('/apply', requireAuth, async (req: AuthenticatedRequest, res)
       fittingHistory: nextHistory,
     });
 
-    // 고객이 확정 적용한 나노바나나 고품질 착샷을 관리자 검수 대기('pending', 비공개) 후보로 안전하게 자동수집합니다.
-    // 자동수집 오류가 대표 이미지 반영 응답을 실패시키지 않도록 독립 try/catch로 완전히 격리합니다.
+    // 과거 패치 전 생성된 나노바나나 착샷 이력 컷이 미수집 상태라면 대표 적용 시 공용 모델핏 DB에 안전하게 폴백 수집합니다.
+    // - 이미 /generate에서 자동 수집되었거나 슈퍼관리자가 'rejected'로 제외한 URL은 findModelArchiveByImageUrl 중복 검사로
+    //   절대 덮어쓰거나 재승인되지 않으며, standard_vton 2차 합성물은 제외합니다.
+    // - 자동수집 오류가 대표 이미지 반영 응답을 실패시키지 않도록 독립 try/catch로 완전히 격리합니다.
     try {
       // 클라이언트가 appliedOptions를 보내지 않은 경우(이력 컷 재적용 등)에도 DB 이력의 optionsMeta를 우선 폴백합니다.
       const fallbackMeta = clientMeta || historyMeta;
@@ -908,29 +974,16 @@ fittingRouter.post('/apply', requireAuth, async (req: AuthenticatedRequest, res)
           : cachedMeta
         : fallbackMeta;
 
-      if (meta && meta.framing !== 'mirror_selfie') {
-        const existingArchive = await dbStore.findModelArchiveByImageUrl(imageUrl);
-        if (!existingArchive) {
-          const autoLabel = buildAutoCollectedPresetLabel(meta);
-          await dbStore.createModelArchive({
-            userId,
-            label: autoLabel,
-            gender: meta.gender,
-            heightCm: meta.heightCm,
-            bodyType: meta.bodyType,
-            volumeTier: meta.volumeTier,
-            bgLabel: meta.bgLabel,
-            zipperState: meta.zipperState === 'open' ? 'open' : 'closed',
-            isPublic: false,
-            presetStatus: 'pending',
-            sourceType: 'auto_applied',
-            optionsMeta: meta,
-            imageUrl,
-          });
-        }
+      if (resolvedTrack === 'premium_gemini' && meta) {
+        await autoCollectGeneratedModelFit({
+          userId,
+          imageUrl,
+          meta,
+          sourceType: 'auto_applied',
+        });
       }
     } catch (collectErr) {
-      console.warn('[FittingApply] 프리셋 후보 자동수집 생략:', collectErr);
+      console.warn('[FittingApply] 모델핏 폴백 자동수집 생략:', collectErr);
     }
 
     res.json({
@@ -1077,9 +1130,31 @@ fittingRouter.post('/archives', requireAuth, async (req: AuthenticatedRequest, r
         ? (req.body.optionsMeta as Partial<FittingPresetMetadata>)
         : undefined;
 
+    const safeLabel = (String(req.body?.label || '내 피팅 모델').trim() || '내 피팅 모델').slice(
+      0,
+      100
+    );
+
+    // 관리자가 공용 모델 뱅크(isPublic=true)로 수동 저장할 때 이미 자동수집 등으로 동일 URL이 등록되어 있다면
+    // 중복 카드를 새로 만들지 않고 기존 레코드의 공개 상태·표시 메타데이터만 갱신 반환합니다.
+    if (isPublic) {
+      const existing = await dbStore.findModelArchiveByImageUrl(imageUrl);
+      if (existing) {
+        const updated = await dbStore.updateModelArchiveModeration(existing.id, {
+          presetStatus: 'approved',
+          isPublic: true,
+          label: safeLabel,
+          bgLabel,
+          volumeTier,
+        });
+        res.status(200).json({ success: true, item: updated || existing });
+        return;
+      }
+    }
+
     const created = await dbStore.createModelArchive({
       userId: req.authUser!.userId,
-      label: (String(req.body?.label || '내 피팅 모델').trim() || '내 피팅 모델').slice(0, 100),
+      label: safeLabel,
       gender: String(req.body?.gender || '남성').trim() || '남성',
       heightCm: safeHeightCm,
       bodyType: String(req.body?.bodyType || 'level_2').trim() || 'level_2',

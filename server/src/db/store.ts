@@ -1334,6 +1334,7 @@ const VALID_PRESET_STATUSES = new Set<FittingPresetStatus>([
 ]);
 
 const VALID_PRESET_SOURCE_TYPES = new Set<FittingPresetSourceType>([
+  'auto_generated',
   'auto_applied',
   'manual',
   'seed',
@@ -1367,7 +1368,7 @@ function normalizePresetStatus(value: unknown, isPublic: boolean): FittingPreset
 }
 
 /**
- * 모델 아카이브의 생성 출처(auto_applied / manual / seed)를 안전 정규화합니다.
+ * 모델 아카이브의 생성 출처(auto_generated / auto_applied / manual / seed)를 안전 정규화합니다.
  */
 function normalizePresetSourceType(value: unknown): FittingPresetSourceType {
   const candidate = String(value || '').trim() as FittingPresetSourceType;
@@ -4928,6 +4929,90 @@ export const dbStore = {
     target.volumeTier = merged.volumeTier;
     persistLocalDb();
     return normalizeLocalModelArchive(target);
+  },
+
+  /**
+   * 슈퍼관리자 모델핏 프리셋 일괄 상태 변경 (승인/복구 또는 사후 제외) — PG + 로컬 JSON 100% 대칭
+   * - is_public을 presetStatus === 'approved'와 항상 동기화해 고객 공용 프리셋/모델 뱅크 노출 정합성을 보장합니다.
+   */
+  async bulkUpdateModelArchiveStatus(
+    ids: number[],
+    presetStatus: 'approved' | 'rejected'
+  ): Promise<{ updatedCount: number }> {
+    const cleanIds = Array.from(
+      new Set(
+        (Array.isArray(ids) ? ids : [])
+          .map((v) => Number(v))
+          .filter((n) => Number.isInteger(n) && n > 0)
+      )
+    );
+    if (cleanIds.length === 0) {
+      return { updatedCount: 0 };
+    }
+
+    const normalizedStatus: 'approved' | 'rejected' =
+      presetStatus === 'approved' ? 'approved' : 'rejected';
+    const isPublic = normalizedStatus === 'approved';
+
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        `UPDATE ai_model_archives
+            SET preset_status = $1,
+                is_public = $2
+          WHERE id = ANY($3::int[])`,
+        [normalizedStatus, isPublic, cleanIds]
+      );
+      return { updatedCount: Number(res.rowCount || 0) };
+    }
+
+    const db = ensureLocalDbLoaded();
+    if (!Array.isArray(db.modelArchives)) return { updatedCount: 0 };
+    const idSet = new Set(cleanIds);
+    let updatedCount = 0;
+    for (const archive of db.modelArchives) {
+      if (!idSet.has(archive.id)) continue;
+      archive.presetStatus = normalizedStatus;
+      archive.isPublic = isPublic;
+      updatedCount += 1;
+    }
+    if (updatedCount > 0) {
+      persistLocalDb();
+    }
+    return { updatedCount };
+  },
+
+  /**
+   * 슈퍼관리자 모델핏 프리셋 일괄 영구 삭제 — PG + 로컬 JSON 100% 대칭
+   */
+  async bulkDeleteModelArchives(ids: number[]): Promise<{ deletedCount: number }> {
+    const cleanIds = Array.from(
+      new Set(
+        (Array.isArray(ids) ? ids : [])
+          .map((v) => Number(v))
+          .filter((n) => Number.isInteger(n) && n > 0)
+      )
+    );
+    if (cleanIds.length === 0) {
+      return { deletedCount: 0 };
+    }
+
+    if (hasPostgresConfig) {
+      const res = await queryPg('DELETE FROM ai_model_archives WHERE id = ANY($1::int[])', [
+        cleanIds,
+      ]);
+      return { deletedCount: Number(res.rowCount || 0) };
+    }
+
+    const db = ensureLocalDbLoaded();
+    if (!Array.isArray(db.modelArchives)) return { deletedCount: 0 };
+    const idSet = new Set(cleanIds);
+    const before = db.modelArchives.length;
+    db.modelArchives = db.modelArchives.filter((a) => !idSet.has(a.id));
+    const deletedCount = before - db.modelArchives.length;
+    if (deletedCount > 0) {
+      persistLocalDb();
+    }
+    return { deletedCount };
   },
 
   /**
