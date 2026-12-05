@@ -65,6 +65,33 @@ export function useDirectorySelection(orderedKeys: string[]) {
     setSelected(new Set([key]));
   }, []);
 
+  /** 러버밴드 드래그 등으로 계산된 키 집합을 한 번에 반영(유효 키만 유지 · 동일 집합이면 리렌더 생략) */
+  const setSelectionKeys = useCallback((keys: Iterable<string>) => {
+    const valid = new Set(orderedRef.current);
+    const next = new Set<string>();
+    let lastKey: string | null = null;
+    for (const k of keys) {
+      if (valid.has(k)) {
+        next.add(k);
+        lastKey = k;
+      }
+    }
+    anchorRef.current = lastKey;
+    setSelected((prev) => {
+      if (prev.size === next.size) {
+        let same = true;
+        for (const k of next) {
+          if (!prev.has(k)) {
+            same = false;
+            break;
+          }
+        }
+        if (same) return prev;
+      }
+      return next;
+    });
+  }, []);
+
   const selectAll = useCallback(() => setSelected(new Set(orderedRef.current)), []);
 
   const clear = useCallback(() => {
@@ -72,5 +99,5 @@ export function useDirectorySelection(orderedKeys: string[]) {
     setSelected((prev) => (prev.size === 0 ? prev : new Set()));
   }, []);
 
-  return { selected, selectWithModifiers, toggle, selectOnly, selectAll, clear };
+  return { selected, selectWithModifiers, toggle, selectOnly, setSelectionKeys, selectAll, clear };
 }

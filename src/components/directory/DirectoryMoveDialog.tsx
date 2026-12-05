@@ -108,7 +108,11 @@ export function DirectoryMoveDialog({
                   (p) => (p.productCode || '').trim() !== (beforeCodes.get(p.id) ?? '')
                 ).length;
           const kept = typeof res?.keptCodeCount === 'number' ? res.keptCodeCount : Math.max(0, moved - reissued);
-          messages.push(`${moved}건 이동 · 새 품번 ${reissued}건 · 기존 유지 ${kept}건`);
+          messages.push(
+            !nextCode && reissued > 0
+              ? `${moved}건 이동 · 기본 순번 초기화 ${reissued}건${kept > 0 ? ` · 유지 ${kept}건` : ''}`
+              : `${moved}건 이동 · 새 품번 ${reissued}건 · 기존 유지 ${kept}건`
+          );
         } catch (err: any) {
           errors.push(err?.message || '상품을 옮기지 못했습니다.');
         }
@@ -174,7 +178,13 @@ export function DirectoryMoveDialog({
           <legend className="text-xs font-bold text-slate-700 mb-1.5">관리품번</legend>
           {(
             [
-              { value: 'reissue', label: '관리품번 새로 발급', hint: nextCode ? `${nextCode}부터 차례로 발급` : '이 위치는 자동 품번 규칙이 없습니다' },
+              {
+                value: 'reissue',
+                label: nextCode ? '관리품번 새로 발급' : '기본 순번으로 초기화',
+                hint: nextCode
+                  ? `${nextCode}부터 차례로 발급`
+                  : '이전 품번은 이력에 남기고 기본 순번(#1, #2…)으로 되돌립니다',
+              },
               { value: 'keep', label: '기존 관리품번 유지', hint: '품번은 그대로 두고 위치만 옮깁니다' },
             ] as const
           ).map((opt) => (
@@ -195,12 +205,14 @@ export function DirectoryMoveDialog({
         </fieldset>
       )}
 
-      {codeMode === 'reissue' && registeredCount > 0 && Boolean(nextCode) && (
+      {codeMode === 'reissue' &&
+        registeredCount > 0 &&
+        (Boolean(nextCode) || movingProducts.some((p) => Boolean((p.productCode || '').trim()))) && (
         <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5">
           <TriangleAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
           <p className="text-xs text-amber-900 leading-relaxed">
             마켓에 올라간 상품 {registeredCount}건: 마켓 상품명의 (No-품번)과 실물 택은 자동으로 바뀌지 않습니다. 다음
-            업로드·순환 때 새 품번이 반영됩니다.
+            업로드·순환 때 {nextCode ? '새 품번이' : '변경된 품번이'} 반영됩니다.
           </p>
         </div>
       )}

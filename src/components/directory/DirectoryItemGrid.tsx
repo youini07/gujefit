@@ -63,12 +63,13 @@ export function DirectoryItemGrid(props: DirectoryItemGridProps) {
     } ${cutKeys.has(key) ? 'opacity-50' : ''}`;
 
   return (
-    <div role="listbox" aria-multiselectable="true" className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-[repeat(auto-fill,minmax(146px,1fr))] gap-2">
+    <div role="listbox" aria-multiselectable="true" className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-[repeat(auto-fill,minmax(146px,1fr))] gap-2 pb-10">
       {folders.map((folder) => {
         const key = folderKey(folder.id);
         return (
           <div
             key={key}
+            data-dir-key={key}
             role="option"
             aria-selected={selected.has(key)}
             {...bindItemEvents(key, events)}
@@ -101,12 +102,12 @@ export function DirectoryItemGrid(props: DirectoryItemGridProps) {
       {products.map((p) => {
         const key = productKey(p.id);
         return (
-          <div key={key} role="option" aria-selected={selected.has(key)} {...bindItemEvents(key, events)} className={`${tileClass(key)} cursor-default`}>
+          <div key={key} data-dir-key={key} role="option" aria-selected={selected.has(key)} {...bindItemEvents(key, events)} className={`${tileClass(key)} cursor-default`}>
             <SelectionMark visible={selectionMode} checked={selected.has(key)} />
             <div
               {...bindThumbClick(key, events)}
-              title="상세 편집 열기"
-              className="aspect-[3/4] w-full rounded-lg overflow-hidden bg-slate-100 border border-slate-200 cursor-pointer"
+              title="클릭하여 선택 · 더블클릭하여 상세 편집"
+              className="aspect-[3/4] w-full rounded-lg overflow-hidden bg-slate-100 border border-slate-200 cursor-default"
             >
               {p.thumbnailUrl ? (
                 <img src={p.thumbnailUrl} alt={p.productName} loading="lazy" decoding="async" draggable={false} className="w-full h-full object-cover" />

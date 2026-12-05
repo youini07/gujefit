@@ -72,12 +72,13 @@ export function DirectoryDetailsList({
         })}
       </div>
 
-      <div className="pt-1 space-y-px">
+      <div className="pt-1 pb-10 space-y-px">
         {folders.map((folder) => {
           const key = folderKey(folder.id);
           return (
             <div
               key={key}
+              data-dir-key={key}
               role="option"
               aria-selected={selected.has(key)}
               {...bindItemEvents(key, events)}
@@ -103,12 +104,12 @@ export function DirectoryDetailsList({
         {products.map((p) => {
           const key = productKey(p.id);
           return (
-            <div key={key} role="option" aria-selected={selected.has(key)} {...bindItemEvents(key, events)} className={rowClass(key)}>
+            <div key={key} data-dir-key={key} role="option" aria-selected={selected.has(key)} {...bindItemEvents(key, events)} className={rowClass(key)}>
               <span className="flex items-center gap-2 min-w-0">
                 <span
                   {...bindThumbClick(key, events)}
-                  title="상세 편집 열기"
-                  className="w-6 h-8 rounded overflow-hidden bg-slate-100 border border-slate-200 shrink-0 cursor-pointer inline-flex items-center justify-center"
+                  title="클릭하여 선택 · 더블클릭하여 상세 편집"
+                  className="w-6 h-8 rounded overflow-hidden bg-slate-100 border border-slate-200 shrink-0 cursor-default inline-flex items-center justify-center"
                 >
                   {p.thumbnailUrl ? (
                     <img src={p.thumbnailUrl} alt="" loading="lazy" decoding="async" draggable={false} className="w-full h-full object-cover" />

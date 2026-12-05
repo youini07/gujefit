@@ -3570,7 +3570,8 @@ export const dbStore = {
    * 상품을 다른 폴더(null = 미분류)로 옮깁니다.
    * - keep: 폴더만 바꾸고 관리품번은 그대로 두며 keptCodeCount로 집계합니다.
    * - reissue: 대상 폴더 규칙으로 새 품번을 발급하고 이전 품번은 codeHistory 맨 앞에 보관합니다.
-   *   대상 폴더 경로에 코드가 없어 새 품번을 만들 수 없으면 기존 품번을 유지하고 keptCodeCount로 집계합니다.
+   *   대상 위치가 미분류(null)이거나 폴더 경로에 코드가 없으면 기존 품번을 codeHistory 맨 앞에 보관한 뒤
+   *   기본 순번 표시용 빈 품번('')으로 초기화해 reissuedCount로 집계합니다(이미 품번이 비어 있으면 keptCodeCount).
    * - 이미 대상 폴더에 있는 상품은 일련번호를 낭비하지 않도록 품번을 다시 발급하지 않습니다(탐색기의 같은 폴더 붙여넣기와 동일).
    * - 통합 순번(seqNum) 오름차순으로 처리해 새 품번도 등록 순서대로 매겨지게 합니다.
    */
@@ -3632,6 +3633,11 @@ export const dbStore = {
           if (issued) {
             nextHistory = prependCodeHistory(nextHistory, nextCode, issued);
             nextCode = issued;
+            reissuedCount += 1;
+          } else if (nextCode.trim()) {
+            // 대상 위치가 미분류(null)이거나 코드 없는 폴더이면 이전 품번을 이력에 남기고 기본 순번(빈 품번)으로 초기화합니다.
+            nextHistory = prependCodeHistory(nextHistory, nextCode, '');
+            nextCode = '';
             reissuedCount += 1;
           } else {
             keptCodeCount += 1;

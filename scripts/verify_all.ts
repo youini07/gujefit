@@ -569,15 +569,53 @@ async function verifyFolderProductCodeRules(
   assert.equal(movedA.folderId, dec.id);
   assert.equal(movedA.productCode, '12-18-0001', 'move_up 삭제 시 품번이 바뀌면 안 됩니다.');
 
-  // 8) 코드 없는 폴더로 reissue 이동 → 새 품번을 만들 수 없으므로 기존 품번 유지
+  // 8) 코드 없는 위치(미분류 또는 코드 없는 폴더) 이동 시 reissue는 이전 품번을 이력에 보관하고 기본 순번(빈 품번)으로 초기화, keep은 유지
   const noCode = (await expectOk('POST', '/api/folders', { name: '보관함', parentId: null })).folder;
-  const keptRes = await expectOk('POST', '/api/products/move', {
+  const resetToNoCode = await expectOk('POST', '/api/products/move', {
     productIds: [pB.id],
     targetFolderId: noCode.id,
     codeMode: 'reissue',
   });
-  assert.equal(keptRes.keptCodeCount, 1);
-  assert.equal(keptRes.products[0].productCode, '1217002');
+  assert.equal(resetToNoCode.reissuedCount, 1, '코드 없는 폴더로 reissue 이동 시 reissuedCount가 1이어야 합니다.');
+  assert.equal(resetToNoCode.keptCodeCount, 0, '코드 없는 폴더로 reissue 이동 시 keptCodeCount가 0이어야 합니다.');
+  assert.equal(resetToNoCode.products[0].folderId, noCode.id);
+  assert.equal(resetToNoCode.products[0].productCode, '', '코드 없는 폴더로 reissue 이동 시 품번이 빈 문자열로 초기화되어야 합니다.');
+  assert.equal(resetToNoCode.products[0].codeHistory[0], '1217002', '초기화된 이전 품번이 codeHistory 맨 앞에 보관되어야 합니다.');
+
+  // 이미 품번이 비어 있는 상품을 코드 없는 폴더 → 미분류(null)로 reissue 이동 시 재초기화 대신 keptCodeCount로 집계
+  const emptyToUnclassified = await expectOk('POST', '/api/products/move', {
+    productIds: [pB.id],
+    targetFolderId: null,
+    codeMode: 'reissue',
+  });
+  assert.equal(emptyToUnclassified.reissuedCount, 0, '이미 빈 품번 상품의 미분류 이동은 reissuedCount=0이어야 합니다.');
+  assert.equal(emptyToUnclassified.keptCodeCount, 1, '이미 빈 품번 상품의 미분류 이동은 keptCodeCount=1이어야 합니다.');
+  assert.equal(emptyToUnclassified.products[0].folderId, null);
+  assert.equal(emptyToUnclassified.products[0].productCode, '');
+  assert.equal(emptyToUnclassified.products[0].codeHistory[0], '1217002', '기존 품번 이력이 유지되어야 합니다.');
+
+  // 코드 있는 상품(pA)을 미분류(null)로 keep 이동 → 기존 품번 유지, 이후 코드 없는 폴더로 reissue 이동 → 빈 품번 초기화 + 이력 보관
+  const keepToUnclassified = await expectOk('POST', '/api/products/move', {
+    productIds: [pA.id],
+    targetFolderId: null,
+    codeMode: 'keep',
+  });
+  assert.equal(keepToUnclassified.reissuedCount, 0);
+  assert.equal(keepToUnclassified.keptCodeCount, 1);
+  assert.equal(keepToUnclassified.products[0].folderId, null);
+  assert.equal(keepToUnclassified.products[0].productCode, '12-18-0001', '미분류 keep 이동 시 기존 품번이 유지되어야 합니다.');
+
+  const resetFromUnclassified = await expectOk('POST', '/api/products/move', {
+    productIds: [pA.id],
+    targetFolderId: noCode.id,
+    codeMode: 'reissue',
+  });
+  assert.equal(resetFromUnclassified.reissuedCount, 1);
+  assert.equal(resetFromUnclassified.keptCodeCount, 0);
+  assert.equal(resetFromUnclassified.products[0].folderId, noCode.id);
+  assert.equal(resetFromUnclassified.products[0].productCode, '', 'reissue 이동 시 품번이 빈 문자열로 초기화되어야 합니다.');
+  assert.equal(resetFromUnclassified.products[0].codeHistory[0], '12-18-0001', '이전 품번 12-18-0001이 이력 맨 앞에 보관되어야 합니다.');
+  assert.equal(resetFromUnclassified.products[0].codeHistory[1], '1217001', '이전 이력 1217001도 보존되어야 합니다.');
 
   // 9) delete_all → 하위 폴더 + 안의 상품 모두 삭제
   const tmp = (await expectOk('POST', '/api/folders', { name: 'TMP', parentId: null, code: 'T' })).folder;

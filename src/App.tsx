@@ -42,7 +42,7 @@ function RootController() {
 
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [uploadModalMode, setUploadModalMode] = useState<'checklist' | 'sample'>('checklist');
-  const [productViewMode, setProductViewMode] = useState<ProductViewMode>('studio');
+  const [productViewMode, setProductViewMode] = useState<ProductViewMode>('table');
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<ProductItem | null>(null);
   const [fittingProduct, setFittingProduct] = useState<ProductItem | null>(null);

@@ -12,22 +12,10 @@
  * - 삭제 영향 계산과 다음 관리품번 중복 회피는 판매완료·숨김 상품까지 포함해 계산해야 안전하기 때문입니다.
  */
 
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type MouseEvent as ReactMouseEvent,
-} from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { AlertCircle, RefreshCw } from 'lucide-react';
 import type { ProductFolder, ProductItem } from '../../../shared/types';
-import {
-  buildFolderPath,
-  collectDescendantFolderIds,
-  formatFolderPathLabel,
-  getFolderDepth,
-} from '../../../shared/productCodeRules';
+import { buildFolderPath, collectDescendantFolderIds, formatFolderPathLabel, getFolderDepth } from '../../../shared/productCodeRules';
 import { setActiveFolder } from '../../lib/folderApi';
 import { useToast } from '../ToastContext';
 import { DirectoryAddressBar, type DirectoryCrumb } from './DirectoryAddressBar';
@@ -40,13 +28,8 @@ import { DirectoryEmptyState, DirectoryStatusBar } from './DirectoryStatusBar';
 import { DirectoryToolbar } from './DirectoryToolbar';
 import { FolderTree } from './FolderTree';
 import { BTN_SECONDARY, moveFoldersSequentially } from './directoryActions';
-import {
-  buildDirectoryCommands,
-  resolveDirectoryUploadScope,
-  resolveFolderTarget,
-  type DirectoryUploadScope,
-} from './directoryCommands';
-import type { DirItemEvents, ItemClickPart } from './directoryItemEvents';
+import { buildDirectoryCommands, resolveDirectoryUploadScope, resolveFolderTarget, type DirectoryUploadScope } from './directoryCommands';
+import type { DirItemEvents } from './directoryItemEvents';
 import {
   ALL_LOCATION,
   buildFolderIndex,
@@ -71,6 +54,7 @@ import {
   type DirViewStyle,
 } from './directoryModel';
 import { useDirectoryDragDrop } from './useDirectoryDragDrop';
+import { useDirectoryMarquee } from './useDirectoryMarquee';
 import { useDirectoryNavigation } from './useDirectoryNavigation';
 import { useLongPress, useMediaQuery } from './useDirectoryPointer';
 import { useDirectorySelection } from './useDirectorySelection';
@@ -100,6 +84,7 @@ export function DirectoryView({
 }: DirectoryViewProps) {
   const toast = useToast();
   const containerRef = useRef<HTMLElement>(null);
+  const contentScrollRef = useRef<HTMLDivElement>(null);
   const compact = useMediaQuery('(max-width: 1023px)');
 
   const { folders, settings, activeFolderId, loading, error, reload, setActiveFolderIdLocal } =
@@ -279,7 +264,7 @@ export function DirectoryView({
     [sortedFolders, sortedProducts]
   );
 
-  const { selected, selectWithModifiers, toggle, selectOnly, selectAll, clear: clearSelection } =
+  const { selected, selectWithModifiers, toggle, selectOnly, setSelectionKeys, selectAll, clear: clearSelection } =
     useDirectorySelection(orderedKeys);
   const cutKeysSet = useMemo(() => new Set(clipboardKeys), [clipboardKeys]);
 
@@ -618,6 +603,22 @@ export function DirectoryView({
     toggle(key);
   });
 
+  const handleMarqueeChange = useCallback(
+    (keys: Iterable<string>) => {
+      setContextMenu(null);
+      focusContainer();
+      setSelectionKeys(keys);
+    },
+    [focusContainer, setSelectionKeys]
+  );
+
+  const marquee = useDirectoryMarquee({
+    containerRef: contentScrollRef,
+    enabled: !compact && !selectionMode && dialog === null,
+    selected,
+    onChangeSelection: handleMarqueeChange,
+  });
+
   const handleEscape = useCallback(() => {
     if (contextMenu) {
       setContextMenu(null);
@@ -647,7 +648,7 @@ export function DirectoryView({
   });
 
   const handleItemClick = useCallback(
-    (key: string, e: ReactMouseEvent, part: ItemClickPart) => {
+    (key: string, e: ReactMouseEvent) => {
       setContextMenu(null);
       focusContainer();
       if (longPress.consumeFired()) return;
@@ -662,30 +663,16 @@ export function DirectoryView({
         return;
       }
 
-      const id = Number(key.slice(2));
-
-      // 상품 썸네일 클릭은 PC·모바일 모두 기존 상세 편집 드로어를 바로 엽니다.
-      if (!isFolderKey(key) && part === 'thumb') {
-        selectOnly(key);
-        const product = productsById.get(id);
-        if (product) onEditProduct(product);
-        return;
-      }
-
       // 모바일·터치 일반 모드에서는 탭 한 번으로 폴더 진입 / 상품 상세 편집을 엽니다.
       if (compact || longPress.isTouch()) {
-        if (isFolderKey(key)) {
-          navigate({ kind: 'folder', id });
-        } else {
-          const product = productsById.get(id);
-          if (product) onEditProduct(product);
-        }
+        openSingleKey(key);
         return;
       }
 
+      // PC에서는 썸네일·본문 어디를 클릭해도 선택만 수행하고, 상세 편집은 더블클릭으로 엽니다.
       selectOnly(key);
     },
-    [focusContainer, longPress, selectionMode, toggle, selectWithModifiers, selectOnly, productsById, onEditProduct, compact, navigate]
+    [focusContainer, longPress, selectionMode, toggle, selectWithModifiers, compact, openSingleKey, selectOnly]
   );
 
   const handleItemDoubleClick = useCallback(
@@ -824,7 +811,10 @@ export function DirectoryView({
         </aside>
 
         <div
+          ref={contentScrollRef}
+          onMouseDown={marquee.handleMouseDown}
           onClick={() => {
+            if (marquee.consumeMarqueeClick()) return;
             setContextMenu(null);
             focusContainer();
             if (!selectionMode) clearSelection();
@@ -915,6 +905,14 @@ export function DirectoryView({
         onViewStyle={setViewStyle}
         onClearClipboard={() => setClipboardKeys([])}
       />
+
+      {marquee.marqueeRect && (
+        <div
+          aria-hidden="true"
+          style={marquee.marqueeRect}
+          className="fixed pointer-events-none z-30 rounded border border-emerald-600 bg-emerald-500/15"
+        />
+      )}
 
       {contextMenu && (
         <DirectoryContextMenu

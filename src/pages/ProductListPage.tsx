@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Search, FileSpreadsheet, Trash2, Edit3, CheckCircle2, RefreshCw,
-  RotateCcw, Plus, LayoutGrid, List, FolderOpen, Package, Image as ImageIcon, UserCheck,
+  Search, FileSpreadsheet, Trash2,
+  RotateCcw, Plus, LayoutGrid, List, FolderOpen, Package, Image as ImageIcon,
   ChevronDown, ChevronUp, X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
@@ -13,16 +13,17 @@ import { AnalysisStudioView } from '../components/AnalysisStudioView';
 import { DirectoryView, type DirectoryUploadScope } from '../components/directory/DirectoryView';
 import { PcHelperLaunchModal } from '../components/PcHelperLaunchModal';
 import { ProductImagesGalleryModal } from '../components/ProductImagesGalleryModal';
+import { ProductTableView } from '../components/ProductTableView';
 import { SoldCleanupModal } from '../components/SoldCleanupModal';
 import { WorkspaceExcelExportModal } from '../components/WorkspaceExcelExportModal';
 import { UniversalQuickUploadModal } from '../mobile/UniversalQuickUploadModal';
 import {
-  CHANNEL_ACTION_LABELS, isProductRegisteredOnChannel, ProductChannelChips, WORKSPACE_CHANNELS,
+  CHANNEL_ACTION_LABELS, isProductRegisteredOnChannel, WORKSPACE_CHANNELS,
   WorkspaceChannelBar, type WorkspaceChannelKey,
 } from '../components/WorkspaceChannelBar';
 import { useToast } from '../components/ToastContext';
 
-export type ProductViewMode = 'studio' | 'table' | 'directory';
+export type ProductViewMode = 'table' | 'studio' | 'directory';
 
 type UploadFilterKey = 'all' | 'none' | 'uploaded' | 'partial';
 
@@ -57,8 +58,6 @@ export function ProductListPage({
   const [directoryScope, setDirectoryScope] = useState<DirectoryUploadScope | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [excelModalOpen, setExcelModalOpen] = useState(false);
-  const [codeDrafts, setCodeDrafts] = useState<Record<number, string>>({});
-  const [priceDrafts, setPriceDrafts] = useState<Record<number, string>>({});
   const [helperStatus, setHelperStatus] = useState<PcHelperStatusResponse | null>(null);
   const [fruitsMode, setFruitsMode] = useState<FruitsUploadMode>('web');
   const [busyChannel, setBusyChannel] = useState<string | null>(null);
@@ -206,36 +205,6 @@ export function ProductListPage({
     const visibleIds = filtered.map((p) => p.id);
     const allChecked = visibleIds.length > 0 && visibleIds.every((id) => selectedIds.has(id));
     setSelectedIds(allChecked ? new Set() : new Set(visibleIds));
-  };
-
-  // 테이블 뷰에서 사업장 보관용 관리품번을 즉시 인라인 수정·저장합니다.
-  const handleSaveInlineCode = async (p: ProductItem) => {
-    const raw = codeDrafts[p.id];
-    if (raw === undefined) return;
-    const trimmed = raw.trim();
-    if (trimmed === (p.productCode || '').trim()) return;
-    try {
-      await apiFetch(`/api/products/${p.id}`, { method: 'PUT', body: JSON.stringify({ productCode: trimmed }) });
-      setCodeDrafts((prev) => ({ ...prev, [p.id]: trimmed }));
-      toast.success(`코드 #${p.seqNum} 관리품번이 저장되었습니다.`);
-      onRefresh();
-    } catch (err: any) {
-      toast.error('관리품번 수정 실패', err?.message);
-    }
-  };
-
-  const handleSaveInlinePrice = async (p: ProductItem) => {
-    const raw = priceDrafts[p.id];
-    if (raw === undefined) return;
-    const clean = Number(String(raw).replace(/[^0-9]/g, '')) || 0;
-    if (clean === p.salePrice) return;
-    try {
-      await apiFetch(`/api/products/${p.id}`, { method: 'PUT', body: JSON.stringify({ salePrice: clean }) });
-      toast.success(`${formatProductLabel(p)} 판매가가 ${clean.toLocaleString()}원으로 저장되었습니다.`);
-      onRefresh();
-    } catch (err: any) {
-      toast.error('가격 수정 실패', err?.message);
-    }
   };
 
   const handleStatusChange = async (p: ProductItem, nextStatus: ProductStatus) => {
@@ -510,11 +479,11 @@ export function ProductListPage({
 
         <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 w-full sm:w-auto shrink-0">
           <div className="grid grid-cols-3 sm:inline-flex h-9 lg:h-8 w-full sm:w-auto items-center rounded-xl lg:rounded-lg border border-slate-200 bg-slate-100 p-0.5 shrink-0">
-            <button type="button" onClick={() => onChangeViewMode('studio')} className={`h-full px-2 sm:px-2.5 rounded-lg lg:rounded-md text-xs font-extrabold inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap min-w-0 transition cursor-pointer ${viewMode === 'studio' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}>
-              <LayoutGrid className="w-3.5 h-3.5 shrink-0" /><span className="xl:hidden">스튜디오</span><span className="hidden xl:inline">스튜디오 뷰</span>
-            </button>
             <button type="button" onClick={() => onChangeViewMode('table')} className={`h-full px-2 sm:px-2.5 rounded-lg lg:rounded-md text-xs font-extrabold inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap min-w-0 transition cursor-pointer ${viewMode === 'table' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}>
               <List className="w-3.5 h-3.5 shrink-0" /><span className="xl:hidden">테이블</span><span className="hidden xl:inline">테이블 뷰</span>
+            </button>
+            <button type="button" onClick={() => onChangeViewMode('studio')} className={`h-full px-2 sm:px-2.5 rounded-lg lg:rounded-md text-xs font-extrabold inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap min-w-0 transition cursor-pointer ${viewMode === 'studio' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}>
+              <LayoutGrid className="w-3.5 h-3.5 shrink-0" /><span className="xl:hidden">스튜디오</span><span className="hidden xl:inline">스튜디오 뷰</span>
             </button>
             <button type="button" onClick={() => onChangeViewMode('directory')} className={`h-full px-2 sm:px-2.5 rounded-lg lg:rounded-md text-xs font-extrabold inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap min-w-0 transition cursor-pointer ${viewMode === 'directory' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}>
               <FolderOpen className="w-3.5 h-3.5 shrink-0" /><span className="xl:hidden">디렉토리</span><span className="hidden xl:inline">디렉토리 뷰</span>
@@ -781,140 +750,20 @@ export function ProductListPage({
           busyChannel={busyChannel}
         />
       ) : (
-        <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-2xs">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-bold text-slate-500 tracking-wide">
-                  <th className="p-3.5 w-10 whitespace-nowrap">
-                    <input
-                      type="checkbox"
-                      aria-label="전체 선택"
-                      checked={filtered.length > 0 && filtered.every((p) => selectedIds.has(p.id))}
-                      onChange={toggleSelectAll}
-                      className="w-4 h-4 accent-emerald-600 cursor-pointer"
-                    />
-                  </th>
-                  <th className="p-3.5 w-40 whitespace-nowrap">코드 · 관리품번</th>
-                  <th className="p-3.5 w-20 whitespace-nowrap">대표사진</th>
-                  <th className="p-3.5 min-w-[280px] whitespace-nowrap">상품명 · 브랜드 · 채널</th>
-                  <th className="p-3.5 whitespace-nowrap">사이즈 · 색상</th>
-                  <th className="p-3.5 w-36 whitespace-nowrap">판매가격 (원)</th>
-                  <th className="p-3.5 text-right whitespace-nowrap">작업</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
-                {filtered.map((p) => {
-                  const isChecked = selectedIds.has(p.id);
-                  const draftCode = codeDrafts[p.id] !== undefined ? codeDrafts[p.id] : p.productCode || '';
-                  const draftPrice = priceDrafts[p.id] !== undefined ? priceDrafts[p.id] : p.salePrice > 0 ? String(p.salePrice) : '';
-
-                  return (
-                    <tr key={p.id} className={`hover:bg-slate-50/70 transition ${isChecked ? 'bg-emerald-50/30' : ''}`}>
-                      <td className="p-3.5 align-middle">
-                        <input type="checkbox" aria-label={`#${p.seqNum} 선택`} checked={isChecked} onChange={() => toggleSelect(p.id)} className="w-4 h-4 accent-emerald-600 cursor-pointer" />
-                      </td>
-                      <td className="p-3.5 w-40 align-middle">
-                        <div className="inline-flex items-center h-8 w-36 rounded-lg border border-slate-300 bg-white overflow-hidden focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-600/15 transition">
-                          <span
-                            title={`시스템 고유 코드 #${p.seqNum}`}
-                            className="h-full px-2 bg-slate-100 border-r border-slate-200 font-mono text-[11px] font-extrabold text-slate-600 inline-flex items-center shrink-0 tabular-nums"
-                          >
-                            #{p.seqNum}
-                          </span>
-                          <input
-                            type="text"
-                            aria-label={`#${p.seqNum} 관리품번`}
-                            value={draftCode}
-                            onChange={(e) => setCodeDrafts((prev) => ({ ...prev, [p.id]: e.target.value }))}
-                            onBlur={() => void handleSaveInlineCode(p)}
-                            onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
-                            placeholder="품번 입력"
-                            className="h-full w-full min-w-0 px-2 bg-white text-xs font-mono font-bold text-slate-800 placeholder:text-slate-400 placeholder:font-sans placeholder:font-normal focus:outline-none"
-                          />
-                        </div>
-                      </td>
-                      <td className="p-3.5 align-middle">
-                        <div onClick={() => setGalleryProduct(p)} className="w-14 h-18 rounded-xl overflow-hidden bg-slate-100 border border-slate-200 hover:border-emerald-500 relative shrink-0 cursor-pointer transition">
-                          {p.thumbnailUrl && <img src={p.thumbnailUrl} alt={p.productName} className="w-full h-full object-cover" />}
-                          <span className="absolute bottom-0.5 right-0.5 px-1 rounded bg-slate-900/75 text-white text-[9px] font-bold tabular-nums">{p.images.length}장</span>
-                        </div>
-                      </td>
-                      <td className="p-3.5 align-middle">
-                        <div className="flex items-center gap-1.5 flex-wrap mb-1">
-                          {p.analysisStatus === 'analyzing' && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold whitespace-nowrap shrink-0">
-                              <RefreshCw className="w-3 h-3 animate-spin shrink-0" />분석중
-                            </span>
-                          )}
-                          {p.brand && <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px] font-bold whitespace-nowrap shrink-0">{p.brand}</span>}
-                          <span className="text-[11px] text-slate-500 truncate">{p.category}</span>
-                        </div>
-                        <div onClick={() => onEditProduct(p)} className="font-bold text-slate-900 hover:text-emerald-700 cursor-pointer line-clamp-1 leading-snug transition">
-                          {p.productName}
-                        </div>
-                        {(p.material || (p.styleCode || '').trim()) && (
-                          <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500 mt-0.5">
-                            {p.material && <span>소재: {p.material}</span>}
-                            {p.material && (p.styleCode || '').trim() && <span className="text-slate-300">·</span>}
-                            {(p.styleCode || '').trim() && <span className="font-mono text-[11px] text-slate-500">품번: {(p.styleCode || '').trim()}</span>}
-                          </div>
-                        )}
-                        <div className="mt-2">
-                          <ProductChannelChips product={p} compact busyChannel={busyChannel} onRunChannelAction={handleSingleChannelAction} />
-                        </div>
-                      </td>
-                      <td className="p-3.5 align-middle text-xs text-slate-600 whitespace-nowrap">
-                        <div className="font-bold text-slate-800">{p.size || '-'} {p.color ? `· ${p.color}` : ''}</div>
-                        <div className={p.realSize ? 'text-slate-500 tabular-nums mt-0.5' : 'text-slate-400 mt-0.5'}>{p.realSize ? `${p.realSize}cm` : '실측 미입력'}</div>
-                      </td>
-                      <td className="p-3.5 align-middle">
-                        <input
-                          type="text"
-                          value={draftPrice}
-                          onChange={(e) => setPriceDrafts((prev) => ({ ...prev, [p.id]: e.target.value }))}
-                          onBlur={() => void handleSaveInlinePrice(p)}
-                          onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
-                          placeholder="가격 입력"
-                          className="h-8 w-28 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-extrabold text-slate-900 tabular-nums text-right placeholder:text-slate-400 placeholder:font-normal placeholder:text-left focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
-                        />
-                      </td>
-                      <td className="p-3.5 align-middle text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button type="button" onClick={() => onFittingProduct(p)} className="h-8 px-2.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200/70 text-emerald-800 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer">
-                            <UserCheck className="w-3.5 h-3.5 shrink-0" /><span>착샷</span>
-                          </button>
-                          <button type="button" onClick={() => onEditProduct(p)} className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer">
-                            <Edit3 className="w-3.5 h-3.5 shrink-0" /><span>상세</span>
-                          </button>
-                          {p.status !== 'sold' ? (
-                            <button type="button" onClick={() => setSoldModalState({ product: p, cleanupOnly: false })} className="h-8 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer">
-                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" /><span>판매완료</span>
-                            </button>
-                          ) : (
-                            <>
-                              {(() => {
-                                const remainingRegCount = WORKSPACE_CHANNELS.filter((c) => isProductRegisteredOnChannel(p, c.key)).length;
-                                return remainingRegCount > 0 ? (
-                                  <button type="button" onClick={() => setSoldModalState({ product: p, cleanupOnly: true })} className="h-8 px-2.5 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer">
-                                    <Trash2 className="w-3.5 h-3.5 shrink-0" /><span>타 마켓 삭제 ({remainingRegCount})</span>
-                                  </button>
-                                ) : null;
-                              })()}
-                              <button type="button" onClick={() => void handleStatusChange(p, 'onsale')} className="h-8 px-2.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer">
-                                <RotateCcw className="w-3.5 h-3.5 shrink-0" /><span>복귀</span>
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <ProductTableView
+          products={filtered}
+          selectedIds={selectedIds}
+          busyChannel={busyChannel}
+          onToggleSelect={toggleSelect}
+          onToggleSelectAll={toggleSelectAll}
+          onRefresh={onRefresh}
+          onOpenGallery={(p) => setGalleryProduct(p)}
+          onEditProduct={onEditProduct}
+          onFittingProduct={onFittingProduct}
+          onRunChannelAction={handleSingleChannelAction}
+          onRequestMarkSold={handleRequestMarkSold}
+          onRestoreOnSale={(p) => void handleStatusChange(p, 'onsale')}
+        />
       )}
 
       <ProductImagesGalleryModal
