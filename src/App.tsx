@@ -14,10 +14,9 @@ import { AuthPage } from './pages/AuthPage';
 import { LandingPage } from './pages/LandingPage';
 import { WorkspaceLayout, type StudioMenuKey } from './components/WorkspaceLayout';
 import { ProductListPage, type ProductViewMode } from './pages/ProductListPage';
-import { ChannelExportPage } from './pages/ChannelExportPage';
 import { PcHelperPage } from './pages/PcHelperPage';
 import { ShippingPage } from './pages/ShippingPage';
-import { SettingsPage } from './pages/SettingsPage';
+import { SettingsPage, type SettingsTabKey } from './pages/SettingsPage';
 import { AdminPage } from './pages/AdminPage';
 import { ProductUploadModal } from './components/ProductUploadModal';
 import { ProductEditDrawer } from './components/ProductEditDrawer';
@@ -34,6 +33,8 @@ function RootController() {
   const [booting, setBooting] = useState(true);
   const [connectionLost, setConnectionLost] = useState(false);
   const [activeMenu, setActiveMenu] = useState<StudioMenuKey>('products');
+  const [settingsTab, setSettingsTab] = useState<SettingsTabKey>('channels');
+  const [settingsTabTick, setSettingsTabTick] = useState(0);
 
   const [products, setProducts] = useState<ProductItem[]>([]);
   const [orders, setOrders] = useState<ShippingOrderItem[]>([]);
@@ -109,6 +110,8 @@ function RootController() {
           setAuthToken(kakaoToken);
         }
         window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        setSettingsTab('general');
+        setSettingsTabTick((n) => n + 1);
         setActiveMenu('settings');
         toast.success(
           '카카오 계정이 연결되었습니다.',
@@ -342,7 +345,13 @@ function RootController() {
               activeMenu={activeMenu}
               analyzingCount={analyzingCount}
               pendingShippingCount={pendingShippingCount}
-              onSelectMenu={setActiveMenu}
+              onSelectMenu={(menu) => {
+                if (menu === 'settings') {
+                  setSettingsTab('channels');
+                  setSettingsTabTick((n) => n + 1);
+                }
+                setActiveMenu(menu);
+              }}
               onOpenUploadModal={() => {
                 setUploadModalMode('checklist');
                 setUploadModalOpen(true);
@@ -367,15 +376,11 @@ function RootController() {
                   }}
                   onEditProduct={(p) => setEditingProduct(p)}
                   onFittingProduct={(p) => setFittingProduct(p)}
-                  onNavigateSettings={() => setActiveMenu('settings')}
-                />
-              )}
-              {activeMenu === 'channels' && (
-                <ChannelExportPage
-                  user={user}
-                  products={products}
-                  onRefreshUser={() => void loadFullData()}
-                  onRefreshProducts={() => void loadFullData()}
+                  onNavigateSettings={() => {
+                    setSettingsTab('helper');
+                    setSettingsTabTick((n) => n + 1);
+                    setActiveMenu('settings');
+                  }}
                 />
               )}
               {activeMenu === 'shipping' && (
@@ -385,7 +390,12 @@ function RootController() {
                 />
               )}
               {activeMenu === 'settings' && (
-                <SettingsPage user={user} onSaved={(next) => setUser(next)} />
+                <SettingsPage
+                  user={user}
+                  initialTab={settingsTab}
+                  initialTabVersion={settingsTabTick}
+                  onSaved={(next) => setUser(next)}
+                />
               )}
               {activeMenu === 'admin' && user.role === 'admin' && <AdminPage />}
             </WorkspaceLayout>

@@ -159,6 +159,25 @@ function parseOptionalPositiveInt(raw: unknown): number | undefined {
   return Math.floor(num);
 }
 
+/**
+ * 요청 본문의 상품 ID 배열에서 유효한 양의 정수 ID만 중복 없이 추출합니다.
+ * - 엑셀 내보내기 등에서 잘못된 입력이 전체 상품 폴백으로 이어지지 않도록 엄격히 필터링합니다.
+ */
+function extractValidProductIds(raw: unknown): number[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<number>();
+  const ids: number[] = [];
+  for (const item of raw) {
+    if (typeof item === 'boolean' || item === null || item === '') continue;
+    const num = Number(item);
+    if (Number.isInteger(num) && num > 0 && !seen.has(num)) {
+      seen.add(num);
+      ids.push(num);
+    }
+  }
+  return ids;
+}
+
 // 서버 고정 아웃바운드 IP 조회 (네이버 커머스API 허용 IP 등록 안내)
 platformRouter.get('/outbound-ip', requireAuth, async (_req: AuthenticatedRequest, res) => {
   try {
@@ -752,16 +771,27 @@ platformRouter.post('/excel-export', requireAuth, async (req: AuthenticatedReque
     const userId = req.authUser!.userId;
     const target = (req.body?.target || 'bunjang') as ExcelExportTarget;
     const shippingFee = Number(req.body?.shippingFee ?? 3500);
-    const ids: number[] = Array.isArray(req.body?.productIds)
-      ? req.body.productIds.map((n: any) => Number(n))
-      : [];
+    const ids = extractValidProductIds(req.body?.productIds);
 
+    // 선택된 상품 ID 없이 전체 재고가 의도치 않게 엑셀로 내려가는 사고를 원천 차단합니다.
+    if (ids.length === 0) {
+      res
+        .status(400)
+        .json({ success: false, error: '엑셀로 내보낼 상품을 1개 이상 선택해 주세요.' });
+      return;
+    }
+
+    const idSet = new Set(ids);
     const allProducts = await dbStore.listProducts(userId);
-    const selected = (ids.length > 0 ? allProducts.filter((p) => ids.includes(p.id)) : allProducts)
-      .filter((p) => p.analysisStatus !== 'analyzing');
+    const selected = allProducts.filter(
+      (p) => idSet.has(p.id) && p.analysisStatus !== 'analyzing'
+    );
 
     if (selected.length === 0) {
-      res.status(400).json({ success: false, error: '내보낼 상품이 선택되지 않았습니다.' });
+      res.status(400).json({
+        success: false,
+        error: '선택한 상품 중 분석이 완료된 내보내기 대상이 없습니다.',
+      });
       return;
     }
 
@@ -805,12 +835,63 @@ platformRouter.post(
       }
       const userId = req.authUser!.userId;
       const target = (req.body?.target || 'bunjang') as ExcelExportTarget;
-      const ids: number[] = req.body?.productIds
-        ? JSON.parse(String(req.body.productIds))
-        : [];
 
+      // multipart/form-data로 전달된 productIds를 엄격하게 파싱해 형식 오류 시 즉시 400을 반환합니다.
+      const rawProductIds = req.body?.productIds;
+      let parsedProductIds: unknown = [];
+      if (
+        rawProductIds !== undefined &&
+        rawProductIds !== null &&
+        !(typeof rawProductIds === 'string' && rawProductIds.trim() === '')
+      ) {
+        if (Array.isArray(rawProductIds)) {
+          parsedProductIds = rawProductIds;
+        } else if (typeof rawProductIds === 'string') {
+          try {
+            const parsed = JSON.parse(rawProductIds);
+            if (!Array.isArray(parsed)) {
+              res
+                .status(400)
+                .json({ success: false, error: '선택 상품 목록 형식이 올바르지 않습니다.' });
+              return;
+            }
+            parsedProductIds = parsed;
+          } catch {
+            res
+              .status(400)
+              .json({ success: false, error: '선택 상품 목록 형식이 올바르지 않습니다.' });
+            return;
+          }
+        } else {
+          res
+            .status(400)
+            .json({ success: false, error: '선택 상품 목록 형식이 올바르지 않습니다.' });
+          return;
+        }
+      }
+
+      const ids = extractValidProductIds(parsedProductIds);
+      // 맞춤 엑셀 양식에서도 전체 상품 폴백을 완전 제거하고 선택 ID만 허용합니다.
+      if (ids.length === 0) {
+        res
+          .status(400)
+          .json({ success: false, error: '엑셀로 내보낼 상품을 1개 이상 선택해 주세요.' });
+        return;
+      }
+
+      const idSet = new Set(ids);
       const allProducts = await dbStore.listProducts(userId);
-      const selected = ids.length > 0 ? allProducts.filter((p) => ids.includes(p.id)) : allProducts;
+      const selected = allProducts.filter(
+        (p) => idSet.has(p.id) && p.analysisStatus !== 'analyzing'
+      );
+
+      if (selected.length === 0) {
+        res.status(400).json({
+          success: false,
+          error: '선택한 상품 중 분석이 완료된 내보내기 대상이 없습니다.',
+        });
+        return;
+      }
 
       const filledBuf = fillUploadedExcelTemplateBuffer({
         templateBuffer: req.file.buffer,

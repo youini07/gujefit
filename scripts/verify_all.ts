@@ -193,7 +193,126 @@ async function main() {
         assert.ok(flatRowStr.includes('네이비 / 베이지 배색'), `${target} 상세 HTML 색상 매핑 누락`);
       }
     }
-    console.log('   ✅ 3대 오픈마켓 대량등록 엑셀(.xlsx) 컬럼 및 이미지 URL 매핑 검증 통과');
+
+    // 선택 상품 미지정 시 전체 재고 폴백 차단 회귀 검증 (excel-export & excel-export-custom)
+    const emptyIdsRes = await fetch(`${baseUrl}/api/platforms/excel-export`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ target: 'bunjang', productIds: [], shippingFee: 3500 }),
+    });
+    const emptyIdsJson: any = await emptyIdsRes.json();
+    assert.equal(emptyIdsRes.status, 400, 'productIds: [] 요청이 HTTP 400으로 차단되지 않았습니다.');
+    assert.equal(emptyIdsJson.success, false);
+
+    const missingIdsRes = await fetch(`${baseUrl}/api/platforms/excel-export`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ target: 'bunjang', shippingFee: 3500 }),
+    });
+    const missingIdsJson: any = await missingIdsRes.json();
+    assert.equal(missingIdsRes.status, 400, 'productIds 누락 요청이 HTTP 400으로 차단되지 않았습니다.');
+    assert.equal(missingIdsJson.success, false);
+
+    const nonExistentIdsRes = await fetch(`${baseUrl}/api/platforms/excel-export`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ target: 'bunjang', productIds: [99999999], shippingFee: 3500 }),
+    });
+    const nonExistentIdsJson: any = await nonExistentIdsRes.json();
+    assert.equal(
+      nonExistentIdsRes.status,
+      400,
+      '존재하지 않는 productIds 요청이 HTTP 400으로 차단되지 않았습니다.'
+    );
+    assert.equal(nonExistentIdsJson.success, false);
+
+    const templateWb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(
+      templateWb,
+      XLSX.utils.aoa_to_sheet([['상품명', '판매가', '대표이미지']]),
+      '양식'
+    );
+    const templateBuf = XLSX.write(templateWb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+    const makeCustomExportForm = (productIdsField?: string) => {
+      const form = new FormData();
+      form.append('target', 'bunjang');
+      if (productIdsField !== undefined) {
+        form.append('productIds', productIdsField);
+      }
+      form.append(
+        'templateFile',
+        new Blob([new Uint8Array(templateBuf)], {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        }),
+        'custom_template.xlsx'
+      );
+      return form;
+    };
+
+    const customBadJsonRes = await fetch(`${baseUrl}/api/platforms/excel-export-custom`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: makeCustomExportForm('{invalid-json'),
+    });
+    const customBadJson: any = await customBadJsonRes.json();
+    assert.equal(
+      customBadJsonRes.status,
+      400,
+      '맞춤 양식 잘못된 productIds JSON이 HTTP 400으로 차단되지 않았습니다.'
+    );
+    assert.equal(customBadJson.success, false);
+
+    const customEmptyRes = await fetch(`${baseUrl}/api/platforms/excel-export-custom`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: makeCustomExportForm('[]'),
+    });
+    const customEmptyJson: any = await customEmptyRes.json();
+    assert.equal(
+      customEmptyRes.status,
+      400,
+      '맞춤 양식 productIds: [] 요청이 HTTP 400으로 차단되지 않았습니다.'
+    );
+    assert.equal(customEmptyJson.success, false);
+
+    const customMissingRes = await fetch(`${baseUrl}/api/platforms/excel-export-custom`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: makeCustomExportForm(),
+    });
+    const customMissingJson: any = await customMissingRes.json();
+    assert.equal(
+      customMissingRes.status,
+      400,
+      '맞춤 양식 productIds 누락 요청이 HTTP 400으로 차단되지 않았습니다.'
+    );
+    assert.equal(customMissingJson.success, false);
+
+    const customOkRes = await fetch(`${baseUrl}/api/platforms/excel-export-custom`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: makeCustomExportForm(JSON.stringify([productId])),
+    });
+    assert.equal(customOkRes.status, 200, '맞춤 양식 선택 상품 1건 다운로드 실패');
+    const customOkWb = XLSX.read(Buffer.from(await customOkRes.arrayBuffer()), { type: 'buffer' });
+    const customOkRows: any[][] = XLSX.utils.sheet_to_json(
+      customOkWb.Sheets[customOkWb.SheetNames[0]],
+      { header: 1 }
+    );
+    assert.equal(customOkRows.length, 2, '맞춤 양식 엑셀에 선택 상품 외 다른 상품이 혼입되었습니다.');
+
+    console.log(
+      '   ✅ 3대 오픈마켓 대량등록 엑셀(.xlsx) 컬럼 매핑 및 미선택 전체 폴백 차단 검증 통과'
+    );
 
     console.log('🔍 [5/6] 구제로 자동 업로드 및 스마트스토어/카페24 API 어댑터 검증...');
     const gujeroRes = await fetch(`${baseUrl}/api/platforms/gujero/upload`, {

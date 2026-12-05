@@ -4,7 +4,7 @@ import {
   RotateCcw, Plus, LayoutGrid, List, FolderOpen, Package, Image as ImageIcon, UserCheck,
   ChevronDown, ChevronUp, X,
 } from 'lucide-react';
-import { apiDownloadFile, apiFetch } from '../lib/api';
+import { apiFetch } from '../lib/api';
 import { launchPcHelperSync, warmPcHelperPairToken } from '../lib/pcHelperLauncher';
 import type {
   AutoUploadBatchAction, AutoUploadMarket, FruitsUploadMode, PcHelperJob, PcHelperStatusResponse, ProductItem, ProductStatus,
@@ -14,6 +14,7 @@ import { DirectoryView, type DirectoryUploadScope } from '../components/director
 import { PcHelperLaunchModal } from '../components/PcHelperLaunchModal';
 import { ProductImagesGalleryModal } from '../components/ProductImagesGalleryModal';
 import { SoldCleanupModal } from '../components/SoldCleanupModal';
+import { WorkspaceExcelExportModal } from '../components/WorkspaceExcelExportModal';
 import { UniversalQuickUploadModal } from '../mobile/UniversalQuickUploadModal';
 import {
   CHANNEL_ACTION_LABELS, isProductRegisteredOnChannel, ProductChannelChips, WORKSPACE_CHANNELS,
@@ -55,6 +56,7 @@ export function ProductListPage({
   const [directoryChannelBarOpen, setDirectoryChannelBarOpen] = useState(false);
   const [directoryScope, setDirectoryScope] = useState<DirectoryUploadScope | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [excelModalOpen, setExcelModalOpen] = useState(false);
   const [codeDrafts, setCodeDrafts] = useState<Record<number, string>>({});
   const [priceDrafts, setPriceDrafts] = useState<Record<number, string>>({});
   const [helperStatus, setHelperStatus] = useState<PcHelperStatusResponse | null>(null);
@@ -170,12 +172,14 @@ export function ProductListPage({
   const hasEmptyDirectorySelection =
     viewMode === 'directory' && Boolean(directoryScope?.hasExplicitSelection && selectedIds.size === 0);
 
-  // 디렉토리 뷰에서는 현재 폴더·화면 범위의 상품만 채널 업로드·엑셀 기본 대상으로 사용합니다.
+  // 디렉토리 뷰에서는 현재 폴더·화면 범위의 상품만 채널 업로드 기본 대상으로 사용합니다.
   const activeChannelProducts = hasEmptyDirectorySelection
     ? []
     : viewMode === 'directory' && directoryScope
       ? directoryScope.scopeProducts
       : filtered;
+
+  const selectedProducts = useMemo(() => products.filter((p) => selectedIds.has(p.id)), [products, selectedIds]);
 
   // 필터·검색으로 화면에서 숨겨진 상품이 체크된 채 업로드·삭제되지 않도록 선택 목록에서 자동 해제합니다.
   useEffect(() => {
@@ -251,29 +255,13 @@ export function ProductListPage({
     }
   };
 
-  const handleQuickExcelExport = async (target: 'bunjang' | 'naver_smartstore' | 'cafe24') => {
-    if (hasEmptyDirectorySelection) {
-      toast.info('선택한 폴더에 엑셀로 내보낼 상품이 없습니다.');
+  // 선택 상품 전용 통합 엑셀 모달 열기 (미선택 시 전체 내보내기 사고를 막기 위해 안내만 표시)
+  const handleOpenExcelModal = () => {
+    if (selectedIds.size === 0) {
+      toast.info('상품을 먼저 선택해 주세요', '체크박스로 선택한 상품만 엑셀 시트로 다운로드할 수 있습니다.');
       return;
     }
-    let productIds = Array.from(selectedIds);
-    if (viewMode === 'directory' && productIds.length === 0) {
-      productIds = activeChannelProducts.map((p) => p.id);
-      if (productIds.length === 0) {
-        toast.info(
-          `${directoryScope?.scopeLabel || '현재 위치'}에 엑셀로 내보낼 상품이 없습니다.`,
-          '폴더를 선택하거나 상품이 들어 있는 폴더로 이동해 주세요.'
-        );
-        return;
-      }
-    }
-    try {
-      await apiDownloadFile('/api/platforms/excel-export', { target, productIds }, `${target}_bulk_upload.xlsx`);
-      toast.success('대량등록 엑셀 파일이 다운로드되었습니다.');
-      onRefresh();
-    } catch (err: any) {
-      toast.error('엑셀 다운로드 실패', err?.message);
-    }
+    setExcelModalOpen(true);
   };
 
   // 6대 채널(구제로 · 스마트스토어 · 번개장터 · 중고나라 · 후르츠 · 차란) 다중 업로드·삭제·순환·상단업·가격동기화 통합 핸들러
@@ -533,18 +521,17 @@ export function ProductListPage({
             </button>
           </div>
 
-          <button type="button" onClick={() => void handleQuickExcelExport('bunjang')} className="h-9 lg:h-8 w-full sm:w-auto sm:max-w-[260px] px-3 rounded-xl lg:rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-xs font-bold text-slate-800 inline-flex items-center justify-center gap-1.5 shadow-2xs whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer">
-            <FileSpreadsheet className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-            <span className="truncate">
-              번개장터 엑셀{' '}
-              {selectedIds.size > 0
-                ? `(${selectedIds.size})`
-                : hasEmptyDirectorySelection
-                  ? '(선택 0)'
-                  : viewMode === 'directory' && directoryScope
-                    ? `(${directoryScope.scopeLabel} ${activeChannelProducts.length})`
-                    : '(전체)'}
-            </span>
+          <button
+            type="button"
+            onClick={handleOpenExcelModal}
+            className={`h-9 lg:h-8 w-full sm:w-auto px-3 rounded-xl lg:rounded-lg border text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-2xs whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer ${
+              selectedIds.size > 0
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <FileSpreadsheet className={`w-3.5 h-3.5 shrink-0 ${selectedIds.size > 0 ? 'text-emerald-700' : 'text-slate-500'}`} />
+            <span>{selectedIds.size > 0 ? `엑셀 다운로드 (${selectedIds.size}건)` : '엑셀 다운로드'}</span>
           </button>
         </div>
       </div>
@@ -781,6 +768,9 @@ export function ProductListPage({
         <AnalysisStudioView
           products={filtered}
           analyzingCount={analyzingCount}
+          selectedIds={selectedIds}
+          onToggleSelect={toggleSelect}
+          onToggleSelectAll={toggleSelectAll}
           onRefresh={onRefresh}
           onOpenGallery={(p) => setGalleryProduct(p)}
           onOpenFitting={onFittingProduct}
@@ -948,6 +938,13 @@ export function ProductListPage({
           void fetchHelperStatus();
           onRefresh();
         }}
+      />
+
+      <WorkspaceExcelExportModal
+        isOpen={excelModalOpen}
+        selectedProducts={selectedProducts}
+        onClose={() => setExcelModalOpen(false)}
+        onExported={() => onRefresh()}
       />
 
       <PcHelperLaunchModal

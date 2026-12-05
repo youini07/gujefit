@@ -1,41 +1,22 @@
 import { useEffect, useState } from 'react';
 import {
-  CheckCircle2,
-  Images,
-  Wand2,
-  RefreshCw,
-  ChevronDown,
-  ChevronUp,
-  Save,
-  Eye,
-  Sparkles,
-  Check,
-  AlertCircle,
-  UserCheck,
-  Tag,
-  FileText,
-  Search,
-  ExternalLink,
-  ScanSearch,
-  Download,
-  Trash2,
+  CheckCircle2, Images, Wand2, RefreshCw, ChevronDown, ChevronUp, Save, Eye, Sparkles, Check,
+  AlertCircle, UserCheck, Tag, FileText, Search, ExternalLink, ScanSearch, Download, Trash2,
 } from 'lucide-react';
 import { apiFetch, apiFetchBlob } from '../lib/api';
 import { removeBackgroundInBrowser } from '../lib/imageTools';
 import { formatMarketTitleWithCode } from '../../shared/priceUtils';
 import { getChannelPlacementPreview, STANDARD_CATEGORIES } from '../../shared/categories';
-import type {
-  AutoUploadBatchAction,
-  PriceResearchResult,
-  ProductItem,
-  TargetGroup,
-} from '../../shared/types';
+import type { AutoUploadBatchAction, PriceResearchResult, ProductItem, TargetGroup } from '../../shared/types';
 import { isProductRegisteredOnChannel, ProductChannelChips, WORKSPACE_CHANNELS, type WorkspaceChannelKey } from './WorkspaceChannelBar';
 import { useToast } from './ToastContext';
 
 interface AnalysisStudioViewProps {
   products: ProductItem[];
   analyzingCount: number;
+  selectedIds?: Set<number>;
+  onToggleSelect?: (id: number) => void;
+  onToggleSelectAll?: () => void;
   onRefresh: () => void;
   onOpenGallery: (product: ProductItem) => void;
   onOpenFitting: (product: ProductItem) => void;
@@ -48,38 +29,25 @@ interface AnalysisStudioViewProps {
 
 const TARGET_GROUP_OPTIONS: TargetGroup[] = ['여성', '남성', '유니섹스', '키즈'];
 
-function getMatchStrategyMeta(strategy: PriceResearchResult['matchStrategy']): {
-  label: string;
-  className: string;
-} {
+function getMatchStrategyMeta(strategy: PriceResearchResult['matchStrategy']): { label: string; className: string } {
   switch (strategy) {
     case 'care_label_code':
-      return {
-        label: '1순위 케어라벨 품번 매칭',
-        className: 'bg-emerald-50 border-emerald-200 text-emerald-800',
-      };
+      return { label: '1순위 케어라벨 품번 매칭', className: 'bg-emerald-50 border-emerald-200 text-emerald-800' };
     case 'hybrid_label_and_vision':
-      return {
-        label: '1·2순위 품번+이미지 교차 매칭',
-        className: 'bg-emerald-50 border-emerald-200 text-emerald-800',
-      };
+      return { label: '1·2순위 품번+이미지 교차 매칭', className: 'bg-emerald-50 border-emerald-200 text-emerald-800' };
     case 'cloud_vision_web':
-      return {
-        label: '2순위 Cloud Vision 이미지 매칭',
-        className: 'bg-slate-200/80 border-slate-300 text-slate-800',
-      };
+      return { label: '2순위 Cloud Vision 이미지 매칭', className: 'bg-slate-200/80 border-slate-300 text-slate-800' };
     default:
-      return {
-        label: '모델명 실시간 시세 검색',
-        className: 'bg-white border-slate-200 text-slate-700',
-      };
+      return { label: '모델명 실시간 시세 검색', className: 'bg-white border-slate-200 text-slate-700' };
   }
 }
 
 function StudioProductCard({
-  product, onRefresh, onOpenGallery, onOpenFitting, onOpenMobileQuickSave, onRunChannelAction, onRequestMarkSold, busyChannel,
+  product, isSelected, onToggleSelect, onRefresh, onOpenGallery, onOpenFitting, onOpenMobileQuickSave, onRunChannelAction, onRequestMarkSold, busyChannel,
 }: {
   product: ProductItem;
+  isSelected?: boolean;
+  onToggleSelect?: (id: number) => void;
   onRefresh: () => void;
   onOpenGallery: (product: ProductItem) => void;
   onOpenFitting: (product: ProductItem) => void;
@@ -254,40 +222,41 @@ function StudioProductCard({
   const strategyMeta = priceResearch ? getMatchStrategyMeta(priceResearch.matchStrategy) : null;
   const priceTiers = priceResearch
     ? [
-        {
-          key: 'quick',
-          label: '바로팔릴가격',
-          sublabel: '빠른 회전',
-          price: Number(priceResearch.quickSellPrice || 0),
-          isRecommended: false,
-        },
-        {
-          key: 'market',
-          label: '시세가격',
-          sublabel: '적정 권장가',
-          price: Number(priceResearch.marketPrice || 0),
-          isRecommended: true,
-        },
-        {
-          key: 'premium',
-          label: '좀 비싼가격',
-          sublabel: '고마진 · 네고',
-          price: Number(priceResearch.premiumPrice || 0),
-          isRecommended: false,
-        },
+        { key: 'quick', label: '바로팔릴가격', sublabel: '빠른 회전', price: Number(priceResearch.quickSellPrice || 0), isRecommended: false },
+        { key: 'market', label: '시세가격', sublabel: '적정 권장가', price: Number(priceResearch.marketPrice || 0), isRecommended: true },
+        { key: 'premium', label: '좀 비싼가격', sublabel: '고마진 · 네고', price: Number(priceResearch.premiumPrice || 0), isRecommended: false },
       ]
     : [];
 
   const remainingRegCount = WORKSPACE_CHANNELS.filter((c) => isProductRegisteredOnChannel(product, c.key)).length;
 
   return (
-    <div className="bg-white rounded-2xl border border-slate-200/95 p-3.5 sm:p-4 shadow-2xs hover:shadow-xs transition">
+    <div
+      className={`bg-white rounded-2xl border p-3.5 sm:p-4 shadow-2xs hover:shadow-xs transition ${
+        isSelected ? 'border-emerald-400 ring-1 ring-emerald-500/20' : 'border-slate-200/95'
+      }`}
+    >
       {/* 카드 상단 상태 줄 */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-2.5 mb-3 border-b border-slate-100">
         <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap min-w-0">
-          <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white font-mono text-[11px] font-extrabold whitespace-nowrap shrink-0 tabular-nums">
-            코드 #{product.seqNum}
-          </span>
+          {onToggleSelect ? (
+            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none shrink-0">
+              <input
+                type="checkbox"
+                aria-label={`#${product.seqNum} 선택`}
+                checked={Boolean(isSelected)}
+                onChange={() => onToggleSelect(product.id)}
+                className="w-4 h-4 accent-emerald-600 cursor-pointer shrink-0"
+              />
+              <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white font-mono text-[11px] font-extrabold whitespace-nowrap shrink-0 tabular-nums">
+                코드 #{product.seqNum}
+              </span>
+            </label>
+          ) : (
+            <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white font-mono text-[11px] font-extrabold whitespace-nowrap shrink-0 tabular-nums">
+              코드 #{product.seqNum}
+            </span>
+          )}
           {(draft.productCode || '').trim() && (
             <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-slate-700 font-mono text-[11px] font-bold whitespace-nowrap shrink-0">
               관리품번 {(draft.productCode || '').trim()}
@@ -919,26 +888,24 @@ function StudioProductCard({
 }
 
 export function AnalysisStudioView({
-  products, analyzingCount, onRefresh, onOpenGallery, onOpenFitting, onOpenMobileQuickSave, onTrySampleUpload, onRunChannelAction, onRequestMarkSold, busyChannel,
+  products, analyzingCount, selectedIds, onToggleSelect, onToggleSelectAll,
+  onRefresh, onOpenGallery, onOpenFitting, onOpenMobileQuickSave, onTrySampleUpload, onRunChannelAction, onRequestMarkSold, busyChannel,
 }: AnalysisStudioViewProps) {
+  const selectedInView = selectedIds ? products.filter((p) => selectedIds.has(p.id)).length : 0;
+  const allSelectedInView = products.length > 0 && selectedInView === products.length;
+
   return (
     <div className="space-y-3.5">
-      {/* 상단 슬림 스튜디오 헤더 바 (상품이 있고 분석 완료 상태일 때는 모바일에서 중복 숨김) */}
-      <div className={`${products.length > 0 && analyzingCount === 0 ? 'hidden sm:block ' : ''}rounded-2xl bg-white border border-slate-200 p-3.5 sm:px-5 sm:py-3.5 shadow-2xs`}>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
+      {/* 상단 슬림 스튜디오 헤더 바 (모바일·데스크톱 모두 전체 선택 체크박스 노출) */}
+      <div className="rounded-2xl bg-white border border-slate-200 px-3.5 py-2.5 sm:px-5 sm:py-3.5 shadow-2xs">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+          <div className={`${products.length > 0 && analyzingCount === 0 ? 'hidden sm:flex ' : 'flex '}items-center gap-3 min-w-0`}>
             <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
-              {analyzingCount > 0 ? (
-                <RefreshCw className="w-4 h-4 animate-spin" />
-              ) : (
-                <Sparkles className="w-4 h-4" />
-              )}
+              {analyzingCount > 0 ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
             </div>
             <div className="min-w-0">
               <h3 className="text-sm sm:text-base font-extrabold text-slate-900 truncate tabular-nums">
-                {analyzingCount > 0
-                  ? `AI 상품 분석 진행 중 (${analyzingCount}건 처리 중)`
-                  : `AI 상품 분석 스튜디오 (총 ${products.length}건)`}
+                {analyzingCount > 0 ? `AI 상품 분석 진행 중 (${analyzingCount}건 처리 중)` : `AI 상품 분석 스튜디오 (총 ${products.length}건)`}
               </h3>
               <p className="text-xs text-slate-500 truncate">
                 정면·브랜드택·케어라벨 기준 추출 데이터를 검수하고 추천 시세를 반영하세요.
@@ -946,13 +913,33 @@ export function AnalysisStudioView({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onTrySampleUpload}
-            className="min-h-9 sm:min-h-0 sm:h-8 px-3 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-bold inline-flex items-center whitespace-nowrap shrink-0 transition cursor-pointer"
-          >
-            샘플 이미지 체험
-          </button>
+          <div className="flex items-center justify-between sm:justify-end gap-2 w-full sm:w-auto shrink-0">
+            {products.length > 0 && onToggleSelectAll && (
+              <label
+                className={`min-h-10 sm:min-h-0 sm:h-8 px-3 rounded-lg border text-xs font-bold inline-flex items-center gap-2 whitespace-nowrap shrink-0 tabular-nums cursor-pointer select-none transition ${
+                  selectedInView > 0
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  aria-label="전체 선택"
+                  checked={allSelectedInView}
+                  onChange={onToggleSelectAll}
+                  className="w-4 h-4 accent-emerald-600 cursor-pointer shrink-0"
+                />
+                <span>{selectedInView > 0 ? `${selectedInView}건 선택` : '전체 선택'}</span>
+              </label>
+            )}
+            <button
+              type="button"
+              onClick={onTrySampleUpload}
+              className="min-h-10 sm:min-h-0 sm:h-8 px-3 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-bold inline-flex items-center whitespace-nowrap shrink-0 transition cursor-pointer"
+            >
+              샘플 이미지 체험
+            </button>
+          </div>
         </div>
       </div>
 
@@ -962,6 +949,8 @@ export function AnalysisStudioView({
           <StudioProductCard
             key={p.id}
             product={p}
+            isSelected={Boolean(selectedIds?.has(p.id))}
+            onToggleSelect={onToggleSelect}
             onRefresh={onRefresh}
             onOpenGallery={onOpenGallery}
             onOpenFitting={onOpenFitting}
