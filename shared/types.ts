@@ -17,7 +17,7 @@ export type ProductStatus = 'onsale' | 'reserved' | 'sold';
 export type AnalysisStatus = 'analyzing' | 'done' | 'failed';
 export type TargetGroup = '여성' | '남성' | '유니섹스' | '키즈';
 export type CourierProvider = 'CJ' | 'HANJIN' | 'LOTTE' | 'EPOST' | 'LOGEN';
-export type ShippingStatus = 'pending' | 'shipped';
+export type ShippingStatus = 'pending' | 'shipped' | 'canceled';
 
 export type ImageRole = 'main_nukki' | 'ai_fitting' | 'original' | 'detail_cut';
 
@@ -249,6 +249,14 @@ export interface ShippingOrderItem {
   shippingStatus: ShippingStatus;
   soldAt: string;
   shippedAt: string;
+  /** 외부 오픈마켓 주문번호 (예: 네이버 스마트스토어 orderId) */
+  externalOrderId?: string;
+  /** 외부 오픈마켓 상품주문번호 — 중복 수집 방지 멱등키 (예: 네이버 productOrderId) */
+  externalProductOrderId?: string;
+  /** 외부 오픈마켓 원본 주문 상태 코드 (예: PAYED, DELIVERING, DELIVERED, CANCELED) */
+  externalOrderStatus?: string;
+  /** 외부 오픈마켓 발송처리 API 완료 시각 (ISO) */
+  dispatchedToMarketAt?: string;
 }
 
 /**
@@ -312,8 +320,31 @@ export interface PlatformConnectionConfig {
     afterServiceGuide?: string;
     naverShoppingRegistration?: boolean;
     storeChannelUrl?: string;
+    /** 스마트스토어 3분 주기 주문·배송지 자동 수집 ON/OFF (미설정 시 true) */
+    autoSyncOrders?: boolean;
+    /** 스마트스토어 판매 감지 시 타 등록 마켓 자동 삭제 ON/OFF (미설정 시 true) */
+    autoCleanupOtherMarketsOnSold?: boolean;
+    /** 마지막 스마트스토어 주문 폴링 기준 시각 (ISO) */
+    lastOrderSyncedAt?: string;
   };
   lastSyncedAt?: string;
+}
+
+/**
+ * 네이버 스마트스토어 주문·배송지 자동 수집 및 타 마켓 교차정리 실행 결과 (프론트·백엔드 공용 응답 타입)
+ */
+export interface SmartStoreOrderSyncResult {
+  success: boolean;
+  syncedCount: number;
+  newOrderCount: number;
+  updatedOrderCount: number;
+  soldProductCount: number;
+  canceledCount: number;
+  cleanedGujeroCount: number;
+  queuedDeleteMarkets: AutoUploadMarket[];
+  syncedAt: string;
+  message: string;
+  error?: string;
 }
 
 /**

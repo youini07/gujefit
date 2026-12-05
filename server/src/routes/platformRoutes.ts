@@ -275,6 +275,14 @@ platformRouter.put(
           returnAddress: hasKey('returnAddress')
             ? String(incoming.returnAddress ?? '').trim() || undefined
             : prevCreds.returnAddress,
+          autoSyncOrders: hasKey('autoSyncOrders')
+            ? Boolean(incoming.autoSyncOrders)
+            : prevCreds.autoSyncOrders ?? true,
+          autoCleanupOtherMarketsOnSold: hasKey('autoCleanupOtherMarketsOnSold')
+            ? Boolean(incoming.autoCleanupOtherMarketsOnSold)
+            : prevCreds.autoCleanupOtherMarketsOnSold ?? true,
+          // 서버 폴러/동기화가 관리하는 마지막 주문 수집 기준 시각은 일반 설정 저장 시 항상 안전 보존합니다.
+          lastOrderSyncedAt: prevCreds.lastOrderSyncedAt,
         };
         // 평문 clientSecret은 DB에 절대 저장하지 않습니다.
         delete (nextCredentials as Record<string, unknown>).clientSecret;

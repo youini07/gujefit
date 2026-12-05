@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useMemo, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import {
-  Truck, Download, MapPin, ExternalLink, Copy, Edit3, X, Save, Search, Users, UserPlus, Trash2, BookUser,
+  Truck, Download, Edit3, X, Save, Search, Users, UserPlus, Trash2, BookUser,
 } from 'lucide-react';
 import { apiDownloadFile, apiFetch } from '../lib/api';
 import { openKakaoPostcode } from '../lib/imageTools';
-import { COURIER_NAMES, COURIER_TRACKING_URLS } from '../../shared/courierFormats';
+import { COURIER_NAMES } from '../../shared/courierFormats';
 import type { CourierProvider, CustomerRecord, ShippingOrderItem } from '../../shared/types';
 import { useToast } from '../components/ToastContext';
+import {
+  ShippingOrdersList,
+  SmartStoreOrderSyncBar,
+} from '../components/SmartStoreOrderSyncBar';
 
 interface ShippingPageProps {
   orders: ShippingOrderItem[];
@@ -151,6 +155,7 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
   const [trackingDrafts, setTrackingDrafts] = useState<
     Record<number, { provider: CourierProvider; trackingNo: string }>
   >({});
+  const [dispatchingIds, setDispatchingIds] = useState<Set<number>>(new Set());
 
   // 클라우드 고객 주소록 상태
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
@@ -179,8 +184,9 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
     void loadCustomers();
   }, [loadCustomers]);
 
+  // 취소 주문(canceled)은 발송 대기에 섞이지 않도록 pending 상태만 엄격하게 필터링합니다.
   const pendingOrders = useMemo(
-    () => orders.filter((o) => o.shippingStatus !== 'shipped'),
+    () => orders.filter((o) => o.shippingStatus === 'pending'),
     [orders]
   );
   const shippedOrders = useMemo(
@@ -263,9 +269,15 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
     }
 
     const ids = Array.from(selectedIds);
-    const targets = ids.length > 0 ? displayed.filter((o) => ids.includes(o.id)) : displayed;
+    const rawTargets = ids.length > 0 ? displayed.filter((o) => ids.includes(o.id)) : displayed;
+    // 취소 주문 오발송을 방지하기 위해 택배 엑셀 출력에서 취소 건은 항상 제외합니다.
+    const targets = rawTargets.filter((o) => o.shippingStatus !== 'canceled');
     if (targets.length === 0) {
-      toast.info('내보낼 발송 대상 주문이 없습니다.');
+      toast.info(
+        rawTargets.length > 0
+          ? '취소된 주문은 택배 양식으로 내보낼 수 없습니다.'
+          : '내보낼 발송 대상 주문이 없습니다.'
+      );
       return;
     }
     try {
@@ -281,10 +293,17 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
   };
 
   const handleSaveInlineTracking = async (order: ShippingOrderItem) => {
-    const draft = trackingDrafts[order.id];
-    if (!draft) return;
+    if (order.shippingStatus === 'canceled') return;
+    const draft = trackingDrafts[order.id] || {
+      provider: order.courierProvider || 'CJ',
+      trackingNo: order.trackingNumber || '',
+    };
     try {
-      await apiFetch(`/api/shipping/orders/${order.id}`, {
+      const res = await apiFetch<{
+        success: boolean;
+        order?: ShippingOrderItem;
+        smartstoreDispatch?: { attempted: boolean; success: boolean; message: string };
+      }>(`/api/shipping/orders/${order.id}`, {
         method: 'PUT',
         body: JSON.stringify({
           courierProvider: draft.provider,
@@ -292,10 +311,51 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
           shippingStatus: draft.trackingNo.trim() ? 'shipped' : 'pending',
         }),
       });
-      toast.success(`#${order.productCode} 운송장 번호가 저장되었습니다.`);
+      const dispatch = res.smartstoreDispatch;
+      if (dispatch?.attempted && dispatch.success) {
+        toast.success(`#${order.productCode} 운송장 저장 · 스마트스토어 발송처리 완료`);
+      } else if (dispatch?.attempted && !dispatch.success) {
+        toast.info(
+          `#${order.productCode} 운송장 저장 완료 (스토어 발송처리 실패)`,
+          dispatch.message
+        );
+      } else {
+        toast.success(`#${order.productCode} 운송장 번호가 저장되었습니다.`);
+      }
       onRefreshOrders();
     } catch (err: any) {
       toast.error('운송장 저장 실패', err?.message);
+    }
+  };
+
+  const handleDispatchSmartStore = async (order: ShippingOrderItem) => {
+    if (!order.trackingNumber || order.shippingStatus === 'canceled' || dispatchingIds.has(order.id)) {
+      return;
+    }
+    setDispatchingIds((prev) => new Set(prev).add(order.id));
+    try {
+      const res = await apiFetch<{
+        success: boolean;
+        order?: ShippingOrderItem;
+        message?: string;
+        error?: string;
+      }>(`/api/shipping/orders/${order.id}/dispatch-smartstore`, {
+        method: 'POST',
+        body: JSON.stringify({
+          courierProvider: order.courierProvider || 'CJ',
+          trackingNumber: order.trackingNumber,
+        }),
+      });
+      toast.success(res.message || `#${order.productCode} 스마트스토어 발송처리가 완료되었습니다.`);
+      onRefreshOrders();
+    } catch (err: any) {
+      toast.error('스마트스토어 발송처리 실패', err?.message);
+    } finally {
+      setDispatchingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(order.id);
+        return next;
+      });
     }
   };
 
@@ -310,9 +370,21 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
     if (!editingOrder || savingOrderModal) return;
     setSavingOrderModal(true);
     try {
+      // 모달을 열어둔 사이 백그라운드 폴러가 갱신한 shippingStatus(canceled)·dispatchedToMarketAt을
+      // 옛 스냅샷이 덮어쓰거나 의도치 않은 스마트스토어 발송처리를 유발하지 않도록 주소 편집 필드만 전송합니다.
       await apiFetch(`/api/shipping/orders/${editingOrder.id}`, {
         method: 'PUT',
-        body: JSON.stringify({ ...editingOrder, saveToAddressBook }),
+        body: JSON.stringify({
+          buyerName: editingOrder.buyerName,
+          buyerNickname: editingOrder.buyerNickname,
+          buyerPhone: editingOrder.buyerPhone,
+          buyerZonecode: editingOrder.buyerZonecode,
+          buyerAddress: editingOrder.buyerAddress,
+          buyerAddressDetail: editingOrder.buyerAddressDetail,
+          buyerMemo: editingOrder.buyerMemo,
+          saveToAddressBook,
+          syncDispatchToSmartStore: false,
+        }),
       });
       toast.success(
         saveToAddressBook
@@ -446,6 +518,9 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
           </button>
         </div>
       </div>
+
+      {/* 스마트스토어 주문 자동·수동 연동 바 (스마트스토어 API 설정 회원에게만 노출) */}
+      <SmartStoreOrderSyncBar onSynced={onRefreshOrders} />
 
       {/* 서브탭 */}
       <div className="flex flex-wrap items-center gap-1.5">
@@ -637,167 +712,24 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
           </p>
         </div>
       ) : (
-        <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-2xs">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-sm">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-extrabold text-slate-500">
-                  <th className="p-3.5 w-10">
-                    <input
-                      type="checkbox"
-                      checked={displayed.length > 0 && displayed.every((o) => selectedIds.has(o.id))}
-                      onChange={() => {
-                        const all = displayed.every((o) => selectedIds.has(o.id));
-                        setSelectedIds(all ? new Set() : new Set(displayed.map((o) => o.id)));
-                      }}
-                      className="w-4 h-4 accent-emerald-600 cursor-pointer"
-                    />
-                  </th>
-                  <th className="p-3.5 whitespace-nowrap">상품</th>
-                  <th className="p-3.5 whitespace-nowrap">구매자 · 배송지</th>
-                  <th className="p-3.5 whitespace-nowrap">택배사 · 운송장 번호</th>
-                  <th className="p-3.5 text-right whitespace-nowrap">관리</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {displayed.map((o) => {
-                  const draft = trackingDrafts[o.id] || {
-                    provider: o.courierProvider || 'CJ',
-                    trackingNo: o.trackingNumber || '',
-                  };
-                  const hasAddress = Boolean(o.buyerName && o.buyerPhone && o.buyerAddress);
-
-                  return (
-                    <tr key={o.id} className="hover:bg-slate-50/70 transition">
-                      <td className="p-3.5">
-                        <input
-                          type="checkbox"
-                          checked={selectedIds.has(o.id)}
-                          onChange={() => toggleSetId(setSelectedIds, o.id)}
-                          className="w-4 h-4 accent-emerald-600 cursor-pointer"
-                        />
-                      </td>
-                      <td className="p-3.5">
-                        <div className="flex items-center gap-3">
-                          {o.thumbnailUrl && (
-                            <img
-                              src={o.thumbnailUrl}
-                              alt={o.productName}
-                              className="w-11 h-14 rounded-lg object-cover border border-slate-200 shrink-0"
-                            />
-                          )}
-                          <div className="min-w-0">
-                            <div className="text-[11px] font-mono font-bold text-slate-500 tabular-nums whitespace-nowrap">
-                              #{o.productCode} · {o.salePlatform}
-                            </div>
-                            <div className="font-bold text-slate-900 text-xs sm:text-sm line-clamp-1">
-                              {o.productName}
-                            </div>
-                            <div className="text-xs font-extrabold text-emerald-700 tabular-nums">
-                              {(o.soldPrice || 0).toLocaleString()}원
-                            </div>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="p-3.5 text-xs">
-                        {hasAddress ? (
-                          <div>
-                            <div className="font-bold text-slate-900 tabular-nums">
-                              {o.buyerName}
-                              {o.buyerNickname ? ` (${o.buyerNickname})` : ''} · {o.buyerPhone}
-                            </div>
-                            <div className="text-slate-600 mt-0.5 tabular-nums">
-                              [{o.buyerZonecode}] {o.buyerAddress} {o.buyerAddressDetail}
-                            </div>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => openOrderAddressModal(o)}
-                            className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
-                          >
-                            <MapPin className="w-3.5 h-3.5 shrink-0" />
-                            <span>배송지 입력하기</span>
-                          </button>
-                        )}
-                      </td>
-                      <td className="p-3.5">
-                        <div className="flex items-center gap-1.5">
-                          <select
-                            value={draft.provider}
-                            onChange={(e) =>
-                              setTrackingDrafts((prev) => ({
-                                ...prev,
-                                [o.id]: { ...draft, provider: e.target.value as CourierProvider },
-                              }))
-                            }
-                            className="px-2 py-1.5 rounded-lg border border-slate-300 text-xs bg-white text-slate-800 shrink-0 focus:outline-none focus:ring-2 focus:ring-emerald-600/15 focus:border-emerald-600 transition cursor-pointer"
-                          >
-                            {COURIER_KEYS.map((k) => (
-                              <option key={k} value={k}>
-                                {COURIER_NAMES[k]}
-                              </option>
-                            ))}
-                          </select>
-                          <input
-                            type="text"
-                            value={draft.trackingNo}
-                            onChange={(e) =>
-                              setTrackingDrafts((prev) => ({
-                                ...prev,
-                                [o.id]: { ...draft, trackingNo: e.target.value },
-                              }))
-                            }
-                            placeholder="운송장 번호 입력"
-                            className="w-36 px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-mono tabular-nums text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600/15 focus:border-emerald-600 transition"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => void handleSaveInlineTracking(o)}
-                            className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold whitespace-nowrap shrink-0 transition cursor-pointer"
-                          >
-                            저장
-                          </button>
-                        </div>
-                      </td>
-                      <td className="p-3.5 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => openOrderAddressModal(o)}
-                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
-                          >
-                            <Edit3 className="w-3.5 h-3.5 shrink-0" />
-                            <span>주소수정</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleCopyBuyerNotice(o)}
-                            className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
-                          >
-                            <Copy className="w-3.5 h-3.5 shrink-0" />
-                            <span>안내복사</span>
-                          </button>
-                          {o.trackingNumber && (
-                            <a
-                              href={COURIER_TRACKING_URLS[o.courierProvider](o.trackingNumber)}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition"
-                            >
-                              <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                              <span>배송조회</span>
-                            </a>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <ShippingOrdersList
+          orders={displayed}
+          selectedIds={selectedIds}
+          trackingDrafts={trackingDrafts}
+          dispatchingIds={dispatchingIds}
+          onToggleSelect={(id) => toggleSetId(setSelectedIds, id)}
+          onToggleSelectAll={() => {
+            const all = displayed.every((o) => selectedIds.has(o.id));
+            setSelectedIds(all ? new Set() : new Set(displayed.map((o) => o.id)));
+          }}
+          onChangeTrackingDraft={(orderId, next) =>
+            setTrackingDrafts((prev) => ({ ...prev, [orderId]: next }))
+          }
+          onSaveTracking={(ord) => void handleSaveInlineTracking(ord)}
+          onDispatchSmartStore={(ord) => void handleDispatchSmartStore(ord)}
+          onEditAddress={openOrderAddressModal}
+          onCopyNotice={handleCopyBuyerNotice}
+        />
       )}
 
       {/* ==================== 구매자 배송지 입력/수정 모달 ==================== */}

@@ -3,6 +3,10 @@ import * as XLSX from 'xlsx';
 import { dbStore } from '../db/store.js';
 import { requireAuth, type AuthenticatedRequest } from '../middleware/authMiddleware.js';
 import { COURIER_NAMES, generateCourierSheetRows } from '../../../shared/courierFormats.js';
+import {
+  dispatchSmartStoreOrder,
+  syncSmartStoreOrdersForUser,
+} from '../services/platforms/smartstoreOrderSyncService.js';
 import type {
   CourierProvider,
   CustomerRecord,
@@ -114,19 +118,267 @@ shippingRouter.get('/orders', requireAuth, async (req: AuthenticatedRequest, res
   }
 });
 
-// 구매자 배송지 정보 / 택배사 / 운송장번호 저장 (+ 선택 시 고객 주소록 자동 저장/갱신)
+// 네이버 스마트스토어 변경 주문·배송지 즉시 동기화 (+ 판매완료 전환 · 타 마켓 자동 정리)
+shippingRouter.post('/sync-smartstore', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const userId = req.authUser!.userId;
+    const connections = await dbStore.getPlatformConnections(userId);
+    const naverCfg = connections.find((c) => c.platform === 'naver_smartstore');
+
+    if (!naverCfg?.credentials?.clientId || !naverCfg?.credentials?.clientSecretEnc) {
+      res.status(400).json({
+        success: false,
+        error:
+          '네이버 스마트스토어 API 키(Client ID · Client Secret)가 설정되지 않았습니다. [채널 연동] 화면에서 먼저 저장해 주세요.',
+      });
+      return;
+    }
+
+    const rawLookback = req.body?.lookbackDays;
+    const lookbackDays =
+      rawLookback !== undefined && rawLookback !== null && rawLookback !== ''
+        ? Number(rawLookback)
+        : undefined;
+
+    const result = await syncSmartStoreOrdersForUser({
+      userId,
+      connection: naverCfg,
+      lookbackDays: Number.isFinite(lookbackDays) ? lookbackDays : undefined,
+      trigger: 'manual',
+    });
+
+    const orders = await dbStore.listShippingOrders(userId);
+    if (!result.success) {
+      res.status(400).json({ ...result, orders });
+      return;
+    }
+
+    res.json({ ...result, orders });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      error: err?.message || '스마트스토어 주문 동기화 처리 실패',
+    });
+  }
+});
+
+// 네이버 스마트스토어 단건 주문 송장 발송처리 (수동 재전송/즉시 발송처리 버튼용)
+shippingRouter.post(
+  '/orders/:id/dispatch-smartstore',
+  requireAuth,
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const userId = req.authUser!.userId;
+      const orderId = Number(req.params.id);
+      if (!Number.isInteger(orderId) || orderId <= 0) {
+        res.status(400).json({ success: false, error: '유효하지 않은 주문 ID입니다.' });
+        return;
+      }
+
+      const order = await dbStore.getShippingOrderById(userId, orderId);
+      if (!order) {
+        res.status(404).json({ success: false, error: '주문 내역을 찾을 수 없습니다.' });
+        return;
+      }
+
+      if (order.shippingStatus === 'canceled') {
+        res.status(400).json({
+          success: false,
+          error: '취소·반품 상태의 주문은 스마트스토어 발송처리를 진행할 수 없습니다.',
+        });
+        return;
+      }
+
+      const productOrderId = String(order.externalProductOrderId || '').trim();
+      if (!productOrderId) {
+        res.status(400).json({
+          success: false,
+          error: '스마트스토어 상품주문번호가 없는 주문입니다.',
+        });
+        return;
+      }
+
+      const rawCourier = String(req.body?.courierProvider || order.courierProvider || 'CJ')
+        .trim()
+        .toUpperCase() as CourierProvider;
+      const courierProvider: CourierProvider = rawCourier in COURIER_NAMES ? rawCourier : 'CJ';
+      const trackingNumber = String(req.body?.trackingNumber ?? order.trackingNumber ?? '').trim();
+
+      if (!trackingNumber) {
+        res.status(400).json({
+          success: false,
+          error: '운송장번호를 먼저 입력해 주세요.',
+        });
+        return;
+      }
+
+      const connections = await dbStore.getPlatformConnections(userId);
+      const naverCfg = connections.find((c) => c.platform === 'naver_smartstore');
+      if (!naverCfg?.credentials?.clientId || !naverCfg?.credentials?.clientSecretEnc) {
+        res.status(400).json({
+          success: false,
+          error:
+            '네이버 스마트스토어 API 키(Client ID · Client Secret)가 설정되지 않았습니다. [채널 연동] 화면에서 먼저 저장해 주세요.',
+        });
+        return;
+      }
+
+      const dispatchRes = await dispatchSmartStoreOrder({
+        connection: naverCfg,
+        productOrderId,
+        courierProvider,
+        trackingNumber,
+      });
+
+      if (!dispatchRes.success) {
+        res.status(400).json({
+          success: false,
+          error: dispatchRes.error || dispatchRes.message,
+          message: dispatchRes.message,
+        });
+        return;
+      }
+
+      const dispatchedAt = dispatchRes.dispatchedAt || new Date().toISOString();
+      const updated = await dbStore.updateShippingOrder(userId, orderId, {
+        courierProvider,
+        trackingNumber,
+        shippingStatus: 'shipped',
+        shippedAt: order.shippedAt || dispatchedAt,
+        dispatchedToMarketAt: dispatchedAt,
+        externalOrderStatus: 'DELIVERING',
+      });
+
+      res.json({
+        success: true,
+        order: updated || order,
+        message: dispatchRes.message,
+      });
+    } catch (err: any) {
+      res.status(500).json({
+        success: false,
+        error: err?.message || '스마트스토어 발송처리 요청 실패',
+      });
+    }
+  }
+);
+
+// 구매자 배송지 정보 / 택배사 / 운송장번호 저장 (+ 선택 시 고객 주소록 자동 저장/갱신 · 스마트스토어 자동 발송처리)
 shippingRouter.put('/orders/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
     const userId = req.authUser!.userId;
-    const { saveToAddressBook, ...orderPatch } = req.body || {};
-    const updated = await dbStore.updateShippingOrder(
-      userId,
-      Number(req.params.id),
-      orderPatch
-    );
+    const orderId = Number(req.params.id);
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      res.status(400).json({ success: false, error: '유효하지 않은 주문 ID입니다.' });
+      return;
+    }
+
+    const prev = await dbStore.getShippingOrderById(userId, orderId);
+    if (!prev) {
+      res.status(404).json({ success: false, error: '주문 내역을 찾을 수 없습니다.' });
+      return;
+    }
+
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const { saveToAddressBook, syncDispatchToSmartStore } = body;
+
+    // 시스템 관리 필드(externalOrderId, externalProductOrderId, externalOrderStatus, dispatchedToMarketAt 등)가
+    // 클라이언트 요청으로 덮어쓰이지 않도록 편집 허용 필드만 화이트리스트로 추출합니다.
+    const allowedOrderFields = [
+      'salePlatform',
+      'soldPrice',
+      'buyerName',
+      'buyerNickname',
+      'buyerPhone',
+      'buyerZonecode',
+      'buyerAddress',
+      'buyerAddressDetail',
+      'buyerMemo',
+      'courierProvider',
+      'trackingNumber',
+      'shippingStatus',
+    ] as const;
+
+    const orderPatch: Partial<ShippingOrderItem> = {};
+    for (const key of allowedOrderFields) {
+      if (body[key] !== undefined) {
+        (orderPatch as Record<string, unknown>)[key] = body[key];
+      }
+    }
+
+    // 취소·반품 주문에 운송장을 입력하거나 발송·대기 상태로 되돌리려는 요청은 서버에서 원천 차단합니다.
+    if (prev.shippingStatus === 'canceled') {
+      const triesTrackingInput =
+        orderPatch.trackingNumber !== undefined &&
+        String(orderPatch.trackingNumber).trim() !== '';
+      const triesStatusChange =
+        orderPatch.shippingStatus !== undefined &&
+        String(orderPatch.shippingStatus).trim() !== 'canceled';
+      if (triesTrackingInput || triesStatusChange) {
+        res.status(400).json({
+          success: false,
+          error: '취소된 주문은 운송장을 입력하거나 발송 상태로 변경할 수 없습니다.',
+        });
+        return;
+      }
+    }
+
+    let updated = await dbStore.updateShippingOrder(userId, orderId, orderPatch);
     if (!updated) {
       res.status(404).json({ success: false, error: '주문 내역을 찾을 수 없습니다.' });
       return;
+    }
+
+    // 스마트스토어 연동 주문에 운송장이 최초 입력되거나 택배사·운송장이 변경되면 자동 발송처리(배송중)를 시도합니다.
+    // - 네이버 API 발송처리가 실패하더라도 구제핏 DB 운송장 저장은 유지(HTTP 200)하고 실패 사유를 안내합니다.
+    let smartstoreDispatch:
+      | { attempted: boolean; success: boolean; message: string }
+      | undefined;
+
+    const trackingChanged =
+      updated.trackingNumber.trim() !== prev.trackingNumber.trim() ||
+      updated.courierProvider !== prev.courierProvider;
+
+    if (
+      updated.externalProductOrderId &&
+      updated.trackingNumber.trim() &&
+      updated.shippingStatus !== 'canceled' &&
+      syncDispatchToSmartStore !== false &&
+      (!prev.dispatchedToMarketAt || trackingChanged)
+    ) {
+      const connections = await dbStore.getPlatformConnections(userId);
+      const naverCfg = connections.find((c) => c.platform === 'naver_smartstore');
+      if (naverCfg?.credentials?.clientId && naverCfg?.credentials?.clientSecretEnc) {
+        const dispatchRes = await dispatchSmartStoreOrder({
+          connection: naverCfg,
+          productOrderId: updated.externalProductOrderId,
+          courierProvider: updated.courierProvider,
+          trackingNumber: updated.trackingNumber,
+        });
+
+        if (dispatchRes.success) {
+          const dispatchedAt = dispatchRes.dispatchedAt || new Date().toISOString();
+          const refreshed = await dbStore.updateShippingOrder(userId, orderId, {
+            shippingStatus: 'shipped',
+            dispatchedToMarketAt: dispatchedAt,
+            externalOrderStatus: 'DELIVERING',
+          });
+          if (refreshed) {
+            updated = refreshed;
+          }
+          smartstoreDispatch = {
+            attempted: true,
+            success: true,
+            message: '스마트스토어 발송처리 완료',
+          };
+        } else {
+          smartstoreDispatch = {
+            attempted: true,
+            success: false,
+            message: dispatchRes.message || dispatchRes.error || '스마트스토어 발송처리 실패',
+          };
+        }
+      }
     }
 
     let savedCustomer: CustomerRecord | null = null;
@@ -145,7 +397,12 @@ shippingRouter.put('/orders/:id', requireAuth, async (req: AuthenticatedRequest,
       });
     }
 
-    res.json({ success: true, order: updated, savedCustomer });
+    res.json({
+      success: true,
+      order: updated,
+      savedCustomer,
+      ...(smartstoreDispatch ? { smartstoreDispatch } : {}),
+    });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || '배송정보 저장 실패' });
   }
@@ -198,8 +455,10 @@ shippingRouter.post('/export-courier', requireAuth, async (req: AuthenticatedReq
         }));
     } else {
       const allOrders = await dbStore.listShippingOrders(userId);
-      targetOrders =
+      const selectedOrders =
         orderIds.length > 0 ? allOrders.filter((o) => orderIds.includes(o.id)) : allOrders;
+      // 취소·반품 주문이 택배 엑셀에 섞여 오발송되지 않도록 항상 필터링 제외합니다.
+      targetOrders = selectedOrders.filter((o) => o.shippingStatus !== 'canceled');
     }
 
     if (targetOrders.length === 0) {
@@ -208,7 +467,7 @@ shippingRouter.post('/export-courier', requireAuth, async (req: AuthenticatedReq
         error:
           customerIds.length > 0
             ? '택배 양식으로 내보낼 선택 고객이 없습니다.'
-            : '택배 양식으로 내보낼 주문이 없습니다.',
+            : '택배 양식으로 내보낼 유효한(취소 제외) 주문이 없습니다.',
       });
       return;
     }

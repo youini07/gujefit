@@ -174,6 +174,16 @@ export function sanitizePlatformConnectionForClient(
     }
   }
 
+  if (conn.platform === 'naver_smartstore') {
+    safeCreds.autoSyncOrders = raw.autoSyncOrders !== false;
+    safeCreds.autoCleanupOtherMarketsOnSold = raw.autoCleanupOtherMarketsOnSold !== false;
+    if (typeof raw.lastOrderSyncedAt === 'string' && raw.lastOrderSyncedAt.trim()) {
+      safeCreds.lastOrderSyncedAt = raw.lastOrderSyncedAt.trim();
+    } else {
+      delete safeCreds.lastOrderSyncedAt;
+    }
+  }
+
   return {
     ...conn,
     credentials: safeCreds,
@@ -252,7 +262,7 @@ export async function getServerOutboundIps(): Promise<ServerOutboundIpInfo> {
 // 3. 네이버 커머스API 오류 파싱 · Bcrypt 전자서명 · OAuth2 토큰 발급
 // ============================================================================
 
-function parseNaverApiError(status: number, bodyText: string, fallback: string): string {
+export function parseNaverApiError(status: number, bodyText: string, fallback: string): string {
   let parsed: any = null;
   try {
     parsed = bodyText ? JSON.parse(bodyText) : null;
@@ -404,7 +414,7 @@ export async function issueSmartStoreAccessToken(params: {
   }
 }
 
-async function naverCommerceFetch(params: {
+export async function naverCommerceFetch(params: {
   clientId: string;
   clientSecret: string;
   path: string;

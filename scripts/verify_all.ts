@@ -5,6 +5,7 @@ import bcrypt from 'bcryptjs';
 import * as XLSX from 'xlsx';
 import { Jimp } from 'jimp';
 import { createServerApp } from '../server/src/index.js';
+import { dbStore } from '../server/src/db/store.js';
 import { buildGujeroCandidateMasterCodes } from '../server/src/services/platforms/gujeroService.js';
 import {
   buildNaverClientSecretSign,
@@ -15,6 +16,15 @@ import {
   maskSmartStoreSecret,
   normalizeImageForNaver,
 } from '../server/src/services/platforms/naverSmartStoreService.js';
+import {
+  buildSlidingTimeWindows,
+  classifyNaverProductOrderStatus,
+  formatKstIsoWithMillis,
+  mapCourierProviderToNaverCode,
+  mapNaverCodeToCourierProvider,
+  matchLocalProductForSmartStoreOrder,
+  parseNaverProductOrderDetail,
+} from '../server/src/services/platforms/smartstoreOrderSyncService.js';
 import { buildNormalizedMarketPayload } from '../shared/autoUploadPayload.js';
 import {
   computeSafeGujeroDiscountedPrice,
@@ -23,6 +33,7 @@ import {
 import {
   INITIAL_FREE_ANALYSIS_CREDITS,
   INITIAL_FREE_FITTING_CREDITS,
+  type CourierProvider,
   type ProductItem,
 } from '../shared/types.js';
 
@@ -63,6 +74,7 @@ async function main() {
     assert.equal(signupJson.user.analysisCredits, INITIAL_FREE_ANALYSIS_CREDITS);
     assert.equal(signupJson.user.fittingCredits, INITIAL_FREE_FITTING_CREDITS);
     const token: string = signupJson.token;
+    const userId: number = Number(signupJson.user.id);
 
     // QR 365일 페어링 토큰 검증
     const qrRes = await fetch(`${baseUrl}/api/auth/qr-token`, {
@@ -271,6 +283,10 @@ async function main() {
     console.log('🔍 [6++/6] 네이버 스마트스토어 커머스API 무결성(시크릿 암호화/비노출 · Bcrypt 전자서명 · 페이로드/고시 · 아웃바운드 IP) 검증...');
     await verifyNaverSmartStoreIntegrity(baseUrl, token);
     console.log('   ✅ AES-256-GCM 왕복 암복호화 · Bcrypt 서명 · WEAR/SHOES/BAG/FASHION_ITEMS 고시 · 시크릿 비노출 · IP 조회 통과');
+
+    console.log('🔍 [6+++/6] 스마트스토어 양방향 주문·배송 자동 연동 무결성(24h 윈도우 · 상태분류 · 멱등 업서트 · 상품매칭 · 택배사 매핑 · 취소 제외) 검증...');
+    await verifySmartStoreOrderSyncIntegrity(baseUrl, token, userId);
+    console.log('   ✅ 72h 슬라이딩 윈도우 · 상세파싱/상태분류 · 멱등 업서트/수동송장 보존 · 3단계 상품매칭 · 5대 택배사 왕복 · 취소주문 엑셀 제외 통과');
 
     // 프로덕션 정적 번들(/ 및 /m 모바일 PWA 라우트) 응답 검증
     const rootHtmlRes = await fetch(`${baseUrl}/`, { headers: { Connection: 'close' } });
@@ -995,4 +1011,516 @@ async function verifyNaverSmartStoreIntegrity(baseUrl: string, token: string): P
   );
   assert.equal(emptyUploadJson.success, false);
   assert.deepEqual(emptyUploadJson.uploaded, []);
+}
+
+/**
+ * 네이버 스마트스토어 양방향 주문·배송 자동 연동 100% 결정론적 회귀 검증 (외부 네트워크 호출 없음)
+ * 1) buildSlidingTimeWindows 72시간 → <= 24시간 분할 + formatKstIsoWithMillis(+09:00) 포맷
+ * 2) parseNaverProductOrderDetail(중첩·평탄 구조 + 소수점 금액 방어) + classifyNaverProductOrderStatus
+ * 3) dbStore.upsertExternalShippingOrder 멱등성(중복 0건 · 수동 운송장 보존 · 취소 시 canceled 갱신)
+ * 4) matchLocalProductForSmartStoreOrder(1순위 naverProductNo/d_ · 2순위 productCode/codeHistory/seqNum · 3순위 null) & 5대 택배사 왕복 매핑
+ * 5) POST /api/shipping/export-courier 에서 canceled 주문 제외 + 설정 autoSyncOrders/lastOrderSyncedAt 보존 확인
+ */
+async function verifySmartStoreOrderSyncIntegrity(
+  baseUrl: string,
+  token: string,
+  userId: number
+): Promise<void> {
+  // 1) 72시간 슬라이딩 윈도우 분할 + KST ISO 밀리초 포맷 검증
+  const startUtc = new Date('2026-05-01T00:00:00.123Z');
+  const endUtc = new Date(startUtc.getTime() + 72 * 60 * 60 * 1000);
+  assert.equal(
+    formatKstIsoWithMillis(startUtc),
+    '2026-05-01T09:00:00.123+09:00',
+    'KST ISO 밀리초 포맷 오류'
+  );
+  const windows = buildSlidingTimeWindows(startUtc, endUtc);
+  assert.ok(windows.length >= 4, `72시간 구간은 최소 4개 윈도우로 분할되어야 합니다: ${windows.length}`);
+  assert.equal(windows[0].from.getTime(), startUtc.getTime());
+  assert.equal(windows[windows.length - 1].to.getTime(), endUtc.getTime());
+  for (let i = 0; i < windows.length; i++) {
+    const spanMs = windows[i].to.getTime() - windows[i].from.getTime();
+    assert.ok(
+      spanMs > 0 && spanMs <= 24 * 60 * 60 * 1000,
+      `윈도우 #${i} 기간이 24시간 제한을 초과했습니다: ${spanMs}ms`
+    );
+    if (i > 0) {
+      assert.equal(
+        windows[i].from.getTime(),
+        windows[i - 1].to.getTime(),
+        '슬라이딩 윈도우 경계가 연속되지 않습니다.'
+      );
+    }
+  }
+
+  // 2) 주문 상세 방어 파싱(중첩·평탄 구조 + 소수점 금액 방어) 및 주문 상태 분류 검증
+  const nestedParsed = parseNaverProductOrderDetail({
+    order: {
+      orderId: '2026050111223344',
+      paymentDate: '2026-05-01T10:30:00.000+09:00',
+      ordererName: '김주문',
+      ordererId: 'naver_kim',
+    },
+    productOrder: {
+      productOrderId: '2026050199887766',
+      productOrderStatus: 'PAYED',
+      claimStatus: '',
+      originalProductId: '10987654321',
+      productId: '10987654999',
+      sellerProductCode: 'SS-001',
+      productName: '칼하트 디트로이트 자켓',
+      productOption: 'XL / 블랙',
+      quantity: 1,
+      totalPaymentAmount: '68000.00', // 소수점 문자열이 100배 폭등하지 않아야 함
+      shippingMemo: '문 앞 보관 부탁드립니다',
+      shippingAddress: {
+        name: '박수취',
+        tel1: '010-2222-3333',
+        zipCode: '04782',
+        baseAddress: '서울 성동구 연무장길 5',
+        detailedAddress: '3층',
+      },
+    },
+    delivery: {
+      deliveryCompany: 'HYUNDAI',
+      trackingNumber: '',
+    },
+  });
+  assert.equal(nestedParsed.productOrderId, '2026050199887766');
+  assert.equal(nestedParsed.orderId, '2026050111223344');
+  assert.equal(nestedParsed.originalProductId, '10987654321');
+  assert.equal(nestedParsed.sellerProductCode, 'SS-001');
+  assert.equal(nestedParsed.totalPaymentAmount, 68000, '소수점 주문금액 파싱 폭등 방지 실패');
+  assert.equal(nestedParsed.buyerName, '박수취');
+  assert.equal(nestedParsed.buyerNickname, 'naver_kim');
+  assert.equal(nestedParsed.buyerZonecode, '04782');
+  assert.equal(nestedParsed.buyerAddress, '서울 성동구 연무장길 5');
+  assert.equal(nestedParsed.buyerAddressDetail, '3층');
+  assert.equal(nestedParsed.buyerMemo, '문 앞 보관 부탁드립니다');
+  assert.equal(nestedParsed.courierProvider, 'LOTTE');
+
+  const flatParsed = parseNaverProductOrderDetail({
+    productOrderId: '2026050199887700',
+    orderId: '2026050111223300',
+    productOrderStatus: 'DELIVERING',
+    productName: '평탄 구조 테스트 자켓',
+    totalPaymentAmount: 42000,
+    buyerName: '이평탄',
+    buyerPhone: '010-5555-6666',
+    buyerZonecode: '06100',
+    buyerAddress: '서울 강남구 테헤란로 1',
+    deliveryCompany: 'KGB',
+    trackingNumber: '90011223344',
+  });
+  assert.equal(flatParsed.productOrderId, '2026050199887700');
+  assert.equal(flatParsed.courierProvider, 'LOGEN');
+  assert.equal(flatParsed.trackingNumber, '90011223344');
+
+  const stPayed = classifyNaverProductOrderStatus('PAYED');
+  assert.deepEqual(stPayed, {
+    shippingStatus: 'pending',
+    isCanceled: false,
+    isPaidSale: true,
+    skipUnpaid: false,
+  });
+  const stUnpaid = classifyNaverProductOrderStatus('PAYMENT_WAITING');
+  assert.deepEqual(stUnpaid, {
+    shippingStatus: 'pending',
+    isCanceled: false,
+    isPaidSale: false,
+    skipUnpaid: true,
+  });
+  const stCanceled = classifyNaverProductOrderStatus('CANCELED');
+  assert.deepEqual(stCanceled, {
+    shippingStatus: 'canceled',
+    isCanceled: true,
+    isPaidSale: false,
+    skipUnpaid: false,
+  });
+  const stClaimCancel = classifyNaverProductOrderStatus('PAYED', 'CANCEL_REQUEST');
+  assert.deepEqual(stClaimCancel, {
+    shippingStatus: 'canceled',
+    isCanceled: true,
+    isPaidSale: false,
+    skipUnpaid: false,
+  });
+  // 반품 수거 진행 중(COLLECTING / COLLECT_DONE)도 취소/반품 상태로 일관 유지되어야 합니다.
+  assert.equal(classifyNaverProductOrderStatus('DELIVERED', 'COLLECTING').shippingStatus, 'canceled');
+  assert.equal(classifyNaverProductOrderStatus('DELIVERED', 'COLLECT_DONE').isCanceled, true);
+  const stDelivering = classifyNaverProductOrderStatus('DELIVERING');
+  assert.deepEqual(stDelivering, {
+    shippingStatus: 'shipped',
+    isCanceled: false,
+    isPaidSale: true,
+    skipUnpaid: false,
+  });
+
+  // 3) 5대 택배사 ↔ 네이버 커머스API 택배사 코드 왕복 매핑 검증
+  const expectedCourierPairs: Array<[CourierProvider, string]> = [
+    ['CJ', 'CJGLS'],
+    ['HANJIN', 'HANJIN'],
+    ['LOTTE', 'HYUNDAI'],
+    ['EPOST', 'EPOST'],
+    ['LOGEN', 'KGB'],
+  ];
+  for (const [provider, naverCode] of expectedCourierPairs) {
+    assert.equal(
+      mapCourierProviderToNaverCode(provider),
+      naverCode,
+      `${provider} → 네이버 코드 매핑 실패`
+    );
+    assert.equal(
+      mapNaverCodeToCourierProvider(naverCode),
+      provider,
+      `${naverCode} → 구제핏 택배사 역매핑 실패`
+    );
+  }
+  assert.equal(mapNaverCodeToCourierProvider('UNKNOWN_CODE'), 'CJ', '미일치 코드 CJ 폴백 실패');
+
+  // 4) 로컬 상품 3단계 우선 매칭 검증 (1순위 naverProductNo/d_ · 2순위 productCode/codeHistory/seqNum · 3순위 null)
+  const makeMockProd = (overrides: Partial<ProductItem>): ProductItem => ({
+    id: 1,
+    userId,
+    username: 'tester',
+    productCode: 'CODE-1',
+    seqNum: 1,
+    analysisStatus: 'done',
+    status: 'onsale',
+    gender: '남성',
+    targetGroup: '남성',
+    color: '',
+    material: '',
+    brand: '',
+    styleCode: '',
+    authenticity: '정가품모름',
+    category: '',
+    productName: '테스트 상품',
+    size: '',
+    realSize: '',
+    condition: '사용감 적음',
+    defect: '',
+    originalPrice: 0,
+    salePrice: 30000,
+    shortDescription: '',
+    marketDescription: '',
+    snsCaption: '',
+    hashtags: '',
+    style: '',
+    season: '',
+    nameEN: '',
+    nameTH: '',
+    descEN: '',
+    descTH: '',
+    images: [],
+    thumbnailUrl: '',
+    gujeroStatus: '',
+    naverProductNo: '',
+    cafe24ProductNo: '',
+    bunjangExportedAt: '',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    ...overrides,
+  });
+
+  const prodByNaverNo = makeMockProd({ id: 101, productCode: 'P-101', naverProductNo: '10000101' });
+  const prodByDeletedNaverNo = makeMockProd({
+    id: 102,
+    productCode: 'P-102',
+    naverProductNo: 'd_10000102',
+  });
+  const prodSoldSameCode = makeMockProd({
+    id: 103,
+    productCode: 'DUP-CODE',
+    status: 'sold',
+  });
+  const prodOnsaleSameCode = makeMockProd({
+    id: 104,
+    productCode: 'DUP-CODE',
+    status: 'onsale',
+  });
+  const prodByHistory = makeMockProd({
+    id: 105,
+    productCode: 'NEW-105',
+    codeHistory: ['OLD-105'],
+  });
+  const prodBySeq = makeMockProd({ id: 106, productCode: '', seqNum: 777 });
+
+  const catalog = [
+    prodByNaverNo,
+    prodByDeletedNaverNo,
+    prodSoldSameCode,
+    prodOnsaleSameCode,
+    prodByHistory,
+    prodBySeq,
+  ];
+
+  assert.equal(
+    matchLocalProductForSmartStoreOrder(catalog, {
+      originalProductId: '10000101',
+      productId: '',
+      sellerProductCode: 'DUP-CODE',
+    })?.id,
+    101,
+    '1순위 naverProductNo 매칭이 productCode보다 우선되어야 합니다.'
+  );
+  assert.equal(
+    matchLocalProductForSmartStoreOrder(catalog, {
+      originalProductId: '10000102',
+      productId: '',
+      sellerProductCode: '',
+    })?.id,
+    102,
+    '1순위 naverProductNo(d_ 접두어 제거 비교) 매칭 실패'
+  );
+  assert.equal(
+    matchLocalProductForSmartStoreOrder(catalog, {
+      originalProductId: '99999999',
+      productId: '',
+      sellerProductCode: 'DUP-CODE',
+    })?.id,
+    104,
+    '2순위 productCode 매칭 시 onsale 상품이 sold보다 우선되어야 합니다.'
+  );
+  assert.equal(
+    matchLocalProductForSmartStoreOrder(catalog, {
+      originalProductId: '',
+      productId: '',
+      sellerProductCode: 'OLD-105',
+    })?.id,
+    105,
+    '2순위 codeHistory 매칭 실패'
+  );
+  assert.equal(
+    matchLocalProductForSmartStoreOrder(catalog, {
+      originalProductId: '',
+      productId: '',
+      sellerProductCode: '777',
+    })?.id,
+    106,
+    '2순위 seqNum 매칭 실패'
+  );
+  assert.equal(
+    matchLocalProductForSmartStoreOrder(catalog, {
+      originalProductId: '88888888',
+      productId: '88888889',
+      sellerProductCode: 'EXTERNAL-ONLY',
+    }),
+    null,
+    '3순위 미매칭 시 null 반환 실패'
+  );
+
+  // 5) dbStore.upsertExternalShippingOrder 멱등성 + 수동 운송장 보존 + 취소 시 canceled 갱신 검증
+  const ordersBefore = await dbStore.listShippingOrders(userId);
+  const extPoid = `SS_VERIFY_POID_${Date.now()}`;
+  const firstUpsert = await dbStore.upsertExternalShippingOrder(userId, {
+    productId: 0,
+    productCode: 'SS-EXT-01',
+    productName: '스마트스토어 멱등 검증 자켓',
+    thumbnailUrl: '',
+    salePlatform: '스마트스토어',
+    soldPrice: 55000,
+    buyerName: '최검증',
+    buyerNickname: 'choi_ss',
+    buyerPhone: '010-7777-8888',
+    buyerZonecode: '04782',
+    buyerAddress: '서울 성동구 성수이로 99',
+    buyerAddressDetail: '501호',
+    buyerMemo: '배송 전 연락',
+    shippingStatus: 'pending',
+    externalOrderId: 'ORD-VERIFY-01',
+    externalProductOrderId: extPoid,
+    externalOrderStatus: 'PAYED',
+  });
+  assert.equal(firstUpsert.isNew, true, '최초 외부 주문 업서트는 isNew=true여야 합니다.');
+
+  // 수동으로 운송장 입력 후, 네이버 재수집(운송장 빈 값) 시 수동 운송장·택배사·shipped 상태가 보존되는지 확인
+  const manuallyUpdated = await dbStore.updateShippingOrder(userId, firstUpsert.order.id, {
+    courierProvider: 'LOGEN',
+    trackingNumber: '98765432100',
+  });
+  assert.equal(manuallyUpdated?.shippingStatus, 'shipped');
+  assert.equal(manuallyUpdated?.trackingNumber, '98765432100');
+
+  const secondUpsert = await dbStore.upsertExternalShippingOrder(userId, {
+    productId: 0,
+    productCode: 'SS-EXT-01',
+    productName: '스마트스토어 멱등 검증 자켓',
+    thumbnailUrl: '',
+    salePlatform: '스마트스토어',
+    soldPrice: 55000,
+    buyerName: '최검증',
+    buyerNickname: 'choi_ss',
+    buyerPhone: '010-7777-8888',
+    buyerZonecode: '04782',
+    buyerAddress: '서울 성동구 성수이로 99',
+    buyerAddressDetail: '501호',
+    buyerMemo: '배송 전 연락',
+    shippingStatus: 'pending',
+    trackingNumber: '',
+    externalOrderId: 'ORD-VERIFY-01',
+    externalProductOrderId: extPoid,
+    externalOrderStatus: 'PAYED',
+  });
+  assert.equal(secondUpsert.isNew, false, '동일 externalProductOrderId 재수집은 isNew=false여야 합니다.');
+  assert.equal(secondUpsert.order.id, firstUpsert.order.id, '동일 주문 ID로 병합되어야 합니다.');
+  assert.equal(
+    secondUpsert.order.trackingNumber,
+    '98765432100',
+    '수동 입력 운송장이 빈 재수집 값으로 지워졌습니다.'
+  );
+  assert.equal(secondUpsert.order.courierProvider, 'LOGEN', '수동 입력 택배사가 보존되지 않았습니다.');
+  assert.equal(secondUpsert.order.shippingStatus, 'shipped', '수동 발송완료 상태가 보존되지 않았습니다.');
+
+  const ordersAfterDup = await dbStore.listShippingOrders(userId);
+  assert.equal(
+    ordersAfterDup.length,
+    ordersBefore.length + 1,
+    '동일 externalProductOrderId 2회 호출 시 중복 주문이 생성되었습니다.'
+  );
+
+  // 취소 상태로 내려오면 canceled로 강등되는지 검증
+  const cancelUpsert = await dbStore.upsertExternalShippingOrder(userId, {
+    productId: 0,
+    productCode: 'SS-EXT-01',
+    productName: '스마트스토어 멱등 검증 자켓',
+    thumbnailUrl: '',
+    salePlatform: '스마트스토어',
+    soldPrice: 55000,
+    buyerName: '최검증',
+    buyerNickname: 'choi_ss',
+    buyerPhone: '010-7777-8888',
+    buyerZonecode: '04782',
+    buyerAddress: '서울 성동구 성수이로 99',
+    buyerAddressDetail: '501호',
+    buyerMemo: '배송 전 연락',
+    shippingStatus: 'canceled',
+    externalOrderId: 'ORD-VERIFY-01',
+    externalProductOrderId: extPoid,
+    externalOrderStatus: 'CANCELED',
+  });
+  assert.equal(cancelUpsert.isNew, false);
+  assert.equal(cancelUpsert.order.shippingStatus, 'canceled', '취소 주문 상태 갱신 실패');
+
+  // 5-2) PUT /api/shipping/orders/:id 취소 주문 운송장/상태 변경 400 차단 + 시스템 필드 화이트리스트 보호 검증
+  const blockedCanceledPutRes = await fetch(`${baseUrl}/api/shipping/orders/${cancelUpsert.order.id}`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      trackingNumber: '111122223333',
+      shippingStatus: 'shipped',
+      externalProductOrderId: 'TAMPERED_POID',
+    }),
+  });
+  assert.equal(
+    blockedCanceledPutRes.status,
+    400,
+    '취소된 주문에 운송장 입력·상태 변경 요청이 400으로 차단되지 않았습니다.'
+  );
+  await blockedCanceledPutRes.text();
+
+  // 취소 주문이라도 메모 수정은 허용하되, 함께 보낸 시스템 필드(externalProductOrderId)는 화이트리스트로 무시되어야 함
+  const memoOnlyPutRes = await fetch(`${baseUrl}/api/shipping/orders/${cancelUpsert.order.id}`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      buyerMemo: '구매자 변심 취소 메모',
+      externalProductOrderId: 'TAMPERED_POID',
+      externalOrderStatus: 'PAYED',
+    }),
+  });
+  const memoOnlyPutJson: any = await memoOnlyPutRes.json();
+  assert.equal(memoOnlyPutRes.status, 200);
+  assert.equal(memoOnlyPutJson.order.buyerMemo, '구매자 변심 취소 메모');
+  assert.equal(
+    memoOnlyPutJson.order.externalProductOrderId,
+    extPoid,
+    '시스템 필드(externalProductOrderId)가 클라이언트 PUT으로 덮어쓰였습니다.'
+  );
+  assert.equal(
+    memoOnlyPutJson.order.externalOrderStatus,
+    'CANCELED',
+    '시스템 필드(externalOrderStatus)가 클라이언트 PUT으로 덮어쓰였습니다.'
+  );
+
+  // 6) POST /api/shipping/export-courier 에서 canceled 주문 제외 검증
+  const canceledOnlyExportRes = await fetch(`${baseUrl}/api/shipping/export-courier`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      courierProvider: 'CJ',
+      orderIds: [cancelUpsert.order.id],
+    }),
+  });
+  assert.equal(
+    canceledOnlyExportRes.status,
+    400,
+    '취소 주문만 선택해 택배 엑셀을 요청하면 400으로 차단되어야 합니다.'
+  );
+  await canceledOnlyExportRes.text();
+
+  // 전체 주문(정상 주문 + 취소 주문 혼재) 출력 시 취소 주문 수취인('최검증')이 엑셀에 절대 포함되지 않아야 함
+  const mixedExportRes = await fetch(`${baseUrl}/api/shipping/export-courier`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ courierProvider: 'CJ', groupSameBuyer: false }),
+  });
+  assert.equal(mixedExportRes.status, 200, '정상+취소 혼재 주문 택배 엑셀 생성 실패');
+  const mixedWb = XLSX.read(Buffer.from(await mixedExportRes.arrayBuffer()), { type: 'buffer' });
+  const mixedRows: any[][] = XLSX.utils.sheet_to_json(mixedWb.Sheets[mixedWb.SheetNames[0]], {
+    header: 1,
+  });
+  const mixedFlat = JSON.stringify(mixedRows);
+  assert.ok(!mixedFlat.includes('최검증'), '취소된 주문이 택배 엑셀에 포함되었습니다!');
+  assert.ok(mixedFlat.includes('홍길동'), '정상 주문이 택배 엑셀에 누락되었습니다.');
+
+  // 7) 스마트스토어 자동 동기화 설정(autoSyncOrders, autoCleanupOtherMarketsOnSold) 및 lastOrderSyncedAt 보존 검증
+  const connsNow = await dbStore.getPlatformConnections(userId);
+  const naverNow = connsNow.find((c) => c.platform === 'naver_smartstore')!;
+  const watermarkIso = '2026-05-01T09:15:00.000Z';
+  await dbStore.savePlatformConnection(userId, {
+    ...naverNow,
+    credentials: {
+      ...naverNow.credentials,
+      lastOrderSyncedAt: watermarkIso,
+    },
+  });
+
+  const togglePutRes = await fetch(`${baseUrl}/api/platforms/connections/naver_smartstore`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      isEnabled: true,
+      credentials: {
+        autoSyncOrders: false,
+        autoCleanupOtherMarketsOnSold: false,
+      },
+    }),
+  });
+  const togglePutText = await togglePutRes.text();
+  assert.equal(togglePutRes.status, 200, `자동 동기화 설정 저장 실패: ${togglePutText}`);
+  assert.ok(!togglePutText.includes('clientSecretEnc'), '응답에 clientSecretEnc가 노출되었습니다!');
+  const togglePutJson: any = JSON.parse(togglePutText);
+  assert.equal(togglePutJson.connection.credentials.autoSyncOrders, false);
+  assert.equal(togglePutJson.connection.credentials.autoCleanupOtherMarketsOnSold, false);
+  assert.equal(
+    togglePutJson.connection.credentials.lastOrderSyncedAt,
+    watermarkIso,
+    '일반 설정 저장 시 기존 lastOrderSyncedAt이 유실되었습니다.'
+  );
+  assert.equal(togglePutJson.connection.credentials.hasClientSecret, true);
 }

@@ -100,6 +100,8 @@ export function ChannelExportPage({
   const [afterServiceGuide, setAfterServiceGuide] = useState('');
   const [naverShoppingRegistration, setNaverShoppingRegistration] = useState(true);
   const [storeChannelUrl, setStoreChannelUrl] = useState('');
+  const [naverAutoSyncOrders, setNaverAutoSyncOrders] = useState(true);
+  const [naverAutoCleanupOnSold, setNaverAutoCleanupOnSold] = useState(true);
 
   const [addressBooks, setAddressBooks] = useState<SmartStoreAddressBookItem[]>([]);
   const [bundleGroups, setBundleGroups] = useState<SmartStoreBundleGroupItem[]>([]);
@@ -145,6 +147,8 @@ export function ChannelExportPage({
         setAfterServiceGuide(cred.afterServiceGuide || '');
         setNaverShoppingRegistration(cred.naverShoppingRegistration ?? true);
         setStoreChannelUrl(cred.storeChannelUrl || '');
+        setNaverAutoSyncOrders(cred.autoSyncOrders !== false);
+        setNaverAutoCleanupOnSold(cred.autoCleanupOtherMarketsOnSold !== false);
       }
 
       if (cafe24?.credentials?.mallId) {
@@ -262,6 +266,8 @@ export function ChannelExportPage({
         afterServiceGuide: afterServiceGuide.trim(),
         naverShoppingRegistration,
         storeChannelUrl: storeChannelUrl.trim(),
+        autoSyncOrders: naverAutoSyncOrders,
+        autoCleanupOtherMarketsOnSold: naverAutoCleanupOnSold,
       };
       if (trimmedSecret) {
         credentials.clientSecret = trimmedSecret;
@@ -751,6 +757,27 @@ export function ChannelExportPage({
                 className="w-4 h-4 accent-emerald-600 cursor-pointer shrink-0"
               />
               <span>네이버쇼핑 검색 노출</span>
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="min-h-10 px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50/70 inline-flex items-center gap-2.5 text-xs font-bold text-slate-800 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={naverAutoSyncOrders}
+                onChange={(e) => setNaverAutoSyncOrders(e.target.checked)}
+                className="w-4 h-4 accent-emerald-600 cursor-pointer shrink-0"
+              />
+              <span>결제완료 주문·배송지 자동 수집 (3분 주기)</span>
+            </label>
+            <label className="min-h-10 px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50/70 inline-flex items-center gap-2.5 text-xs font-bold text-slate-800 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={naverAutoCleanupOnSold}
+                onChange={(e) => setNaverAutoCleanupOnSold(e.target.checked)}
+                className="w-4 h-4 accent-emerald-600 cursor-pointer shrink-0"
+              />
+              <span>스마트스토어 판매 감지 시 타 마켓 자동 삭제</span>
             </label>
           </div>
         </div>

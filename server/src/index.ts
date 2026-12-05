@@ -16,6 +16,7 @@ import { adminRouter } from './routes/adminRoutes.js';
 import { pcHelperRouter } from './routes/pcHelperRoutes.js';
 import { folderRouter } from './routes/folderRoutes.js';
 import { startAutomationScheduler } from './services/automationScheduler.js';
+import { startSmartStoreOrderPoller } from './services/platforms/smartstoreOrderSyncService.js';
 
 dotenv.config();
 
@@ -187,6 +188,8 @@ if (isDirectRun) {
         console.log(`🚀 [GUJEFIT Server] http://localhost:${PORT} 에서 실행 중입니다.`);
         // KST 멀티마켓 자동화 스케줄러 기동 (싱글톤 + timer.unref()로 정상 종료 보장)
         startAutomationScheduler();
+        // 네이버 스마트스토어 3분 주기 주문·배송지 자동 수집 폴러 기동 (싱글톤 + timer.unref())
+        startSmartStoreOrderPoller();
       });
     })
     .catch((err) => {

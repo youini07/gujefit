@@ -304,7 +304,8 @@ function RootController() {
     );
   }
 
-  const pendingShippingCount = orders.filter((o) => o.shippingStatus !== 'shipped').length;
+  // 취소 주문(canceled)은 발송대기 배지 숫자에 포함되지 않도록 pending 상태만 집계합니다.
+  const pendingShippingCount = orders.filter((o) => o.shippingStatus === 'pending').length;
 
   return (
     <Routes>

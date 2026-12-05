@@ -18,6 +18,7 @@ import {
   type ArchivedFittingModel,
   type AutoUploadAction,
   type AutoUploadMarket,
+  type CourierProvider,
   type CustomerRecord,
   type ExternalPlatformKey,
   type FittingPresetMetadata,
@@ -43,6 +44,7 @@ import {
   type ProductItem,
   type ProductMarketMeta,
   type ShippingOrderItem,
+  type ShippingStatus,
   type UserProfile,
   type WorkspaceChannelKey,
 } from '../../../shared/types.js';
@@ -99,6 +101,34 @@ export interface TokenUsageRecord {
   inputTokens: number;
   outputTokens: number;
   createdAt: string;
+}
+
+/**
+ * 외부 오픈마켓(네이버 스마트스토어 등) 주문·배송지 자동 수집 멱등 업서트 입력 타입
+ */
+export interface UpsertExternalShippingOrderInput {
+  productId: number;
+  productCode: string;
+  productName: string;
+  thumbnailUrl: string;
+  salePlatform: string;
+  soldPrice: number;
+  buyerName: string;
+  buyerNickname?: string;
+  buyerPhone: string;
+  buyerZonecode: string;
+  buyerAddress: string;
+  buyerAddressDetail: string;
+  buyerMemo: string;
+  courierProvider?: CourierProvider;
+  trackingNumber?: string;
+  shippingStatus: ShippingStatus;
+  soldAt?: string;
+  shippedAt?: string;
+  externalOrderId: string;
+  externalProductOrderId: string;
+  externalOrderStatus: string;
+  dispatchedToMarketAt?: string;
 }
 
 interface LocalDbFileShape {
@@ -281,6 +311,7 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
       }
       if (!Array.isArray(parsed.creditLogs)) parsed.creditLogs = [];
       if (!Array.isArray(parsed.tokenLogs)) parsed.tokenLogs = [];
+      if (!Array.isArray(parsed.orders)) parsed.orders = [];
       if (!Array.isArray(parsed.customers)) parsed.customers = [];
       if (!Array.isArray(parsed.modelArchives)) parsed.modelArchives = [];
       if (!Array.isArray(parsed.pcHelperJobs)) parsed.pcHelperJobs = [];
@@ -347,6 +378,10 @@ function ensureLocalDbLoaded(): LocalDbFileShape {
       }
       if (Array.isArray(parsed.modelArchives)) {
         parsed.modelArchives = parsed.modelArchives.map((a) => normalizeLocalModelArchive(a));
+      }
+      // 구버전 로컬 JSON 배송 주문 레코드에 외부 오픈마켓 연동 신규 필드가 누락되어 있어도 PG와 동일 규격으로 보정합니다.
+      if (Array.isArray(parsed.orders)) {
+        parsed.orders = parsed.orders.map((o) => normalizeLocalOrder(o));
       }
       localDbMemory = parsed;
       promoteProtectedSuperAdminsInLocalDb(localDbMemory);
@@ -938,6 +973,279 @@ function cloneLocalPcHelperJob(job: PcHelperJob): PcHelperJob {
   };
 }
 
+/**
+ * DB 타임스탬프·문자열을 ISO 8601 문자열로 안전 변환합니다. (빈 값이나 잘못된 날짜면 '')
+ */
+function toOptionalIso(raw: unknown): string {
+  if (!raw) return '';
+  const date = raw instanceof Date ? raw : new Date(String(raw));
+  return Number.isNaN(date.getTime()) ? '' : date.toISOString();
+}
+
+/**
+ * PostgreSQL TIMESTAMP 파라미터 전달용 헬퍼 (빈 문자열 전달 시 타입 에러가 나지 않도록 null로 변환)
+ */
+function toPgTimestampOrNull(raw: unknown): string | null {
+  const iso = toOptionalIso(raw);
+  return iso || null;
+}
+
+/**
+ * 주문 배송 상태를 허용된 3단계('pending' | 'shipped' | 'canceled')로 정규화합니다.
+ */
+function normalizeShippingStatus(raw: unknown): ShippingStatus {
+  if (raw === 'shipped') return 'shipped';
+  if (raw === 'canceled') return 'canceled';
+  return 'pending';
+}
+
+/**
+ * 로컬 JSON 배송 주문 레코드를 PostgreSQL `mapPgRowToOrder`와 100% 동일한 스키마로 정규화합니다.
+ */
+function normalizeLocalOrder(order: ShippingOrderItem): ShippingOrderItem {
+  return {
+    ...order,
+    productId: Number.isFinite(Number(order.productId)) ? Number(order.productId) : 0,
+    productCode: String(order.productCode || ''),
+    productName: String(order.productName || ''),
+    thumbnailUrl: String(order.thumbnailUrl || ''),
+    salePlatform: String(order.salePlatform || '번개장터'),
+    soldPrice: Number.isFinite(Number(order.soldPrice)) ? Number(order.soldPrice) : 0,
+    buyerName: String(order.buyerName || ''),
+    buyerNickname: String(order.buyerNickname || ''),
+    buyerPhone: String(order.buyerPhone || ''),
+    buyerZonecode: String(order.buyerZonecode || ''),
+    buyerAddress: String(order.buyerAddress || ''),
+    buyerAddressDetail: String(order.buyerAddressDetail || ''),
+    buyerMemo: String(order.buyerMemo || ''),
+    courierProvider: (order.courierProvider as CourierProvider) || 'CJ',
+    trackingNumber: String(order.trackingNumber || ''),
+    shippingStatus: normalizeShippingStatus(order.shippingStatus),
+    soldAt: toOptionalIso(order.soldAt) || new Date().toISOString(),
+    shippedAt: toOptionalIso(order.shippedAt),
+    externalOrderId: String(order.externalOrderId || ''),
+    externalProductOrderId: String(order.externalProductOrderId || ''),
+    externalOrderStatus: String(order.externalOrderStatus || ''),
+    dispatchedToMarketAt: toOptionalIso(order.dispatchedToMarketAt),
+  };
+}
+
+/**
+ * `updateShippingOrder`의 상태 전이·타임스탬프 규칙을 PostgreSQL과 로컬 JSON이 단일 진실(SSOT)로 공유하기 위한 순수 병합기입니다.
+ * - 취소 상태('canceled')는 운송장 입력 여부와 무관하게 절대 발송완료로 덮어쓰지 않고 유지합니다.
+ * - `shippedAt`은 최종 상태가 'shipped'일 때만 보존/설정하고, pending/canceled이면 비웁니다.
+ */
+function applyShippingOrderPatch(
+  cur: ShippingOrderItem,
+  patch: Partial<ShippingOrderItem>
+): ShippingOrderItem {
+  const base = normalizeLocalOrder(cur);
+  const nextSoldPrice =
+    patch.soldPrice !== undefined && Number.isFinite(Number(patch.soldPrice))
+      ? Number(patch.soldPrice)
+      : base.soldPrice;
+
+  const next: ShippingOrderItem = {
+    ...base,
+    salePlatform:
+      patch.salePlatform !== undefined ? String(patch.salePlatform) : base.salePlatform,
+    soldPrice: nextSoldPrice,
+    buyerName: patch.buyerName !== undefined ? String(patch.buyerName) : base.buyerName,
+    buyerNickname:
+      patch.buyerNickname !== undefined ? String(patch.buyerNickname) : base.buyerNickname,
+    buyerPhone: patch.buyerPhone !== undefined ? String(patch.buyerPhone) : base.buyerPhone,
+    buyerZonecode:
+      patch.buyerZonecode !== undefined ? String(patch.buyerZonecode) : base.buyerZonecode,
+    buyerAddress:
+      patch.buyerAddress !== undefined ? String(patch.buyerAddress) : base.buyerAddress,
+    buyerAddressDetail:
+      patch.buyerAddressDetail !== undefined
+        ? String(patch.buyerAddressDetail)
+        : base.buyerAddressDetail,
+    buyerMemo: patch.buyerMemo !== undefined ? String(patch.buyerMemo) : base.buyerMemo,
+    courierProvider:
+      patch.courierProvider !== undefined
+        ? ((patch.courierProvider as CourierProvider) || 'CJ')
+        : base.courierProvider,
+    trackingNumber:
+      patch.trackingNumber !== undefined ? String(patch.trackingNumber) : base.trackingNumber,
+    shippingStatus:
+      patch.shippingStatus !== undefined
+        ? normalizeShippingStatus(patch.shippingStatus)
+        : base.shippingStatus,
+    externalOrderId:
+      patch.externalOrderId !== undefined
+        ? String(patch.externalOrderId || '').trim().slice(0, 80)
+        : base.externalOrderId || '',
+    externalProductOrderId:
+      patch.externalProductOrderId !== undefined
+        ? String(patch.externalProductOrderId || '').trim().slice(0, 80)
+        : base.externalProductOrderId || '',
+    externalOrderStatus:
+      patch.externalOrderStatus !== undefined
+        ? String(patch.externalOrderStatus || '').trim().slice(0, 40)
+        : base.externalOrderStatus || '',
+    dispatchedToMarketAt:
+      patch.dispatchedToMarketAt !== undefined
+        ? toOptionalIso(patch.dispatchedToMarketAt)
+        : toOptionalIso(base.dispatchedToMarketAt),
+  };
+
+  if (
+    next.shippingStatus !== 'canceled' &&
+    patch.trackingNumber !== undefined &&
+    String(patch.trackingNumber).trim() &&
+    !patch.shippingStatus
+  ) {
+    next.shippingStatus = 'shipped';
+  }
+
+  next.shippedAt =
+    next.shippingStatus === 'shipped'
+      ? toOptionalIso(patch.shippedAt !== undefined ? patch.shippedAt : base.shippedAt) ||
+        new Date().toISOString()
+      : '';
+
+  return next;
+}
+
+/**
+ * 외부 오픈마켓 주문 동기화 시 기존 배송 주문과 안전하게 병합합니다.
+ * - 사용자가 수동 입력한 운송장(`trackingNumber`)이 이미 있는데 신규 수집값에 운송장이 비어 있으면
+ *   기존 `trackingNumber`, `courierProvider`, `dispatchedToMarketAt`(및 발송완료 상태)을 절대 지우지 않고 보존합니다.
+ * - 단, 외부 주문이 취소(`canceled`)로 내려오면 반드시 `canceled`로 갱신합니다.
+ * - 기존 `productId > 0`인데 신규 `input.productId === 0`이면 기존 내부 상품 연결(`productId`)을 보존합니다.
+ */
+function mergeExternalShippingOrder(
+  cur: ShippingOrderItem,
+  input: UpsertExternalShippingOrderInput
+): ShippingOrderItem {
+  const base = normalizeLocalOrder(cur);
+  const inProductId = Number.isFinite(Number(input.productId)) ? Math.max(0, Number(input.productId)) : 0;
+  const nextProductId = inProductId > 0 ? inProductId : base.productId > 0 ? base.productId : 0;
+
+  const curTracking = String(base.trackingNumber || '').trim();
+  const inTracking = String(input.trackingNumber || '').trim();
+  const preserveExistingTracking = Boolean(curTracking && !inTracking);
+
+  const nextTrackingNumber = preserveExistingTracking ? curTracking : inTracking || curTracking;
+  const nextCourierProvider: CourierProvider = preserveExistingTracking
+    ? base.courierProvider
+    : ((input.courierProvider as CourierProvider) || base.courierProvider || 'CJ');
+  const nextDispatchedToMarketAt = preserveExistingTracking
+    ? toOptionalIso(base.dispatchedToMarketAt) || toOptionalIso(input.dispatchedToMarketAt)
+    : toOptionalIso(input.dispatchedToMarketAt) || toOptionalIso(base.dispatchedToMarketAt);
+
+  const inStatus = normalizeShippingStatus(input.shippingStatus);
+  const nextShippingStatus: ShippingStatus =
+    inStatus === 'canceled'
+      ? 'canceled'
+      : inStatus === 'shipped'
+        ? 'shipped'
+        : preserveExistingTracking && base.shippingStatus === 'shipped'
+          ? 'shipped'
+          : inStatus;
+
+  const nextShippedAt =
+    nextShippingStatus === 'shipped'
+      ? toOptionalIso(input.shippedAt) || toOptionalIso(base.shippedAt) || new Date().toISOString()
+      : '';
+
+  const inAddress = String(input.buyerAddress || '').trim();
+  const inAddressDetail = String(input.buyerAddressDetail || '').trim();
+  const nextAddressDetail =
+    inAddressDetail || (inAddress && inAddress !== base.buyerAddress ? '' : base.buyerAddressDetail);
+
+  const inSoldPrice = Number(input.soldPrice);
+
+  return {
+    ...base,
+    productId: nextProductId,
+    productCode: String(input.productCode || '').trim().slice(0, 80) || base.productCode,
+    productName: String(input.productName || '').trim() || base.productName,
+    thumbnailUrl: String(input.thumbnailUrl || '').trim() || base.thumbnailUrl,
+    salePlatform: String(input.salePlatform || '').trim() || base.salePlatform || '스마트스토어',
+    soldPrice: Number.isFinite(inSoldPrice) && inSoldPrice > 0 ? inSoldPrice : base.soldPrice,
+    buyerName: String(input.buyerName || '').trim() || base.buyerName,
+    buyerNickname: String(input.buyerNickname || '').trim() || base.buyerNickname,
+    buyerPhone: String(input.buyerPhone || '').trim() || base.buyerPhone,
+    buyerZonecode: String(input.buyerZonecode || '').trim() || base.buyerZonecode,
+    buyerAddress: inAddress || base.buyerAddress,
+    buyerAddressDetail: nextAddressDetail,
+    buyerMemo: String(input.buyerMemo || '').trim() || base.buyerMemo,
+    courierProvider: nextCourierProvider,
+    trackingNumber: nextTrackingNumber,
+    shippingStatus: nextShippingStatus,
+    soldAt: toOptionalIso(input.soldAt) || base.soldAt || new Date().toISOString(),
+    shippedAt: nextShippedAt,
+    externalOrderId:
+      String(input.externalOrderId || '').trim().slice(0, 80) || base.externalOrderId || '',
+    externalProductOrderId:
+      String(input.externalProductOrderId || '').trim().slice(0, 80) ||
+      base.externalProductOrderId ||
+      '',
+    externalOrderStatus:
+      String(input.externalOrderStatus || '').trim().slice(0, 40) ||
+      base.externalOrderStatus ||
+      '',
+    dispatchedToMarketAt: nextDispatchedToMarketAt,
+  };
+}
+
+/**
+ * 신규 외부 오픈마켓 배송 주문 레코드 초안을 생성합니다. (id 제외)
+ */
+function buildNewExternalShippingOrder(
+  userId: number,
+  input: UpsertExternalShippingOrderInput
+): Omit<ShippingOrderItem, 'id'> {
+  const shippingStatus = normalizeShippingStatus(input.shippingStatus);
+  const soldPrice = Number(input.soldPrice);
+  const productId = Number(input.productId);
+  return {
+    userId,
+    productId: Number.isFinite(productId) && productId > 0 ? Math.floor(productId) : 0,
+    productCode: String(input.productCode || '').trim().slice(0, 80),
+    productName: String(input.productName || '').trim(),
+    thumbnailUrl: String(input.thumbnailUrl || '').trim(),
+    salePlatform: String(input.salePlatform || '').trim() || '스마트스토어',
+    soldPrice: Number.isFinite(soldPrice) ? soldPrice : 0,
+    buyerName: String(input.buyerName || '').trim(),
+    buyerNickname: String(input.buyerNickname || '').trim(),
+    buyerPhone: String(input.buyerPhone || '').trim(),
+    buyerZonecode: String(input.buyerZonecode || '').trim(),
+    buyerAddress: String(input.buyerAddress || '').trim(),
+    buyerAddressDetail: String(input.buyerAddressDetail || '').trim(),
+    buyerMemo: String(input.buyerMemo || '').trim(),
+    courierProvider: (input.courierProvider as CourierProvider) || 'CJ',
+    trackingNumber: String(input.trackingNumber || '').trim(),
+    shippingStatus,
+    soldAt: toOptionalIso(input.soldAt) || new Date().toISOString(),
+    shippedAt:
+      shippingStatus === 'shipped'
+        ? toOptionalIso(input.shippedAt) || new Date().toISOString()
+        : '',
+    externalOrderId: String(input.externalOrderId || '').trim().slice(0, 80),
+    externalProductOrderId: String(input.externalProductOrderId || '').trim().slice(0, 80),
+    externalOrderStatus: String(input.externalOrderStatus || '').trim().slice(0, 40),
+    dispatchedToMarketAt: toOptionalIso(input.dispatchedToMarketAt),
+  };
+}
+
+/**
+ * 스마트스토어 3분 주기 주문 자동 수집 대상 연동인지 판별합니다. (PG·로컬 JSON 공통 기준)
+ */
+function isSmartStoreAutoSyncEligible(conn: PlatformConnectionConfig): boolean {
+  if (conn.platform !== 'naver_smartstore') return false;
+  if (!conn.isEnabled) return false;
+  const creds = conn.credentials || {};
+  const clientId = String(creds.clientId || '').trim();
+  const clientSecretEnc = String(creds.clientSecretEnc || '').trim();
+  if (!clientId || !clientSecretEnc) return false;
+  if (creds.autoSyncOrders === false) return false;
+  return true;
+}
+
 function mapPgRowToOrder(row: any): ShippingOrderItem {
   return {
     id: Number(row.id),
@@ -955,11 +1263,15 @@ function mapPgRowToOrder(row: any): ShippingOrderItem {
     buyerAddress: String(row.buyer_address || ''),
     buyerAddressDetail: String(row.buyer_address_detail || ''),
     buyerMemo: String(row.buyer_memo || ''),
-    courierProvider: (row.courier_provider as any) || 'CJ',
+    courierProvider: (row.courier_provider as CourierProvider) || 'CJ',
     trackingNumber: String(row.tracking_number || ''),
-    shippingStatus: row.shipping_status === 'shipped' ? 'shipped' : 'pending',
-    soldAt: row.sold_at ? new Date(row.sold_at).toISOString() : new Date().toISOString(),
-    shippedAt: row.shipped_at ? new Date(row.shipped_at).toISOString() : '',
+    shippingStatus: normalizeShippingStatus(row.shipping_status),
+    soldAt: toOptionalIso(row.sold_at) || new Date().toISOString(),
+    shippedAt: toOptionalIso(row.shipped_at),
+    externalOrderId: String(row.external_order_id || ''),
+    externalProductOrderId: String(row.external_product_order_id || ''),
+    externalOrderStatus: String(row.external_order_status || ''),
+    dispatchedToMarketAt: toOptionalIso(row.dispatched_to_market_at),
   };
 }
 
@@ -3418,7 +3730,7 @@ export const dbStore = {
       existing.thumbnailUrl = product.thumbnailUrl;
       existing.soldPrice = product.salePrice;
       persistLocalDb();
-      return existing;
+      return normalizeLocalOrder(existing);
     }
     const created: ShippingOrderItem = {
       id: ++db.seq.order,
@@ -3441,10 +3753,14 @@ export const dbStore = {
       shippingStatus: 'pending',
       soldAt: new Date().toISOString(),
       shippedAt: '',
+      externalOrderId: '',
+      externalProductOrderId: '',
+      externalOrderStatus: '',
+      dispatchedToMarketAt: '',
     };
     db.orders.push(created);
     persistLocalDb();
-    return created;
+    return normalizeLocalOrder(created);
   },
 
   async listShippingOrders(userId: number): Promise<ShippingOrderItem[]> {
@@ -3458,7 +3774,25 @@ export const dbStore = {
     const db = ensureLocalDbLoaded();
     return db.orders
       .filter((o) => o.userId === userId)
-      .sort((a, b) => b.id - a.id);
+      .sort((a, b) => {
+        const timeDiff = new Date(b.soldAt || 0).getTime() - new Date(a.soldAt || 0).getTime();
+        if (Number.isFinite(timeDiff) && timeDiff !== 0) return timeDiff;
+        return b.id - a.id;
+      })
+      .map((o) => normalizeLocalOrder(o));
+  },
+
+  async getShippingOrderById(userId: number, orderId: number): Promise<ShippingOrderItem | null> {
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        'SELECT * FROM orders_shipping WHERE id = $1 AND user_id = $2 LIMIT 1',
+        [orderId, userId]
+      );
+      return res.rows[0] ? mapPgRowToOrder(res.rows[0]) : null;
+    }
+    const db = ensureLocalDbLoaded();
+    const found = db.orders.find((o) => o.id === orderId && o.userId === userId);
+    return found ? normalizeLocalOrder(found) : null;
   },
 
   async updateShippingOrder(
@@ -3473,21 +3807,15 @@ export const dbStore = {
       );
       if (!res.rows[0]) return null;
       const cur = mapPgRowToOrder(res.rows[0]);
-      const next = { ...cur, ...patch };
-      if (patch.trackingNumber !== undefined && patch.trackingNumber.trim() && !patch.shippingStatus) {
-        next.shippingStatus = 'shipped';
-      }
-      const shippedTs =
-        next.shippingStatus === 'shipped'
-          ? cur.shippedAt || new Date().toISOString()
-          : null;
+      const next = applyShippingOrderPatch(cur, patch);
       const upd = await queryPg(
         `UPDATE orders_shipping SET
            sale_platform = $1, sold_price = $2, buyer_name = $3, buyer_nickname = $4,
            buyer_phone = $5, buyer_zonecode = $6, buyer_address = $7, buyer_address_detail = $8,
            buyer_memo = $9, courier_provider = $10, tracking_number = $11, shipping_status = $12,
-           shipped_at = $13
-         WHERE id = $14 AND user_id = $15 RETURNING *`,
+           shipped_at = $13, external_order_id = $14, external_product_order_id = $15,
+           external_order_status = $16, dispatched_to_market_at = $17
+         WHERE id = $18 AND user_id = $19 RETURNING *`,
         [
           next.salePlatform,
           next.soldPrice,
@@ -3501,7 +3829,11 @@ export const dbStore = {
           next.courierProvider,
           next.trackingNumber,
           next.shippingStatus,
-          shippedTs,
+          toPgTimestampOrNull(next.shippedAt),
+          next.externalOrderId || '',
+          next.externalProductOrderId || '',
+          next.externalOrderStatus || '',
+          toPgTimestampOrNull(next.dispatchedToMarketAt),
           orderId,
           userId,
         ]
@@ -3512,15 +3844,213 @@ export const dbStore = {
     const db = ensureLocalDbLoaded();
     const target = db.orders.find((o) => o.id === orderId && o.userId === userId);
     if (!target) return null;
-    Object.assign(target, patch);
-    if (patch.trackingNumber !== undefined && patch.trackingNumber.trim() && !patch.shippingStatus) {
-      target.shippingStatus = 'shipped';
-    }
-    if (target.shippingStatus === 'shipped' && !target.shippedAt) {
-      target.shippedAt = new Date().toISOString();
-    }
+    const next = applyShippingOrderPatch(target, patch);
+    Object.assign(target, next);
     persistLocalDb();
-    return target;
+    return normalizeLocalOrder(target);
+  },
+
+  /**
+   * 외부 오픈마켓(네이버 스마트스토어 등) 주문을 멱등 업서트합니다. (PG + 로컬 JSON 100% 대칭)
+   * - 1순위: (userId, externalProductOrderId) 일치 행 병합 UPDATE
+   * - 2순위: productId > 0이고 (userId, productId) 일치 & externalProductOrderId가 빈 수동 주문 행 병합 UPDATE
+   * - 신규: 위 둘 다 없으면 INSERT (PG 동시 수집 경합 23505 발생 시 재조회 후 병합으로 복구)
+   */
+  async upsertExternalShippingOrder(
+    userId: number,
+    input: UpsertExternalShippingOrderInput
+  ): Promise<{ order: ShippingOrderItem; isNew: boolean }> {
+    const extPoid = String(input.externalProductOrderId || '').trim().slice(0, 80);
+
+    if (hasPostgresConfig) {
+      const updatePgRow = async (existingRow: any): Promise<{ order: ShippingOrderItem; isNew: boolean }> => {
+        const cur = mapPgRowToOrder(existingRow);
+        const merged = mergeExternalShippingOrder(cur, input);
+        const upd = await queryPg(
+          `UPDATE orders_shipping SET
+             product_id = $1,
+             product_code = $2,
+             product_name = $3,
+             thumbnail_url = $4,
+             sale_platform = $5,
+             sold_price = $6,
+             buyer_name = $7,
+             buyer_nickname = $8,
+             buyer_phone = $9,
+             buyer_zonecode = $10,
+             buyer_address = $11,
+             buyer_address_detail = $12,
+             buyer_memo = $13,
+             courier_provider = $14,
+             tracking_number = $15,
+             shipping_status = $16,
+             sold_at = $17,
+             shipped_at = $18,
+             external_order_id = $19,
+             external_product_order_id = $20,
+             external_order_status = $21,
+             dispatched_to_market_at = $22
+           WHERE id = $23 AND user_id = $24
+           RETURNING *`,
+          [
+            merged.productId,
+            merged.productCode,
+            merged.productName,
+            merged.thumbnailUrl,
+            merged.salePlatform,
+            merged.soldPrice,
+            merged.buyerName,
+            merged.buyerNickname,
+            merged.buyerPhone,
+            merged.buyerZonecode,
+            merged.buyerAddress,
+            merged.buyerAddressDetail,
+            merged.buyerMemo,
+            merged.courierProvider,
+            merged.trackingNumber,
+            merged.shippingStatus,
+            toPgTimestampOrNull(merged.soldAt) || new Date().toISOString(),
+            toPgTimestampOrNull(merged.shippedAt),
+            merged.externalOrderId || '',
+            merged.externalProductOrderId || '',
+            merged.externalOrderStatus || '',
+            toPgTimestampOrNull(merged.dispatchedToMarketAt),
+            cur.id,
+            userId,
+          ]
+        );
+        return { order: mapPgRowToOrder(upd.rows[0]), isNew: false };
+      };
+
+      // 1순위 매칭: (userId, externalProductOrderId)
+      if (extPoid) {
+        const byExtRes = await queryPg(
+          `SELECT * FROM orders_shipping
+            WHERE user_id = $1 AND external_product_order_id = $2
+            LIMIT 1`,
+          [userId, extPoid]
+        );
+        if (byExtRes.rows[0]) {
+          return updatePgRow(byExtRes.rows[0]);
+        }
+      }
+
+      // 2순위 매칭: (userId, productId) 중 아직 외부 주문번호가 묶이지 않은 기존 수동 주문
+      if (input.productId > 0) {
+        const byProdRes = await queryPg(
+          `SELECT * FROM orders_shipping
+            WHERE user_id = $1
+              AND product_id = $2
+              AND COALESCE(external_product_order_id, '') = ''
+            ORDER BY id DESC
+            LIMIT 1`,
+          [userId, input.productId]
+        );
+        if (byProdRes.rows[0]) {
+          return updatePgRow(byProdRes.rows[0]);
+        }
+      }
+
+      // 신규 생성 (부분 유니크 인덱스 동시 경합 23505 시 1순위 재조회 후 병합으로 안전 복구)
+      const createdData = buildNewExternalShippingOrder(userId, input);
+      try {
+        const ins = await queryPg(
+          `INSERT INTO orders_shipping (
+             user_id, product_id, product_code, product_name, thumbnail_url,
+             sale_platform, sold_price, buyer_name, buyer_nickname, buyer_phone,
+             buyer_zonecode, buyer_address, buyer_address_detail, buyer_memo,
+             courier_provider, tracking_number, shipping_status, sold_at, shipped_at,
+             external_order_id, external_product_order_id, external_order_status, dispatched_to_market_at
+           ) VALUES (
+             $1, $2, $3, $4, $5,
+             $6, $7, $8, $9, $10,
+             $11, $12, $13, $14,
+             $15, $16, $17, $18, $19,
+             $20, $21, $22, $23
+           )
+           RETURNING *`,
+          [
+            userId,
+            createdData.productId,
+            createdData.productCode,
+            createdData.productName,
+            createdData.thumbnailUrl,
+            createdData.salePlatform,
+            createdData.soldPrice,
+            createdData.buyerName,
+            createdData.buyerNickname,
+            createdData.buyerPhone,
+            createdData.buyerZonecode,
+            createdData.buyerAddress,
+            createdData.buyerAddressDetail,
+            createdData.buyerMemo,
+            createdData.courierProvider,
+            createdData.trackingNumber,
+            createdData.shippingStatus,
+            toPgTimestampOrNull(createdData.soldAt) || new Date().toISOString(),
+            toPgTimestampOrNull(createdData.shippedAt),
+            createdData.externalOrderId || '',
+            createdData.externalProductOrderId || '',
+            createdData.externalOrderStatus || '',
+            toPgTimestampOrNull(createdData.dispatchedToMarketAt),
+          ]
+        );
+        return { order: mapPgRowToOrder(ins.rows[0]), isNew: true };
+      } catch (err: any) {
+        if (err?.code === '23505' && extPoid) {
+          const retryRes = await queryPg(
+            `SELECT * FROM orders_shipping
+              WHERE user_id = $1 AND external_product_order_id = $2
+              LIMIT 1`,
+            [userId, extPoid]
+          );
+          if (retryRes.rows[0]) {
+            return updatePgRow(retryRes.rows[0]);
+          }
+        }
+        throw err;
+      }
+    }
+
+    // 로컬 JSON DB 브랜치
+    const db = ensureLocalDbLoaded();
+
+    // 1순위 매칭: (userId, externalProductOrderId)
+    let existing = extPoid
+      ? db.orders.find(
+          (o) =>
+            o.userId === userId && String(o.externalProductOrderId || '').trim() === extPoid
+        )
+      : undefined;
+
+    // 2순위 매칭: (userId, productId) 중 외부 주문번호가 비어 있는 최근 수동 주문
+    if (!existing && input.productId > 0) {
+      const candidates = db.orders.filter(
+        (o) =>
+          o.userId === userId &&
+          o.productId === input.productId &&
+          !String(o.externalProductOrderId || '').trim()
+      );
+      if (candidates.length > 0) {
+        candidates.sort((a, b) => b.id - a.id);
+        existing = candidates[0];
+      }
+    }
+
+    if (existing) {
+      const merged = mergeExternalShippingOrder(existing, input);
+      Object.assign(existing, merged);
+      persistLocalDb();
+      return { order: normalizeLocalOrder(existing), isNew: false };
+    }
+
+    const created: ShippingOrderItem = {
+      id: ++db.seq.order,
+      ...buildNewExternalShippingOrder(userId, input),
+    };
+    db.orders.push(created);
+    persistLocalDb();
+    return { order: normalizeLocalOrder(created), isNew: true };
   },
 
   async removeShippingOrderByProduct(userId: number, productId: number): Promise<void> {
@@ -3952,6 +4482,60 @@ export const dbStore = {
     else db.platformConnections.push(entry);
     persistLocalDb();
     return config;
+  },
+
+  /**
+   * 네이버 스마트스토어 3분 주기 주문·배송지 자동 수집 대상 회원 목록을 반환합니다. (PG + 로컬 JSON 100% 대칭)
+   * - `platform === 'naver_smartstore'`, `isEnabled === true`, `clientId`·`clientSecretEnc` 모두 존재, `autoSyncOrders !== false`
+   */
+  async listSmartStoreAutoSyncTargets(): Promise<
+    Array<{ userId: number; connection: PlatformConnectionConfig }>
+  > {
+    if (hasPostgresConfig) {
+      const res = await queryPg(
+        `SELECT user_id, platform, is_enabled, status, credentials_json, last_synced_at
+           FROM platform_connections
+          WHERE platform = 'naver_smartstore' AND is_enabled = true
+          ORDER BY user_id ASC`
+      );
+      const targets: Array<{ userId: number; connection: PlatformConnectionConfig }> = [];
+      for (const r of res.rows) {
+        let creds: PlatformConnectionConfig['credentials'] = {};
+        try {
+          const parsed = JSON.parse(String(r.credentials_json || '{}'));
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            creds = parsed;
+          }
+        } catch {
+          creds = {};
+        }
+        const connection: PlatformConnectionConfig = {
+          platform: 'naver_smartstore',
+          isEnabled: Boolean(r.is_enabled),
+          status: (r.status as PlatformConnectionConfig['status']) || 'ready_for_api',
+          credentials: creds,
+          lastSyncedAt: toOptionalIso(r.last_synced_at) || undefined,
+        };
+        if (isSmartStoreAutoSyncEligible(connection)) {
+          targets.push({ userId: Number(r.user_id), connection });
+        }
+      }
+      return targets;
+    }
+
+    const db = ensureLocalDbLoaded();
+    const targets: Array<{ userId: number; connection: PlatformConnectionConfig }> = [];
+    for (const item of db.platformConnections) {
+      const { userId, ...rest } = item;
+      const connection: PlatformConnectionConfig = {
+        ...rest,
+        credentials: { ...(rest.credentials || {}) },
+      };
+      if (isSmartStoreAutoSyncEligible(connection)) {
+        targets.push({ userId: Number(userId), connection });
+      }
+    }
+    return targets.sort((a, b) => a.userId - b.userId);
   },
 
   // ==================== APP SETTINGS ====================

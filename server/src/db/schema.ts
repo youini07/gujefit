@@ -177,7 +177,11 @@ export async function initPostgresSchema(): Promise<void> {
       tracking_number VARCHAR(80) DEFAULT '',
       shipping_status VARCHAR(20) DEFAULT 'pending',
       sold_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      shipped_at TIMESTAMP
+      shipped_at TIMESTAMP,
+      external_order_id VARCHAR(80) DEFAULT '',
+      external_product_order_id VARCHAR(80) DEFAULT '',
+      external_order_status VARCHAR(40) DEFAULT '',
+      dispatched_to_market_at TIMESTAMP
     );
 
     CREATE INDEX IF NOT EXISTS idx_orders_shipping_user ON orders_shipping(user_id, sold_at DESC);
@@ -374,6 +378,21 @@ export async function initPostgresSchema(): Promise<void> {
 
   await queryPg(
     `CREATE INDEX IF NOT EXISTS idx_ai_model_archives_preset ON ai_model_archives(preset_status, is_public);`
+  ).catch(() => {});
+
+  // 네이버 스마트스토어 등 외부 오픈마켓 양방향 주문·발송 연동 컬럼 및 중복 수집 방지 부분 유니크 인덱스 무중단 마이그레이션
+  // - 기존 운영 DB에 신규 컬럼이 먼저 추가된 뒤 인덱스를 생성해야 초기 CREATE TABLE 스킵 시에도 오류 없이 적용됩니다.
+  await queryPg(
+    `ALTER TABLE orders_shipping
+       ADD COLUMN IF NOT EXISTS external_order_id VARCHAR(80) DEFAULT '',
+       ADD COLUMN IF NOT EXISTS external_product_order_id VARCHAR(80) DEFAULT '',
+       ADD COLUMN IF NOT EXISTS external_order_status VARCHAR(40) DEFAULT '',
+       ADD COLUMN IF NOT EXISTS dispatched_to_market_at TIMESTAMP;`
+  ).catch(() => {});
+  await queryPg(
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_shipping_user_ext_poid
+       ON orders_shipping(user_id, external_product_order_id)
+       WHERE external_product_order_id <> '';`
   ).catch(() => {});
 
   // 보호된 슈퍼관리자 아이디(youini07 등) 및 대표님 카카오 통합 계정(kakao_id = '5126425441')이
