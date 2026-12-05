@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search, FileSpreadsheet, Trash2,
-  RotateCcw, Plus, LayoutGrid, List, FolderOpen, Package, Image as ImageIcon,
+  RotateCcw, Plus, List, FolderOpen, Package, Image as ImageIcon,
   ChevronDown, ChevronUp, X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
@@ -9,21 +9,19 @@ import { launchPcHelperSync, warmPcHelperPairToken } from '../lib/pcHelperLaunch
 import type {
   AutoUploadBatchAction, AutoUploadMarket, FruitsUploadMode, PcHelperJob, PcHelperStatusResponse, ProductItem, ProductStatus,
 } from '../../shared/types';
-import { AnalysisStudioView } from '../components/AnalysisStudioView';
 import { DirectoryView, type DirectoryUploadScope } from '../components/directory/DirectoryView';
 import { PcHelperLaunchModal } from '../components/PcHelperLaunchModal';
 import { ProductImagesGalleryModal } from '../components/ProductImagesGalleryModal';
 import { ProductTableView } from '../components/ProductTableView';
 import { SoldCleanupModal } from '../components/SoldCleanupModal';
 import { WorkspaceExcelExportModal } from '../components/WorkspaceExcelExportModal';
-import { UniversalQuickUploadModal } from '../mobile/UniversalQuickUploadModal';
 import {
   CHANNEL_ACTION_LABELS, isProductRegisteredOnChannel, WORKSPACE_CHANNELS,
   WorkspaceChannelBar, type WorkspaceChannelKey,
 } from '../components/WorkspaceChannelBar';
 import { useToast } from '../components/ToastContext';
 
-export type ProductViewMode = 'table' | 'studio' | 'directory';
+export type ProductViewMode = 'table' | 'directory';
 
 type UploadFilterKey = 'all' | 'none' | 'uploaded' | 'partial';
 
@@ -36,7 +34,6 @@ function countRegisteredChannels(p: ProductItem): number {
 
 interface ProductListPageProps {
   products: ProductItem[];
-  analyzingCount: number;
   viewMode: ProductViewMode;
   onChangeViewMode: (mode: ProductViewMode) => void;
   onRefresh: () => void;
@@ -47,7 +44,7 @@ interface ProductListPageProps {
 }
 
 export function ProductListPage({
-  products, analyzingCount, viewMode, onChangeViewMode, onRefresh,
+  products, viewMode, onChangeViewMode, onRefresh,
   onOpenUploadModal, onEditProduct, onFittingProduct, onNavigateSettings,
 }: ProductListPageProps) {
   const toast = useToast();
@@ -62,7 +59,6 @@ export function ProductListPage({
   const [fruitsMode, setFruitsMode] = useState<FruitsUploadMode>('web');
   const [busyChannel, setBusyChannel] = useState<string | null>(null);
   const [galleryProduct, setGalleryProduct] = useState<ProductItem | null>(null);
-  const [quickSaveProduct, setQuickSaveProduct] = useState<ProductItem | null>(null);
   const [soldModalState, setSoldModalState] = useState<{ product: ProductItem; cleanupOnly: boolean } | null>(null);
   const [pendingHelperAction, setPendingHelperAction] = useState<{
     channels: WorkspaceChannelKey[];
@@ -478,15 +474,32 @@ export function ProductListPage({
         </div>
 
         <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 w-full sm:w-auto shrink-0">
-          <div className="grid grid-cols-3 sm:inline-flex h-9 lg:h-8 w-full sm:w-auto items-center rounded-xl lg:rounded-lg border border-slate-200 bg-slate-100 p-0.5 shrink-0">
-            <button type="button" onClick={() => onChangeViewMode('table')} className={`h-full px-2 sm:px-2.5 rounded-lg lg:rounded-md text-xs font-extrabold inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap min-w-0 transition cursor-pointer ${viewMode === 'table' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}>
-              <List className="w-3.5 h-3.5 shrink-0" /><span className="xl:hidden">테이블</span><span className="hidden xl:inline">테이블 뷰</span>
+          <div className="grid grid-cols-2 sm:inline-flex h-9 lg:h-8 w-full sm:w-auto items-center rounded-xl lg:rounded-lg border border-slate-200 bg-slate-100 p-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => onChangeViewMode('table')}
+              className={`h-full px-2.5 rounded-lg lg:rounded-md text-xs font-extrabold inline-flex items-center justify-center gap-1.5 whitespace-nowrap min-w-0 transition cursor-pointer ${
+                viewMode === 'table'
+                  ? 'bg-white text-slate-900 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <List className="w-3.5 h-3.5 shrink-0" />
+              <span className="xl:hidden">테이블</span>
+              <span className="hidden xl:inline">테이블 뷰</span>
             </button>
-            <button type="button" onClick={() => onChangeViewMode('studio')} className={`h-full px-2 sm:px-2.5 rounded-lg lg:rounded-md text-xs font-extrabold inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap min-w-0 transition cursor-pointer ${viewMode === 'studio' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}>
-              <LayoutGrid className="w-3.5 h-3.5 shrink-0" /><span className="xl:hidden">스튜디오</span><span className="hidden xl:inline">스튜디오 뷰</span>
-            </button>
-            <button type="button" onClick={() => onChangeViewMode('directory')} className={`h-full px-2 sm:px-2.5 rounded-lg lg:rounded-md text-xs font-extrabold inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap min-w-0 transition cursor-pointer ${viewMode === 'directory' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}>
-              <FolderOpen className="w-3.5 h-3.5 shrink-0" /><span className="xl:hidden">디렉토리</span><span className="hidden xl:inline">디렉토리 뷰</span>
+            <button
+              type="button"
+              onClick={() => onChangeViewMode('directory')}
+              className={`h-full px-2.5 rounded-lg lg:rounded-md text-xs font-extrabold inline-flex items-center justify-center gap-1.5 whitespace-nowrap min-w-0 transition cursor-pointer ${
+                viewMode === 'directory'
+                  ? 'bg-white text-slate-900 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+              <span className="xl:hidden">디렉토리</span>
+              <span className="hidden xl:inline">디렉토리 뷰</span>
             </button>
           </div>
 
@@ -733,22 +746,6 @@ export function ProductListPage({
             </div>
           </div>
         )
-      ) : viewMode === 'studio' ? (
-        <AnalysisStudioView
-          products={filtered}
-          analyzingCount={analyzingCount}
-          selectedIds={selectedIds}
-          onToggleSelect={toggleSelect}
-          onToggleSelectAll={toggleSelectAll}
-          onRefresh={onRefresh}
-          onOpenGallery={(p) => setGalleryProduct(p)}
-          onOpenFitting={onFittingProduct}
-          onOpenMobileQuickSave={(p) => setQuickSaveProduct(p)}
-          onTrySampleUpload={() => onOpenUploadModal('sample')}
-          onRunChannelAction={handleSingleChannelAction}
-          onRequestMarkSold={handleRequestMarkSold}
-          busyChannel={busyChannel}
-        />
       ) : (
         <ProductTableView
           products={filtered}
@@ -770,11 +767,6 @@ export function ProductListPage({
         product={galleryProduct ? products.find((p) => p.id === galleryProduct.id) || galleryProduct : null}
         onClose={() => setGalleryProduct(null)}
         onUpdated={() => onRefresh()}
-      />
-
-      <UniversalQuickUploadModal
-        product={quickSaveProduct ? products.find((p) => p.id === quickSaveProduct.id) || quickSaveProduct : null}
-        onClose={() => setQuickSaveProduct(null)}
       />
 
       <SoldCleanupModal

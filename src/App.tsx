@@ -23,6 +23,7 @@ import { ProductEditDrawer } from './components/ProductEditDrawer';
 import { AiFittingModal } from './components/AiFittingModal';
 import { QrPairingModal } from './components/QrPairingModal';
 import { MobileApp } from './mobile/MobileApp';
+import { UniversalQuickUploadModal } from './mobile/UniversalQuickUploadModal';
 
 function RootController() {
   const location = useLocation();
@@ -46,6 +47,7 @@ function RootController() {
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<ProductItem | null>(null);
   const [fittingProduct, setFittingProduct] = useState<ProductItem | null>(null);
+  const [quickSaveProduct, setQuickSaveProduct] = useState<ProductItem | null>(null);
 
   const lastCatalogTsRef = useRef<number>(0);
   const loadInFlightRef = useRef<Promise<void> | null>(null);
@@ -366,7 +368,6 @@ function RootController() {
               {activeMenu === 'products' && (
                 <ProductListPage
                   products={products}
-                  analyzingCount={analyzingCount}
                   viewMode={productViewMode}
                   onChangeViewMode={setProductViewMode}
                   onRefresh={() => void loadFullData()}
@@ -406,26 +407,35 @@ function RootController() {
               onClose={() => setUploadModalOpen(false)}
               onUploaded={(createdCount = 1) => {
                 setActiveMenu('products');
-                setProductViewMode((prev) => (prev === 'directory' ? 'directory' : 'studio'));
+                setProductViewMode((prev) => (prev === 'directory' ? 'directory' : 'table'));
                 setAnalyzingCount((prev) => Math.max(prev, createdCount));
                 void loadFullData();
               }}
             />
 
             <ProductEditDrawer
-              product={editingProduct}
+              product={editingProduct ? products.find((p) => p.id === editingProduct.id) || editingProduct : null}
               onClose={() => setEditingProduct(null)}
-              onSaved={() => void loadFullData()}
+              onSaved={(updated) => {
+                setProducts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+                void loadFullData();
+              }}
               onOpenFitting={(p) => {
                 setEditingProduct(null);
                 setFittingProduct(p);
               }}
+              onOpenQuickSave={(p) => setQuickSaveProduct(p)}
             />
 
             <AiFittingModal
               product={fittingProduct ? products.find((p) => p.id === fittingProduct.id) || fittingProduct : null}
               onClose={() => setFittingProduct(null)}
               onApplied={() => void loadFullData()}
+            />
+
+            <UniversalQuickUploadModal
+              product={quickSaveProduct ? products.find((p) => p.id === quickSaveProduct.id) || quickSaveProduct : null}
+              onClose={() => setQuickSaveProduct(null)}
             />
 
             <QrPairingModal isOpen={qrModalOpen} onClose={() => setQrModalOpen(false)} />

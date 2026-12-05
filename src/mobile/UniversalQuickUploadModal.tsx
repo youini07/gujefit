@@ -323,7 +323,7 @@ export function UniversalQuickUploadModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-[60] bg-slate-950/75 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={function (e) {
         if (e.target === e.currentTarget) onClose();
       }}
