@@ -1,8 +1,20 @@
-import { Router } from 'express';
+import { Router, type NextFunction, type Response } from 'express';
+import multer from 'multer';
 import * as XLSX from 'xlsx';
 import { dbStore } from '../db/store.js';
 import { requireAuth, type AuthenticatedRequest } from '../middleware/authMiddleware.js';
-import { COURIER_NAMES, generateCourierSheetRows } from '../../../shared/courierFormats.js';
+import {
+  COURIER_NAMES,
+  bundleOrdersForCourier,
+  generateCourierSheetRows,
+  getCourierExportFileName,
+  mapBundledRowToCustomCourierHeader,
+} from '../../../shared/courierFormats.js';
+import {
+  computeSalesAnalytics,
+  toKstDateKey,
+  type SalesMarketKey,
+} from '../../../shared/salesStats.js';
 import {
   dispatchSmartStoreOrder,
   syncSmartStoreOrdersForUser,
@@ -10,10 +22,172 @@ import {
 import type {
   CourierProvider,
   CustomerRecord,
+  ProductItem,
   ShippingOrderItem,
 } from '../../../shared/types.js';
 
 export const shippingRouter = Router();
+
+// 사장님 자체 택배 양식(.xlsx/.xls) 업로드용 메모리 업로더 (최대 10MB)
+const uploadCourierTemplate = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const lowerName = String(file.originalname || '').toLowerCase();
+    if (lowerName.endsWith('.xlsx') || lowerName.endsWith('.xls')) {
+      cb(null, true);
+      return;
+    }
+    cb(new Error('택배 양식 파일은 .xlsx 또는 .xls 형식만 업로드할 수 있습니다.'));
+  },
+});
+
+const COURIER_HEADER_KEYWORD_REGEX =
+  /보내는|송하인|발송인|받는분|받는사람|수취인|수하인|수령인|성명|전화|핸드폰|휴대|연락처|우편|주소|품명|품목|상품명|수량|박스|운임|배송비|주문번호|메세지|메시지|요청|비고/;
+
+const VALID_SALES_MARKET_KEYS: ReadonlySet<string> = new Set([
+  'all',
+  'gujero',
+  'smartstore',
+  'bunjang',
+  'joongna',
+  'fruits',
+  'charan',
+  'cafe24',
+  'daangn',
+  'instagram',
+  'other',
+]);
+
+function handleCourierTemplateUpload(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): void {
+  uploadCourierTemplate.single('templateFile')(req, res, (err: any) => {
+    if (err) {
+      res.status(400).json({
+        success: false,
+        error: err?.message || '택배 양식 파일 업로드에 실패했습니다.',
+      });
+      return;
+    }
+    next();
+  });
+}
+
+function getKstDateStamp(): string {
+  const kst = toKstDateKey(new Date());
+  return (kst || new Date().toISOString().slice(0, 10)).replace(/-/g, '');
+}
+
+function setExcelDownloadHeaders(res: Response, fileName: string): void {
+  res.setHeader(
+    'Content-Type',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  );
+  // 인터넷우체국 등 영문 ASCII 파일명은 표준 filename과 filename*를 함께 제공해 호환성을 보장합니다.
+  const isAscii = /^[\x20-\x7E]+$/.test(fileName);
+  res.setHeader(
+    'Content-Disposition',
+    isAscii
+      ? `attachment; filename="${fileName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`
+      : `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`
+  );
+}
+
+function parseOptionalIdArrayField(
+  raw: unknown,
+  fieldLabel: string
+): { ok: true; ids: number[] } | { ok: false; error: string } {
+  if (raw === undefined || raw === null || raw === '') {
+    return { ok: true, ids: [] };
+  }
+  let parsed: unknown = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return { ok: true, ids: [] };
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return { ok: false, error: `${fieldLabel} 형식이 올바르지 않습니다.` };
+    }
+  }
+  if (!Array.isArray(parsed)) {
+    return { ok: false, error: `${fieldLabel}은(는) 배열 형식이어야 합니다.` };
+  }
+  const ids = parsed
+    .map((n) => Number(n))
+    .filter((n) => Number.isInteger(n) && n > 0);
+  return { ok: true, ids };
+}
+
+async function resolveCourierTargetOrders(params: {
+  userId: number;
+  provider: CourierProvider;
+  orderIds: number[];
+  customerIds: number[];
+}): Promise<ShippingOrderItem[]> {
+  if (params.customerIds.length > 0) {
+    const customerIdSet = new Set(params.customerIds);
+    const allCustomers = await dbStore.listCustomers(params.userId);
+    return allCustomers
+      .filter((c) => customerIdSet.has(c.id))
+      .map((c) => ({
+        id: c.id,
+        userId: params.userId,
+        productId: 0,
+        productCode: '고객발송',
+        productName: '빈티지 의류',
+        thumbnailUrl: '',
+        salePlatform: '고객주소록',
+        soldPrice: 0,
+        buyerName: c.realName || c.nickname,
+        buyerNickname: c.nickname,
+        buyerPhone: c.phone,
+        buyerZonecode: c.zonecode,
+        buyerAddress: c.address,
+        buyerAddressDetail: c.addressDetail,
+        buyerMemo: c.memo,
+        courierProvider: params.provider,
+        trackingNumber: '',
+        shippingStatus: 'pending',
+        soldAt: c.updatedAt || c.createdAt,
+        shippedAt: '',
+      }));
+  }
+
+  const allOrders = await dbStore.listShippingOrders(params.userId);
+  const selectedOrders =
+    params.orderIds.length > 0
+      ? allOrders.filter((o) => params.orderIds.includes(o.id))
+      : allOrders;
+  // 취소·반품 주문이 택배 엑셀에 섞여 오발송되지 않도록 항상 필터링 제외합니다.
+  return selectedOrders.filter((o) => o.shippingStatus !== 'canceled');
+}
+
+function detectCourierTemplateHeaderRowIndex(aoa: unknown[][]): number {
+  let bestRowIdx = 0;
+  let bestScore = 0;
+  const maxScanRows = Math.min(5, aoa.length);
+  for (let r = 0; r < maxScanRows; r++) {
+    const row = Array.isArray(aoa[r]) ? aoa[r] : [];
+    const score = row.filter((cell) =>
+      COURIER_HEADER_KEYWORD_REGEX.test(String(cell ?? '').trim())
+    ).length;
+    if (score >= 2 && score > bestScore) {
+      bestScore = score;
+      bestRowIdx = r;
+    }
+  }
+  return bestRowIdx;
+}
+
+function formatShippingStatusKorean(status: ShippingOrderItem['shippingStatus']): string {
+  if (status === 'shipped') return '발송완료';
+  if (status === 'canceled') return '취소·환불';
+  return '발송대기';
+}
 
 // ==================== 클라우드 고객 주소록 CRUD ====================
 
@@ -408,7 +582,80 @@ shippingRouter.put('/orders/:id', requireAuth, async (req: AuthenticatedRequest,
   }
 });
 
-// 5대 택배사(CJ · 한진 · 롯데 · 우체국 · 로젠) 대량등록 엑셀(.xlsx) 다운로드
+// 판매완료 주문 취소·환불 처리 (+ 다른 유효 주문이 없을 때 연결 상품만 로컬 판매중 상태로 복귀)
+// - 주문 레코드는 삭제하지 않고 `shippingStatus: 'canceled'`로 보존해 매출/환불 이력 무결성을 유지합니다.
+// - 외부 오픈마켓 자동 재업로드는 의도치 않은 오등록을 막기 위해 절대 자동 실행하지 않습니다.
+shippingRouter.post(
+  '/orders/:id/cancel-refund',
+  requireAuth,
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const userId = req.authUser!.userId;
+      const orderId = Number(req.params.id);
+      if (!Number.isInteger(orderId) || orderId <= 0) {
+        res.status(400).json({ success: false, error: '유효하지 않은 주문 ID입니다.' });
+        return;
+      }
+
+      const order = await dbStore.getShippingOrderById(userId, orderId);
+      if (!order) {
+        res.status(404).json({ success: false, error: '주문 내역을 찾을 수 없습니다.' });
+        return;
+      }
+
+      if (order.shippingStatus === 'canceled') {
+        res.status(400).json({
+          success: false,
+          error: '이미 취소·환불 처리된 주문입니다.',
+        });
+        return;
+      }
+
+      const canceledOrder = await dbStore.updateShippingOrder(userId, orderId, {
+        shippingStatus: 'canceled',
+        externalOrderStatus: order.externalOrderStatus || 'MANUAL_CANCELED',
+      });
+
+      let restoredProduct: ProductItem | null = null;
+      if (order.productId > 0) {
+        const allOrders = await dbStore.listShippingOrders(userId);
+        const hasOtherActiveOrder = allOrders.some(
+          (o) =>
+            o.id !== orderId &&
+            o.productId === order.productId &&
+            o.shippingStatus !== 'canceled'
+        );
+
+        if (!hasOtherActiveOrder) {
+          const linkedProduct = await dbStore.getProductById(userId, order.productId);
+          if (linkedProduct && linkedProduct.status === 'sold') {
+            restoredProduct = await dbStore.updateProduct(userId, order.productId, {
+              status: 'onsale',
+            });
+          }
+        }
+      }
+
+      const message = restoredProduct
+        ? '주문이 취소·환불 처리되었으며, 연결 상품이 판매중 상태로 복귀되었습니다. (외부 마켓 재등록은 상품 목록에서 직접 진행해 주세요.)'
+        : '주문이 취소·환불 처리되었습니다.';
+
+      res.json({
+        success: true,
+        order: canceledOrder || order,
+        restoredProduct,
+        message,
+      });
+    } catch (err: any) {
+      res.status(500).json({
+        success: false,
+        error: err?.message || '주문 취소·환불 처리 실패',
+      });
+    }
+  }
+);
+
+// 5대 택배사(CJ · 한진 · 롯데 · 우체국 · 로젠) 공식 실무 대량등록 엑셀(.xlsx) 다운로드
 // - orderIds(주문 발송) 또는 customerIds(고객 주소록 직접 발송) 모두 동일한 5대 택배사 규격으로 출력합니다.
 shippingRouter.post('/export-courier', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
@@ -417,7 +664,9 @@ shippingRouter.post('/export-courier', requireAuth, async (req: AuthenticatedReq
     const provider: CourierProvider = rawProvider in COURIER_NAMES ? rawProvider : 'CJ';
     const groupSameBuyer = req.body?.groupSameBuyer !== false;
     const orderIds: number[] = Array.isArray(req.body?.orderIds)
-      ? req.body.orderIds.map((n: any) => Number(n))
+      ? req.body.orderIds
+          .map((n: any) => Number(n))
+          .filter((n: number) => Number.isInteger(n) && n > 0)
       : [];
     const customerIds: number[] = Array.isArray(req.body?.customerIds)
       ? req.body.customerIds
@@ -425,41 +674,12 @@ shippingRouter.post('/export-courier', requireAuth, async (req: AuthenticatedReq
           .filter((n: number) => Number.isInteger(n) && n > 0)
       : [];
 
-    let targetOrders: ShippingOrderItem[] = [];
-    if (customerIds.length > 0) {
-      const customerIdSet = new Set(customerIds);
-      const allCustomers = await dbStore.listCustomers(userId);
-      targetOrders = allCustomers
-        .filter((c) => customerIdSet.has(c.id))
-        .map((c) => ({
-          id: c.id,
-          userId,
-          productId: 0,
-          productCode: '고객발송',
-          productName: '빈티지 의류',
-          thumbnailUrl: '',
-          salePlatform: '고객주소록',
-          soldPrice: 0,
-          buyerName: c.realName || c.nickname,
-          buyerNickname: c.nickname,
-          buyerPhone: c.phone,
-          buyerZonecode: c.zonecode,
-          buyerAddress: c.address,
-          buyerAddressDetail: c.addressDetail,
-          buyerMemo: c.memo,
-          courierProvider: provider,
-          trackingNumber: '',
-          shippingStatus: 'pending',
-          soldAt: c.updatedAt || c.createdAt,
-          shippedAt: '',
-        }));
-    } else {
-      const allOrders = await dbStore.listShippingOrders(userId);
-      const selectedOrders =
-        orderIds.length > 0 ? allOrders.filter((o) => orderIds.includes(o.id)) : allOrders;
-      // 취소·반품 주문이 택배 엑셀에 섞여 오발송되지 않도록 항상 필터링 제외합니다.
-      targetOrders = selectedOrders.filter((o) => o.shippingStatus !== 'canceled');
-    }
+    const targetOrders = await resolveCourierTargetOrders({
+      userId,
+      provider,
+      orderIds,
+      customerIds,
+    });
 
     if (targetOrders.length === 0) {
       res.status(400).json({
@@ -479,19 +699,233 @@ shippingRouter.post('/export-courier', requireAuth, async (req: AuthenticatedReq
     XLSX.utils.book_append_sheet(wb, ws, courierLabel);
 
     const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
-    const dateStamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-    const fileName = `택배발송_${courierLabel}_${dateStamp}.xlsx`;
+    const dateStamp = getKstDateStamp();
+    const fileName = getCourierExportFileName(provider, dateStamp, customerIds.length > 0);
 
-    res.setHeader(
-      'Content-Type',
-      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-    );
-    res.setHeader(
-      'Content-Disposition',
-      `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`
-    );
+    setExcelDownloadHeaders(res, fileName);
     res.send(buf);
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || '택배 양식 엑셀 생성 실패' });
   }
 });
+
+// 사장님 자체 택배 양식(.xlsx/.xls) 업로드 -> 헤더 행 자동 탐지 및 수취인 정보 자동 매핑 다운로드
+shippingRouter.post(
+  '/export-courier-custom',
+  requireAuth,
+  handleCourierTemplateUpload,
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      if (!req.file) {
+        res.status(400).json({
+          success: false,
+          error: '기준 택배 양식 파일(.xlsx 또는 .xls)을 첨부해 주세요.',
+        });
+        return;
+      }
+
+      const userId = req.authUser!.userId;
+      const parsedOrderIds = parseOptionalIdArrayField(req.body?.orderIds, '주문 ID 목록');
+      if (!parsedOrderIds.ok) {
+        res.status(400).json({ success: false, error: parsedOrderIds.error });
+        return;
+      }
+      const parsedCustomerIds = parseOptionalIdArrayField(req.body?.customerIds, '고객 ID 목록');
+      if (!parsedCustomerIds.ok) {
+        res.status(400).json({ success: false, error: parsedCustomerIds.error });
+        return;
+      }
+
+      const groupSameBuyer = String(req.body?.groupSameBuyer ?? 'true').trim().toLowerCase() !== 'false';
+      const targetOrders = await resolveCourierTargetOrders({
+        userId,
+        provider: 'CJ',
+        orderIds: parsedOrderIds.ids,
+        customerIds: parsedCustomerIds.ids,
+      });
+
+      if (targetOrders.length === 0) {
+        res.status(400).json({
+          success: false,
+          error:
+            parsedCustomerIds.ids.length > 0
+              ? '맞춤 택배 양식으로 내보낼 선택 고객이 없습니다.'
+              : '맞춤 택배 양식으로 내보낼 유효한(취소 제외) 주문이 없습니다.',
+        });
+        return;
+      }
+
+      let wb: XLSX.WorkBook;
+      try {
+        wb = XLSX.read(req.file.buffer, { type: 'buffer' });
+      } catch {
+        res.status(400).json({
+          success: false,
+          error: '업로드한 엑셀 양식 파일을 읽을 수 없습니다. 정상적인 .xlsx/.xls 파일인지 확인해 주세요.',
+        });
+        return;
+      }
+
+      const firstSheetName = wb.SheetNames[0];
+      if (!firstSheetName || !wb.Sheets[firstSheetName]) {
+        res.status(400).json({
+          success: false,
+          error: '업로드한 택배 양식 파일에 시트가 존재하지 않습니다.',
+        });
+        return;
+      }
+
+      const ws = wb.Sheets[firstSheetName];
+      const aoa: unknown[][] = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+      if (aoa.length === 0) {
+        res.status(400).json({
+          success: false,
+          error: '업로드한 택배 양식 시트가 비어 있습니다.',
+        });
+        return;
+      }
+
+      const headerRowIdx = detectCourierTemplateHeaderRowIndex(aoa);
+      const preservedTopRows = aoa.slice(0, headerRowIdx + 1);
+      const headerCells = (aoa[headerRowIdx] || []).map((cell) => String(cell ?? '').trim());
+
+      const defaults = {
+        boxType: typeof req.body?.boxType === 'string' ? req.body.boxType.trim() : '',
+        fareType: typeof req.body?.fareType === 'string' ? req.body.fareType.trim() : '',
+        senderName: typeof req.body?.senderName === 'string' ? req.body.senderName.trim() : '',
+        senderPhone: typeof req.body?.senderPhone === 'string' ? req.body.senderPhone.trim() : '',
+        senderAddress:
+          typeof req.body?.senderAddress === 'string' ? req.body.senderAddress.trim() : '',
+      };
+
+      const bundled = bundleOrdersForCourier(targetOrders, groupSameBuyer);
+      const mappedDataRows = bundled.map((row) =>
+        headerCells.map((header) => mapBundledRowToCustomCourierHeader(header, row, defaults))
+      );
+
+      wb.Sheets[firstSheetName] = XLSX.utils.aoa_to_sheet([...preservedTopRows, ...mappedDataRows]);
+      const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+      const dateStamp = getKstDateStamp();
+      const fileName = `custom_courier_${dateStamp}.xlsx`;
+
+      setExcelDownloadHeaders(res, fileName);
+      res.send(buf);
+    } catch (err: any) {
+      res.status(500).json({
+        success: false,
+        error: err?.message || '맞춤 택배 양식 엑셀 생성 실패',
+      });
+    }
+  }
+);
+
+// 매출·마켓 통계 2시트 엑셀 리포트(.xlsx) 다운로드 (SSOT `computeSalesAnalytics` 기반)
+shippingRouter.post(
+  '/export-sales-report',
+  requireAuth,
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const userId = req.authUser!.userId;
+      const startDate = typeof req.body?.startDate === 'string' ? req.body.startDate.trim() : '';
+      const endDate = typeof req.body?.endDate === 'string' ? req.body.endDate.trim() : '';
+      const rawMarketKey = typeof req.body?.marketKey === 'string' ? req.body.marketKey.trim() : 'all';
+      const marketKey: SalesMarketKey | 'all' = VALID_SALES_MARKET_KEYS.has(rawMarketKey)
+        ? (rawMarketKey as SalesMarketKey | 'all')
+        : 'all';
+
+      const [orders, products] = await Promise.all([
+        dbStore.listShippingOrders(userId),
+        dbStore.listProducts(userId),
+      ]);
+
+      const analytics = computeSalesAnalytics({
+        orders,
+        products,
+        startDate,
+        endDate,
+        marketKey,
+      });
+
+      const wb = XLSX.utils.book_new();
+
+      // 시트 1: 마켓별 매출 요약 (선택 마켓 드릴다운 시 해당 마켓 행만 표기해 최하단 합계와 정합성 유지)
+      const summaryMarkets =
+        marketKey !== 'all'
+          ? analytics.byMarket.filter((m) => m.marketKey === marketKey)
+          : analytics.byMarket;
+
+      const totalSharePct =
+        marketKey === 'all'
+          ? analytics.summary.netRevenue > 0
+            ? 100
+            : 0
+          : summaryMarkets.reduce((sum, m) => sum + m.sharePct, 0);
+
+      const summarySheetRows: unknown[][] = [
+        ['마켓명', '판매건수', '순매출(원)', '점유율(%)', '객단가(원)', '취소건수', '취소금액(원)'],
+        ...summaryMarkets.map((m) => [
+          m.label,
+          m.orderCount,
+          m.netRevenue,
+          m.sharePct,
+          m.avgOrderValue,
+          m.canceledCount,
+          m.canceledRevenue,
+        ]),
+        [
+          '합계',
+          analytics.summary.orderCount,
+          analytics.summary.netRevenue,
+          Math.round(totalSharePct * 10) / 10,
+          analytics.summary.avgOrderValue,
+          analytics.summary.canceledCount,
+          analytics.summary.canceledRevenue,
+        ],
+      ];
+
+      const summaryWs = XLSX.utils.aoa_to_sheet(summarySheetRows);
+      XLSX.utils.book_append_sheet(wb, summaryWs, '마켓별 매출 요약');
+
+      // 시트 2: 주문별 판매 내역 (취소·환불 주문은 상태 표기 + 판매금액 0원으로 순매출 합계와 100% 일치)
+      const orderSheetRows: unknown[][] = [
+        [
+          '판매일시(KST)',
+          '마켓',
+          '주문상태',
+          '관리품번',
+          '상품명',
+          '브랜드',
+          '카테고리',
+          '판매금액(원)',
+          '구매자명',
+        ],
+        ...analytics.filteredOrders.map((row) => [
+          row.soldDateTimeKst,
+          row.marketLabel,
+          formatShippingStatusKorean(row.order.shippingStatus),
+          row.order.productCode || '',
+          row.order.productName || '',
+          row.brand || '',
+          row.category || '',
+          row.netAmount,
+          row.order.buyerName || row.order.buyerNickname || '',
+        ]),
+      ];
+
+      const ordersWs = XLSX.utils.aoa_to_sheet(orderSheetRows);
+      XLSX.utils.book_append_sheet(wb, ordersWs, '주문별 판매 내역');
+
+      const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+      const dateStamp = getKstDateStamp();
+      const fileName = `매출통계_리포트_${dateStamp}.xlsx`;
+
+      setExcelDownloadHeaders(res, fileName);
+      res.send(buf);
+    } catch (err: any) {
+      res.status(500).json({
+        success: false,
+        error: err?.message || '매출 통계 리포트 엑셀 생성 실패',
+      });
+    }
+  }
+);

@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Package,
   Truck,
+  BarChart3,
   Settings,
   Shield,
   QrCode,
@@ -13,7 +14,7 @@ import {
 import { BRAND_NAME, type UserProfile } from '../../shared/types';
 import { MobileModeSwitch } from './MobileModeSwitch';
 
-export type StudioMenuKey = 'products' | 'shipping' | 'settings' | 'admin';
+export type StudioMenuKey = 'products' | 'shipping' | 'analytics' | 'settings' | 'admin';
 
 interface WorkspaceLayoutProps {
   user: UserProfile;
@@ -58,6 +59,12 @@ export function WorkspaceLayout({
       shortLabel: '배송',
       icon: <Truck className="w-4 h-4" />,
       badge: pendingShippingCount > 0 ? pendingShippingCount : undefined,
+    },
+    {
+      key: 'analytics',
+      label: '매출 · 마켓 통계',
+      shortLabel: '통계',
+      icon: <BarChart3 className="w-4 h-4" />,
     },
     {
       key: 'settings',
@@ -236,7 +243,15 @@ export function WorkspaceLayout({
         aria-label="하단 주 메뉴"
         className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur border-t border-slate-200 pb-[calc(0.4rem+env(safe-area-inset-bottom))] pt-1.5 px-2"
       >
-        <div className={`grid gap-1 ${navItems.length >= 4 ? 'grid-cols-4' : 'grid-cols-3'}`}>
+        <div
+          className={`grid gap-1 ${
+            navItems.length >= 5
+              ? 'grid-cols-5'
+              : navItems.length === 4
+                ? 'grid-cols-4'
+                : 'grid-cols-3'
+          }`}
+        >
           {navItems.map((item) => {
             const active = activeMenu === item.key;
             return (

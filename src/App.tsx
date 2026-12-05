@@ -16,6 +16,7 @@ import { WorkspaceLayout, type StudioMenuKey } from './components/WorkspaceLayou
 import { ProductListPage, type ProductViewMode } from './pages/ProductListPage';
 import { PcHelperPage } from './pages/PcHelperPage';
 import { ShippingPage } from './pages/ShippingPage';
+import { SalesStatsPage } from './pages/SalesStatsPage';
 import { SettingsPage, type SettingsTabKey } from './pages/SettingsPage';
 import { AdminPage } from './pages/AdminPage';
 import { ProductUploadModal } from './components/ProductUploadModal';
@@ -352,6 +353,9 @@ function RootController() {
                   setSettingsTab('channels');
                   setSettingsTabTick((n) => n + 1);
                 }
+                if (menu === 'shipping' || menu === 'analytics') {
+                  void loadFullData();
+                }
                 setActiveMenu(menu);
               }}
               onOpenUploadModal={() => {
@@ -388,6 +392,13 @@ function RootController() {
                 <ShippingPage
                   orders={orders}
                   onRefreshOrders={() => void loadFullData()}
+                />
+              )}
+              {activeMenu === 'analytics' && (
+                <SalesStatsPage
+                  orders={orders}
+                  products={products}
+                  onRefresh={() => void loadFullData()}
                 />
               )}
               {activeMenu === 'settings' && (

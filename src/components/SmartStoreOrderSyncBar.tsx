@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Copy, Edit3, ExternalLink, MapPin, RefreshCw, Send } from 'lucide-react';
+import { CheckCircle2, Copy, Edit3, ExternalLink, MapPin, RefreshCw, RotateCcw, Send } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { COURIER_NAMES, COURIER_TRACKING_URLS } from '../../shared/courierFormats';
 import type {
@@ -288,16 +288,19 @@ export function ShippingOrderTrackingControl(props: {
 }
 
 /**
- * 주문 행(모바일 카드 · PC 테이블 공용)의 주소수정 · 안내복사 · 배송조회 액션 버튼 그룹
+ * 주문 행(모바일 카드 · PC 테이블 공용)의 주소수정 · 안내복사 · 배송조회 · 취소·환불 액션 버튼 그룹
  */
 export function ShippingOrderActionButtons(props: {
   order: ShippingOrderItem;
   fullTouch?: boolean;
+  cancelingIds?: Set<number>;
   onEditAddress: (order: ShippingOrderItem) => void;
   onCopyNotice: (order: ShippingOrderItem) => void;
+  onCancelRefundOrder?: (order: ShippingOrderItem) => void;
 }) {
-  const { order, fullTouch = false } = props;
+  const { order, fullTouch = false, cancelingIds, onCancelRefundOrder } = props;
   const btnHeight = fullTouch ? 'min-h-10 sm:min-h-8 py-1.5' : 'py-1.5';
+  const isCanceling = Boolean(cancelingIds?.has(order.id));
 
   return (
     <div className="inline-flex flex-wrap items-center gap-1.5">
@@ -327,6 +330,17 @@ export function ShippingOrderActionButtons(props: {
           <ExternalLink className="w-3.5 h-3.5 shrink-0" />
           <span>배송조회</span>
         </a>
+      )}
+      {order.shippingStatus !== 'canceled' && onCancelRefundOrder && (
+        <button
+          type="button"
+          disabled={isCanceling}
+          onClick={() => onCancelRefundOrder(order)}
+          className={`${btnHeight} px-2.5 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 disabled:opacity-55 disabled:cursor-not-allowed text-rose-600 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer`}
+        >
+          <RotateCcw className={`w-3.5 h-3.5 shrink-0 ${isCanceling ? 'animate-spin' : ''}`} />
+          <span>{isCanceling ? '처리중...' : '취소·환불'}</span>
+        </button>
       )}
     </div>
   );
@@ -370,6 +384,7 @@ export interface ShippingOrdersListProps {
   selectedIds: Set<number>;
   trackingDrafts: Record<number, { provider: CourierProvider; trackingNo: string }>;
   dispatchingIds: Set<number>;
+  cancelingIds?: Set<number>;
   onToggleSelect: (id: number) => void;
   onToggleSelectAll: () => void;
   onChangeTrackingDraft: (
@@ -380,6 +395,7 @@ export interface ShippingOrdersListProps {
   onDispatchSmartStore: (order: ShippingOrderItem) => void;
   onEditAddress: (order: ShippingOrderItem) => void;
   onCopyNotice: (order: ShippingOrderItem) => void;
+  onCancelRefundOrder?: (order: ShippingOrderItem) => void;
 }
 
 /**
@@ -459,8 +475,10 @@ export function ShippingOrdersList(props: ShippingOrdersListProps) {
                 <ShippingOrderActionButtons
                   order={o}
                   fullTouch
+                  cancelingIds={props.cancelingIds}
                   onEditAddress={props.onEditAddress}
                   onCopyNotice={props.onCopyNotice}
+                  onCancelRefundOrder={props.onCancelRefundOrder}
                 />
               </div>
             </div>
@@ -545,8 +563,10 @@ export function ShippingOrdersList(props: ShippingOrdersListProps) {
                     <td className="p-3.5 text-right whitespace-nowrap">
                       <ShippingOrderActionButtons
                         order={o}
+                        cancelingIds={props.cancelingIds}
                         onEditAddress={props.onEditAddress}
                         onCopyNotice={props.onCopyNotice}
+                        onCancelRefundOrder={props.onCancelRefundOrder}
                       />
                     </td>
                   </tr>

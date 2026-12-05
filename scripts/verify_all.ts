@@ -34,11 +34,19 @@ import {
   parseSafeKrwInteger,
 } from '../shared/priceUtils.js';
 import {
+  computeSalesAnalytics,
+  normalizeSalesMarket,
+  resolveSalesPeriodRange,
+  toKstDateKey,
+  toKstDateTimeString,
+} from '../shared/salesStats.js';
+import {
   INITIAL_FREE_ANALYSIS_CREDITS,
   INITIAL_FREE_FITTING_CREDITS,
   type CourierProvider,
   type FittingPresetMetadata,
   type ProductItem,
+  type ShippingOrderItem,
 } from '../shared/types.js';
 
 /**
@@ -414,6 +422,18 @@ async function main() {
     console.log('🔍 [6++++/6] AI 모델핏 생성 즉시 자동수집(Opt-Out) · 슈퍼관리자 사후제외/일괄관리 · VTON 거울셀카 감점 검증...');
     await verifyFittingAutoCollectionAndAdminExclusion(baseUrl, token, userId, productId);
     console.log('   ✅ neck_down/mirror_selfie 자동수집 · 중복차단 · 관리자 제외 보존(/apply 무덮어쓰기) · bulk API · VTON 구도 우선순위 통과');
+
+    console.log('🔍 [6+++++/6] 매출·마켓 통계 SSOT 엔진(KST 경계 · 취소 제외 · 동기간 비교) 및 2시트 리포트 엑셀 검증...');
+    await verifySalesAnalyticsIntegrity(baseUrl, token);
+    console.log('   ✅ KST 날짜 경계 · 마켓 별칭 정규화 · 취소 제외 · 직전 동기간 비교 · 매출 리포트 2시트 정합성 통과');
+
+    console.log('🔍 [6++++++/6] 5대 택배사 공식 실무 양식(우체국 영문파일명/8열 · CJ/롯데/로젠 확장열 · 한진 H열) 및 맞춤 양식 자동 매칭 검증...');
+    await verifyCourierFormatsAndCustomTemplate(baseUrl, token, orderId);
+    console.log('   ✅ 5대 택배사 실무 양식 · 우체국 영문 파일명/주소분리 · 한진 무헤더 하위호환 · 맞춤 양식 자동 매핑 통과');
+
+    console.log('🔍 [6+++++++/6] 주문 판매취소/환불 처리(이력 보존 · 로컬 판매중 복귀 · 택배 제외 · 순매출 제외 · 중복 차단) 검증...');
+    await verifyOrderCancelRefundFlow(baseUrl, token, sampleBuf.toString('base64'));
+    console.log('   ✅ 주문 취소·환불 이력 보존 · 연결 상품 판매중 복귀 · 택배/순매출 제외 · 중복 취소 400 차단 통과');
 
     // 프로덕션 정적 번들(/ 및 /m 모바일 PWA 라우트) 응답 검증
     const rootHtmlRes = await fetch(`${baseUrl}/`, { headers: { Connection: 'close' } });
@@ -2122,4 +2142,480 @@ async function verifyFittingAutoCollectionAndAdminExclusion(
   assert.equal(await dbStore.findModelArchiveByImageUrl(neckDownUrl), null);
   assert.equal(await dbStore.findModelArchiveByImageUrl(mirrorSelfieUrl), null);
   assert.equal(await dbStore.findModelArchiveByImageUrl(applyFallbackUrl), null);
+}
+
+/**
+ * 매출·마켓 통계 SSOT 엔진(shared/salesStats.ts) 및 2시트 엑셀 리포트 API 회귀 검증
+ * 1) KST 날짜 경계(UTC 15:30 -> KST 익일 00:30), 기간 프리셋/역전 스왑
+ * 2) 마켓 별칭 정규화('번장' -> '번개장터', '네이버 스마트스토어' -> '스마트스토어')
+ * 3) 취소 주문 순매출 제외 · byMarket 드릴다운 유지 · 직전 동기간 증감률
+ * 4) POST /api/shipping/export-sales-report 2시트(.xlsx) 및 순매출 합계 정합성
+ */
+async function verifySalesAnalyticsIntegrity(baseUrl: string, token: string): Promise<void> {
+  // 1) KST 날짜 경계 및 포맷 단위 검증 (OS 타임존 독립)
+  assert.equal(
+    toKstDateKey('2026-06-10T15:30:00.000Z'),
+    '2026-06-11',
+    'UTC 15:30은 KST 다음날(00:30)로 분류되어야 합니다.'
+  );
+  assert.equal(toKstDateKey('2026-06-10T14:59:59.000Z'), '2026-06-10');
+  assert.equal(toKstDateTimeString('2026-06-10T15:30:00.000Z'), '2026-06-11 00:30');
+  assert.equal(toKstDateKey('invalid-date'), '');
+
+  // 기간 프리셋 검증
+  const fixedNow = new Date('2026-06-11T03:00:00.000Z'); // KST 2026-06-11 12:00
+  assert.deepEqual(resolveSalesPeriodRange('7d', undefined, fixedNow), {
+    startDate: '2026-06-05',
+    endDate: '2026-06-11',
+  });
+  assert.deepEqual(resolveSalesPeriodRange('last_month', undefined, new Date('2026-03-10T03:00:00.000Z')), {
+    startDate: '2026-02-01',
+    endDate: '2026-02-28',
+  });
+  assert.deepEqual(
+    resolveSalesPeriodRange('custom', { startDate: '2026-06-20', endDate: '2026-06-10' }),
+    { startDate: '2026-06-10', endDate: '2026-06-20' },
+    'custom 기간 역전 시 자동 스왑되어야 합니다.'
+  );
+
+  // 2) 마켓 별칭 정규화 검증
+  const bunjangMeta = normalizeSalesMarket('번장');
+  assert.equal(bunjangMeta.key, 'bunjang');
+  assert.equal(bunjangMeta.label, '번개장터');
+
+  const naverMeta = normalizeSalesMarket('네이버 스마트스토어');
+  assert.equal(naverMeta.key, 'smartstore');
+  assert.equal(naverMeta.label, '스마트스토어');
+
+  const otherMeta = normalizeSalesMarket('매장 직거래');
+  assert.equal(otherMeta.key, 'other');
+  assert.equal(otherMeta.label, '오프라인·기타');
+  assert.equal(otherMeta.logoKey, undefined);
+
+  // 3) 합성 주문 데이터 기반 computeSalesAnalytics(취소 제외 · 드릴다운 byMarket 유지 · 동기간 비교 · 일/월 추이) 검증
+  const makeSyntheticOrder = (
+    id: number,
+    overrides: Partial<ShippingOrderItem>
+  ): ShippingOrderItem => ({
+    id,
+    userId: 1,
+    productId: id,
+    productCode: `S-${id}`,
+    productName: `검증 상품 ${id}`,
+    thumbnailUrl: '',
+    salePlatform: '번장',
+    soldPrice: 50000,
+    buyerName: `구매자${id}`,
+    buyerNickname: '',
+    buyerPhone: '010-0000-0000',
+    buyerZonecode: '04782',
+    buyerAddress: '서울 성동구',
+    buyerAddressDetail: '101호',
+    buyerMemo: '',
+    courierProvider: 'CJ',
+    trackingNumber: '',
+    shippingStatus: 'pending',
+    soldAt: '2026-06-08T05:00:00.000Z',
+    shippedAt: '',
+    ...overrides,
+  });
+
+  const syntheticOrders: ShippingOrderItem[] = [
+    // 직전 동기간 (2026-06-01 ~ 2026-06-05): 100,000원, 2건
+    makeSyntheticOrder(1, {
+      salePlatform: '번장',
+      soldPrice: 60000,
+      shippingStatus: 'shipped',
+      soldAt: '2026-06-02T03:00:00.000Z',
+    }),
+    makeSyntheticOrder(2, {
+      salePlatform: '네이버 스마트스토어',
+      soldPrice: 40000,
+      shippingStatus: 'shipped',
+      soldAt: '2026-06-04T03:00:00.000Z',
+    }),
+    // 현재 기간 (2026-06-06 ~ 2026-06-10): 정상 150,000원(2건) + 취소 50,000원(1건)
+    makeSyntheticOrder(3, {
+      salePlatform: '번장',
+      soldPrice: '90000.00' as unknown as number, // 소수점 문자열 100배 폭등 방어 검증
+      shippingStatus: 'shipped',
+      soldAt: '2026-06-07T02:00:00.000Z',
+    }),
+    makeSyntheticOrder(4, {
+      salePlatform: '네이버 스마트스토어',
+      soldPrice: 60000,
+      shippingStatus: 'pending',
+      soldAt: '2026-06-09T06:00:00.000Z',
+    }),
+    makeSyntheticOrder(5, {
+      salePlatform: '번장',
+      soldPrice: 50000,
+      shippingStatus: 'canceled',
+      soldAt: '2026-06-09T07:00:00.000Z',
+    }),
+    // KST 경계 시각: 2026-06-10T15:30:00.000Z -> KST 2026-06-11 (6/6~6/10 범위 밖!)
+    makeSyntheticOrder(6, {
+      salePlatform: '구제로',
+      soldPrice: 70000,
+      shippingStatus: 'pending',
+      soldAt: '2026-06-10T15:30:00.000Z',
+    }),
+  ];
+
+  const analyticsAll = computeSalesAnalytics({
+    orders: syntheticOrders,
+    startDate: '2026-06-06',
+    endDate: '2026-06-10',
+  });
+  assert.equal(analyticsAll.granularity, 'day');
+  assert.equal(analyticsAll.trend.length, 5, '5일 기간은 모든 날짜가 0원 보간되어야 합니다.');
+  assert.equal(analyticsAll.summary.netRevenue, 150000, '취소 주문 및 KST 익일 주문이 순매출에서 제외되어야 합니다.');
+  assert.equal(analyticsAll.summary.orderCount, 2);
+  assert.equal(analyticsAll.summary.canceledCount, 1);
+  assert.equal(analyticsAll.summary.canceledRevenue, 50000);
+  assert.equal(analyticsAll.summary.topMarket?.marketKey, 'bunjang');
+  assert.equal(analyticsAll.comparison?.prevStartDate, '2026-06-01');
+  assert.equal(analyticsAll.comparison?.prevEndDate, '2026-06-05');
+  assert.equal(analyticsAll.comparison?.prevNetRevenue, 100000);
+  assert.equal(analyticsAll.comparison?.prevOrderCount, 2);
+  assert.equal(analyticsAll.comparison?.revenueChangePct, 50);
+  assert.equal(analyticsAll.comparison?.countChangePct, 0);
+
+  // 특정 마켓 드릴다운 시에도 byMarket 전체 마켓 비교 행은 유지되어야 함
+  const analyticsDrill = computeSalesAnalytics({
+    orders: syntheticOrders,
+    startDate: '2026-06-06',
+    endDate: '2026-06-10',
+    marketKey: 'bunjang',
+  });
+  assert.equal(analyticsDrill.byMarket.length, 2, '마켓 드릴다운 시 byMarket 전체 비교 행이 유지되어야 합니다.');
+  assert.equal(analyticsDrill.summary.netRevenue, 90000);
+  assert.equal(analyticsDrill.summary.orderCount, 1);
+  assert.equal(analyticsDrill.summary.canceledCount, 1);
+  assert.equal(analyticsDrill.comparison?.prevNetRevenue, 60000);
+  assert.equal(analyticsDrill.comparison?.revenueChangePct, 50);
+
+  // 4) POST /api/shipping/export-sales-report 2시트(.xlsx) 및 순매출 합계 정합성 검증
+  const [ordersJson, productsJson] = await Promise.all([
+    fetch(`${baseUrl}/api/shipping/orders`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }).then((r) => r.json() as Promise<any>),
+    fetch(`${baseUrl}/api/products`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }).then((r) => r.json() as Promise<any>),
+  ]);
+
+  const expectedReport = computeSalesAnalytics({
+    orders: ordersJson.orders || [],
+    products: productsJson.items || [],
+  });
+
+  const reportRes = await fetch(`${baseUrl}/api/shipping/export-sales-report`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({}),
+  });
+  assert.equal(reportRes.status, 200, '매출 리포트 엑셀 다운로드 실패');
+
+  const reportWb = XLSX.read(Buffer.from(await reportRes.arrayBuffer()), { type: 'buffer' });
+  assert.deepEqual(
+    reportWb.SheetNames,
+    ['마켓별 매출 요약', '주문별 판매 내역'],
+    '매출 리포트 2시트 구성이 규격과 다릅니다.'
+  );
+
+  const summaryRows: any[][] = XLSX.utils.sheet_to_json(reportWb.Sheets['마켓별 매출 요약'], {
+    header: 1,
+  });
+  const totalRow = summaryRows[summaryRows.length - 1];
+  assert.equal(totalRow[0], '합계');
+  assert.equal(totalRow[1], expectedReport.summary.orderCount);
+  assert.equal(totalRow[2], expectedReport.summary.netRevenue);
+  assert.equal(totalRow[5], expectedReport.summary.canceledCount);
+  assert.equal(totalRow[6], expectedReport.summary.canceledRevenue);
+
+  const orderRows: any[][] = XLSX.utils.sheet_to_json(reportWb.Sheets['주문별 판매 내역'], {
+    header: 1,
+  });
+  assert.equal(orderRows.length, 1 + expectedReport.filteredOrders.length);
+  const sheet2RevenueSum = orderRows
+    .slice(1)
+    .reduce((sum, r) => sum + parseSafeKrwInteger(r[7]), 0);
+  assert.equal(
+    sheet2RevenueSum,
+    expectedReport.summary.netRevenue,
+    '주문별 판매 내역 시트의 판매금액 합계와 마켓별 요약 순매출 합계가 일치해야 합니다.'
+  );
+}
+
+/**
+ * 5대 택배사 공식 실무 엑셀 양식 + 사장님 자체 택배 양식 자동 매칭 API 회귀 검증
+ */
+async function verifyCourierFormatsAndCustomTemplate(
+  baseUrl: string,
+  token: string,
+  orderId: number
+): Promise<void> {
+  const exportCourier = async (provider: CourierProvider) => {
+    const res = await fetch(`${baseUrl}/api/shipping/export-courier`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ courierProvider: provider, orderIds: [orderId], groupSameBuyer: true }),
+    });
+    assert.equal(res.status, 200, `${provider} 택배 엑셀 응답 실패`);
+    const disposition = res.headers.get('content-disposition') || '';
+    const wb = XLSX.read(Buffer.from(await res.arrayBuffer()), { type: 'buffer' });
+    const rows: any[][] = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1 });
+    return { disposition, rows };
+  };
+
+  // 1) 우체국(EPOST): 고정 8열 + 기본/상세주소 분리 + 우편번호 5자리 0패딩 + 영문 파일명
+  const epost = await exportCourier('EPOST');
+  assert.ok(
+    epost.disposition.includes('epost_shipping_'),
+    `우체국 영문 파일명 누락: ${epost.disposition}`
+  );
+  assert.deepEqual(epost.rows[0], [
+    '받는분',
+    '우편번호',
+    '기본주소',
+    '상세주소',
+    '휴대전화',
+    '일반전화',
+    '품명',
+    '배송메시지',
+  ]);
+  assert.equal(epost.rows[1][0], '홍길동');
+  assert.equal(epost.rows[1][1], '04782', '우체국 우편번호 5자리 0패딩 실패');
+  assert.equal(epost.rows[1][2], '서울 성동구 성수이로 10', '우체국 기본주소 분리 실패');
+  assert.equal(epost.rows[1][3], '201호', '우체국 상세주소 분리 실패');
+  assert.equal(epost.rows[1][4], '010-1234-5678');
+
+  // 2) CJ대한통운: 표준 11열 + 박스타입/운임구분 + 우편번호 0패딩
+  const cj = await exportCourier('CJ');
+  assert.equal(cj.rows[0].length, 11);
+  assert.equal(cj.rows[0][7], '박스타입');
+  assert.equal(cj.rows[0][9], '운임구분');
+  assert.equal(cj.rows[1][3], '04782');
+  assert.equal(cj.rows[1][7], '극소');
+  assert.equal(cj.rows[1][9], '신용');
+
+  // 3) 롯데택배: 표준 11열 + 주문번호/박스크기/운임구분 + 우편번호 0패딩
+  const lotte = await exportCourier('LOTTE');
+  assert.equal(lotte.rows[0].length, 11);
+  assert.equal(lotte.rows[0][0], '주문번호');
+  assert.equal(lotte.rows[0][8], '박스크기');
+  assert.equal(lotte.rows[1][4], '04782');
+  assert.equal(lotte.rows[1][8], 'A');
+  assert.equal(lotte.rows[1][9], '신용');
+
+  // 4) 로젠택배: 표준 10열 + 운임구분 '030' 문자열 보존 + 우편번호 0패딩
+  const logen = await exportCourier('LOGEN');
+  assert.equal(logen.rows[0].length, 10);
+  assert.equal(logen.rows[0][7], '운임구분');
+  assert.equal(logen.rows[1][1], '04782');
+  assert.equal(logen.rows[1][7], '030', '로젠 운임구분 030 문자열 보존 실패');
+
+  // 5) 한진택배: 무헤더 1행 하위호환 + H열 품목명 보강 검증
+  const hanjin = await exportCourier('HANJIN');
+  assert.equal(hanjin.rows.length, 1);
+  assert.equal(hanjin.rows[0][0], '홍길동');
+  assert.equal(hanjin.rows[0][4], '04782');
+  assert.ok(
+    String(hanjin.rows[0][7] || '').includes('폴로 랄프로렌'),
+    `한진택배 H열 품목명 보강 누락: ${JSON.stringify(hanjin.rows[0])}`
+  );
+
+  // 6) POST /api/shipping/export-courier-custom 원본 양식 헤더 자동 매칭 검증
+  const customTemplateWb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    customTemplateWb,
+    XLSX.utils.aoa_to_sheet([
+      ['사장님 전용 택배 일괄접수 양식 (1행 안내문 보존 확인)'],
+      [
+        '보내는분성명',
+        '받는분*',
+        '휴대폰번호',
+        '우편번호',
+        '기본주소',
+        '상세주소',
+        '품목명',
+        '박스타입',
+        '운임구분',
+        '배송요청사항',
+      ],
+    ]),
+    '택배양식'
+  );
+  const customTemplateBuf = XLSX.write(customTemplateWb, {
+    type: 'buffer',
+    bookType: 'xlsx',
+  }) as Buffer;
+
+  const customForm = new FormData();
+  customForm.append('orderIds', JSON.stringify([orderId]));
+  customForm.append('groupSameBuyer', 'true');
+  customForm.append('boxType', '소');
+  customForm.append('fareType', '착불');
+  customForm.append('senderName', '성수빈티지');
+  customForm.append(
+    'templateFile',
+    new Blob([new Uint8Array(customTemplateBuf)], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    }),
+    'my_courier_form.xlsx'
+  );
+
+  const customRes = await fetch(`${baseUrl}/api/shipping/export-courier-custom`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: customForm,
+  });
+  assert.equal(customRes.status, 200, '맞춤 택배 양식 자동 매핑 API 실패');
+  const customDisp = customRes.headers.get('content-disposition') || '';
+  assert.ok(customDisp.includes('custom_courier_'), `맞춤 택배 파일명 오류: ${customDisp}`);
+
+  const filledWb = XLSX.read(Buffer.from(await customRes.arrayBuffer()), { type: 'buffer' });
+  const filledRows: any[][] = XLSX.utils.sheet_to_json(filledWb.Sheets[filledWb.SheetNames[0]], {
+    header: 1,
+  });
+  assert.equal(filledRows.length, 3, '안내행(1행) + 헤더행(2행) + 데이터행(3행) 구조가 보존되어야 합니다.');
+  assert.equal(filledRows[0][0], '사장님 전용 택배 일괄접수 양식 (1행 안내문 보존 확인)');
+  assert.equal(filledRows[2][0], '성수빈티지');
+  assert.equal(filledRows[2][1], '홍길동');
+  assert.equal(filledRows[2][2], '010-1234-5678');
+  assert.equal(filledRows[2][3], '04782', '맞춤 택배 양식 우편번호 5자리 0패딩 실패');
+  assert.equal(filledRows[2][4], '서울 성동구 성수이로 10');
+  assert.equal(filledRows[2][5], '201호');
+  assert.ok(String(filledRows[2][6] || '').includes('폴로 랄프로렌'));
+  assert.equal(filledRows[2][7], '소');
+  assert.equal(filledRows[2][8], '착불');
+}
+
+/**
+ * 주문 판매취소/환불 플로우 통합 검증
+ * - 신규 상품 등록 -> 판매완료(주문 생성) -> 취소/환불 API -> 주문 이력 보존 + 상품 판매중 복귀
+ * - 택배 엑셀 400 제외 + 매출 통계 순매출 0원 & canceledCount 집계 + 중복 취소 400 차단
+ */
+async function verifyOrderCancelRefundFlow(
+  baseUrl: string,
+  token: string,
+  sampleBase64: string
+): Promise<void> {
+  // 1) 신규 상품 등록
+  const createRes = await fetch(`${baseUrl}/api/products`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      skipAi: true,
+      productName: '스투시 빈티지 맨투맨 환불검증용',
+      brand: 'STUSSY',
+      category: '상의 > 맨투맨',
+      salePrice: 67000,
+      base64Photos: [{ base64: sampleBase64, mimeType: 'image/jpeg', role: 'original' }],
+    }),
+  });
+  const createJson: any = await createRes.json();
+  assert.equal(createRes.status, 201, `환불 검증용 상품 생성 실패: ${JSON.stringify(createJson)}`);
+  const testProductId: number = createJson.product.id;
+
+  // 2) 판매완료 처리 (주문 자동 생성)
+  const soldRes = await fetch(`${baseUrl}/api/products/${testProductId}`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ status: 'sold', salePlatform: '당근마켓' }),
+  });
+  assert.equal(soldRes.status, 200);
+  await soldRes.text();
+
+  const ordersBeforeJson: any = await (
+    await fetch(`${baseUrl}/api/shipping/orders`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+  ).json();
+  const targetOrder = (ordersBeforeJson.orders as ShippingOrderItem[]).find(
+    (o) => o.productId === testProductId
+  );
+  assert.ok(targetOrder, '판매완료 전환 후 배송 주문이 생성되지 않았습니다.');
+  assert.equal(targetOrder.shippingStatus, 'pending');
+
+  // 3) 주문 취소·환불 API 호출
+  const cancelRes = await fetch(`${baseUrl}/api/shipping/orders/${targetOrder.id}/cancel-refund`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const cancelJson: any = await cancelRes.json();
+  assert.equal(cancelRes.status, 200, `주문 취소·환불 실패: ${JSON.stringify(cancelJson)}`);
+  assert.equal(cancelJson.success, true);
+  assert.equal(cancelJson.order.shippingStatus, 'canceled', '주문 상태가 canceled로 전환되지 않았습니다.');
+  assert.equal(
+    cancelJson.restoredProduct?.status,
+    'onsale',
+    '연결 상품이 로컬 판매중(onsale) 상태로 복귀되지 않았습니다.'
+  );
+
+  // 4) 주문 이력 보존 및 상품 상태 DB 반영 재확인
+  const ordersAfterJson: any = await (
+    await fetch(`${baseUrl}/api/shipping/orders`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+  ).json();
+  const persistedCanceled = (ordersAfterJson.orders as ShippingOrderItem[]).find(
+    (o) => o.id === targetOrder.id
+  );
+  assert.ok(persistedCanceled, '취소·환불된 주문 이력이 삭제되었습니다! (이력 보존 필수)');
+  assert.equal(persistedCanceled.shippingStatus, 'canceled');
+
+  const productsAfterJson: any = await (
+    await fetch(`${baseUrl}/api/products`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+  ).json();
+  const persistedProduct = (productsAfterJson.items as ProductItem[]).find(
+    (p) => p.id === testProductId
+  );
+  assert.equal(persistedProduct?.status, 'onsale', 'DB 상품 상태가 onsale로 유지되어야 합니다.');
+
+  // 5) 취소 주문 택배 엑셀 400 제외 검증
+  const courierBlockedRes = await fetch(`${baseUrl}/api/shipping/export-courier`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ courierProvider: 'CJ', orderIds: [targetOrder.id] }),
+  });
+  assert.equal(courierBlockedRes.status, 400, '취소·환불된 주문은 택배 엑셀에서 400 차단되어야 합니다.');
+  await courierBlockedRes.text();
+
+  // 6) 매출 통계에서 순매출 0원 & 취소 집계 검증
+  const daangnStats = computeSalesAnalytics({
+    orders: ordersAfterJson.orders,
+    products: productsAfterJson.items,
+    marketKey: 'daangn',
+  });
+  assert.equal(daangnStats.summary.netRevenue, 0, '취소된 주문은 순매출에 포함되면 안 됩니다.');
+  assert.equal(daangnStats.summary.orderCount, 0);
+  assert.ok(daangnStats.summary.canceledCount >= 1, '취소 건수가 집계되어야 합니다.');
+  assert.ok(daangnStats.summary.canceledRevenue >= 67000, '취소 금액이 집계되어야 합니다.');
+
+  // 7) 중복 취소·환불 요청 HTTP 400 차단 검증
+  const dupCancelRes = await fetch(`${baseUrl}/api/shipping/orders/${targetOrder.id}/cancel-refund`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(dupCancelRes.status, 400, '이미 취소된 주문의 중복 취소 요청이 400 차단되지 않았습니다.');
+  await dupCancelRes.text();
 }

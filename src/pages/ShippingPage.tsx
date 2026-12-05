@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import {
-  Truck, Download, Edit3, X, Save, Search, Users, UserPlus, Trash2, BookUser,
+  Truck, Download, Edit3, X, Save, Search, Users, UserPlus, Trash2, BookUser, FileSpreadsheet,
 } from 'lucide-react';
 import { apiDownloadFile, apiFetch } from '../lib/api';
 import { openKakaoPostcode } from '../lib/imageTools';
 import { COURIER_NAMES } from '../../shared/courierFormats';
 import type { CourierProvider, CustomerRecord, ShippingOrderItem } from '../../shared/types';
 import { useToast } from '../components/ToastContext';
+import { CustomCourierTemplateModal } from '../components/CustomCourierTemplateModal';
 import {
   ShippingOrdersList,
   SmartStoreOrderSyncBar,
@@ -17,7 +18,7 @@ interface ShippingPageProps {
   onRefreshOrders: () => void;
 }
 
-type ShippingSubTab = 'pending' | 'shipped' | 'all' | 'customers';
+type ShippingSubTab = 'pending' | 'shipped' | 'canceled' | 'all' | 'customers';
 
 interface CustomerFormState {
   id?: number;
@@ -156,6 +157,8 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
     Record<number, { provider: CourierProvider; trackingNo: string }>
   >({});
   const [dispatchingIds, setDispatchingIds] = useState<Set<number>>(new Set());
+  const [cancelingIds, setCancelingIds] = useState<Set<number>>(new Set());
+  const [customTemplateOpen, setCustomTemplateOpen] = useState(false);
 
   // 클라우드 고객 주소록 상태
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
@@ -184,17 +187,18 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
     void loadCustomers();
   }, [loadCustomers]);
 
-  // 취소 주문(canceled)은 발송 대기에 섞이지 않도록 pending 상태만 엄격하게 필터링합니다.
-  const pendingOrders = useMemo(
-    () => orders.filter((o) => o.shippingStatus === 'pending'),
-    [orders]
-  );
-  const shippedOrders = useMemo(
-    () => orders.filter((o) => o.shippingStatus === 'shipped'),
-    [orders]
-  );
+  // 취소 주문(canceled)은 발송 대기에 섞이지 않도록 상태별로 엄격하게 분리합니다.
+  const pendingOrders = useMemo(() => orders.filter((o) => o.shippingStatus === 'pending'), [orders]);
+  const shippedOrders = useMemo(() => orders.filter((o) => o.shippingStatus === 'shipped'), [orders]);
+  const canceledOrders = useMemo(() => orders.filter((o) => o.shippingStatus === 'canceled'), [orders]);
   const displayed =
-    subTab === 'pending' ? pendingOrders : subTab === 'shipped' ? shippedOrders : orders;
+    subTab === 'pending'
+      ? pendingOrders
+      : subTab === 'shipped'
+        ? shippedOrders
+        : subTab === 'canceled'
+          ? canceledOrders
+          : orders;
 
   const filteredCustomers = useMemo(() => {
     const q = customerSearch.trim().toLowerCase();
@@ -219,6 +223,19 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
       )
       .slice(0, 12);
   }, [customers, customerPickQuery]);
+
+  // 내 양식 매칭 모달에 전달할 현재 탭 기준 유효 대상 ID (취소 주문은 오발송 방지를 위해 제외)
+  const customTemplateTargetIds = useMemo(() => {
+    if (subTab === 'customers') {
+      const list =
+        selectedCustomerIds.size > 0
+          ? filteredCustomers.filter((c) => selectedCustomerIds.has(c.id))
+          : filteredCustomers;
+      return list.map((c) => c.id);
+    }
+    const raw = selectedIds.size > 0 ? displayed.filter((o) => selectedIds.has(o.id)) : displayed;
+    return raw.filter((o) => o.shippingStatus !== 'canceled').map((o) => o.id);
+  }, [subTab, selectedCustomerIds, filteredCustomers, selectedIds, displayed]);
 
   const openOrderAddressModal = (order: ShippingOrderItem) => {
     setEditingOrder({ ...order });
@@ -254,10 +271,15 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
         return;
       }
       try {
+        // 인터넷우체국 일부 업로더는 한글 파일명을 거부하므로 EPOST는 영문 파일명으로 내려받습니다.
+        const fallbackName =
+          courierProvider === 'EPOST'
+            ? 'epost_customers.xlsx'
+            : `택배양식_주소록_${COURIER_NAMES[courierProvider]}.xlsx`;
         await apiDownloadFile(
           '/api/shipping/export-courier',
           { courierProvider, groupSameBuyer, customerIds: targets.map((c) => c.id) },
-          `택배양식_주소록_${COURIER_NAMES[courierProvider]}.xlsx`
+          fallbackName
         );
         toast.success(
           `${COURIER_NAMES[courierProvider]} 고객 주소록(${targets.length}명) 엑셀 다운로드 완료`
@@ -281,10 +303,14 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
       return;
     }
     try {
+      const fallbackName =
+        courierProvider === 'EPOST'
+          ? 'epost_shipping.xlsx'
+          : `택배양식_${COURIER_NAMES[courierProvider]}.xlsx`;
       await apiDownloadFile(
         '/api/shipping/export-courier',
         { courierProvider, groupSameBuyer, orderIds: targets.map((o) => o.id) },
-        `택배양식_${COURIER_NAMES[courierProvider]}.xlsx`
+        fallbackName
       );
       toast.success(`${COURIER_NAMES[courierProvider]} 대량발송 엑셀 다운로드 완료`);
     } catch (err: any) {
@@ -352,6 +378,43 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
       toast.error('스마트스토어 발송처리 실패', err?.message);
     } finally {
       setDispatchingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(order.id);
+        return next;
+      });
+    }
+  };
+
+  const handleCancelRefundOrder = async (order: ShippingOrderItem) => {
+    if (order.shippingStatus === 'canceled' || cancelingIds.has(order.id)) return;
+    let confirmMsg =
+      `[${order.productName}] 주문을 판매취소·환불 처리하시겠습니까?\n` +
+      `• 주문은 '취소됨'으로 기록되고 순매출·택배양식에서 제외됩니다.\n` +
+      `• 연결 상품은 내 상품 워크스페이스에서 '판매중'으로 되돌아갑니다. (마켓 자동 재업로드는 실행하지 않습니다.)`;
+    if (order.externalProductOrderId) {
+      confirmMsg +=
+        '\n※ 스마트스토어 주문은 네이버 판매자센터에서도 취소/환불을 함께 처리해 주세요.';
+    }
+    if (!window.confirm(confirmMsg)) return;
+
+    setCancelingIds((prev) => new Set(prev).add(order.id));
+    try {
+      const res = await apiFetch<{ success: boolean; message?: string }>(
+        `/api/shipping/orders/${order.id}/cancel-refund`,
+        { method: 'POST' }
+      );
+      setSelectedIds((prev) => {
+        if (!prev.has(order.id)) return prev;
+        const next = new Set(prev);
+        next.delete(order.id);
+        return next;
+      });
+      toast.success(res.message || '판매취소·환불 처리가 완료되었습니다.');
+      onRefreshOrders();
+    } catch (err: any) {
+      toast.error('판매취소·환불 처리 실패', err?.message);
+    } finally {
+      setCancelingIds((prev) => {
         const next = new Set(prev);
         next.delete(order.id);
         return next;
@@ -509,12 +572,20 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
           <button
             type="button"
             onClick={() => void handleExportCourierExcel()}
-            className="min-h-9 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer"
+            className="min-h-10 sm:min-h-9 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-2xs whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer"
           >
             <Download className="w-3.5 h-3.5 shrink-0" />
             <span>
               택배사 엑셀 다운로드{activeSelectionCount > 0 ? ` (${activeSelectionCount})` : ''}
             </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setCustomTemplateOpen(true)}
+            className="min-h-10 sm:min-h-9 px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+            <span>내 양식 매칭</span>
           </button>
         </div>
       </div>
@@ -528,6 +599,7 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
           [
             { key: 'pending', label: `발송 대기 (${pendingOrders.length})` },
             { key: 'shipped', label: `발송 완료 (${shippedOrders.length})` },
+            { key: 'canceled', label: `취소·환불 (${canceledOrders.length})` },
             { key: 'all', label: `전체 (${orders.length})` },
             { key: 'customers', label: `고객 주소록 (${customers.length})` },
           ] as Array<{ key: ShippingSubTab; label: string }>
@@ -717,6 +789,7 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
           selectedIds={selectedIds}
           trackingDrafts={trackingDrafts}
           dispatchingIds={dispatchingIds}
+          cancelingIds={cancelingIds}
           onToggleSelect={(id) => toggleSetId(setSelectedIds, id)}
           onToggleSelectAll={() => {
             const all = displayed.every((o) => selectedIds.has(o.id));
@@ -729,6 +802,7 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
           onDispatchSmartStore={(ord) => void handleDispatchSmartStore(ord)}
           onEditAddress={openOrderAddressModal}
           onCopyNotice={handleCopyBuyerNotice}
+          onCancelRefundOrder={(ord) => void handleCancelRefundOrder(ord)}
         />
       )}
 
@@ -783,24 +857,9 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <FormField
-              label="수취인 성함"
-              value={editingOrder.buyerName}
-              placeholder="홍길동"
-              onChange={(v) => setEditingOrder({ ...editingOrder, buyerName: v })}
-            />
-            <FormField
-              label="닉네임 (선택)"
-              value={editingOrder.buyerNickname || ''}
-              placeholder="채널 닉네임"
-              onChange={(v) => setEditingOrder({ ...editingOrder, buyerNickname: v })}
-            />
-            <FormField
-              label="연락처"
-              value={editingOrder.buyerPhone}
-              placeholder="010-0000-0000"
-              onChange={(v) => setEditingOrder({ ...editingOrder, buyerPhone: v })}
-            />
+            <FormField label="수취인 성함" value={editingOrder.buyerName} placeholder="홍길동" onChange={(v) => setEditingOrder({ ...editingOrder, buyerName: v })} />
+            <FormField label="닉네임 (선택)" value={editingOrder.buyerNickname || ''} placeholder="채널 닉네임" onChange={(v) => setEditingOrder({ ...editingOrder, buyerNickname: v })} />
+            <FormField label="연락처" value={editingOrder.buyerPhone} placeholder="010-0000-0000" onChange={(v) => setEditingOrder({ ...editingOrder, buyerPhone: v })} />
           </div>
 
           <AddressFieldsGroup
@@ -848,30 +907,10 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
           onSave={() => void handleSaveCustomerModal()}
         >
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <FormField
-              label="고객 닉네임 / 아이디"
-              value={editingCustomer.nickname}
-              placeholder="예: 빈티지러버"
-              onChange={(v) => setEditingCustomer({ ...editingCustomer, nickname: v })}
-            />
-            <FormField
-              label="추가 채널 ID (틱톡·번장 등, 선택)"
-              value={editingCustomer.channelHandle}
-              placeholder="예: @vintage_buyer"
-              onChange={(v) => setEditingCustomer({ ...editingCustomer, channelHandle: v })}
-            />
-            <FormField
-              label="수취인 성함"
-              value={editingCustomer.realName}
-              placeholder="홍길동"
-              onChange={(v) => setEditingCustomer({ ...editingCustomer, realName: v })}
-            />
-            <FormField
-              label="연락처"
-              value={editingCustomer.phone}
-              placeholder="010-0000-0000"
-              onChange={(v) => setEditingCustomer({ ...editingCustomer, phone: v })}
-            />
+            <FormField label="고객 닉네임 / 아이디" value={editingCustomer.nickname} placeholder="예: 빈티지러버" onChange={(v) => setEditingCustomer({ ...editingCustomer, nickname: v })} />
+            <FormField label="추가 채널 ID (틱톡·번장 등, 선택)" value={editingCustomer.channelHandle} placeholder="예: @vintage_buyer" onChange={(v) => setEditingCustomer({ ...editingCustomer, channelHandle: v })} />
+            <FormField label="수취인 성함" value={editingCustomer.realName} placeholder="홍길동" onChange={(v) => setEditingCustomer({ ...editingCustomer, realName: v })} />
+            <FormField label="연락처" value={editingCustomer.phone} placeholder="010-0000-0000" onChange={(v) => setEditingCustomer({ ...editingCustomer, phone: v })} />
           </div>
 
           <AddressFieldsGroup
@@ -886,6 +925,15 @@ export function ShippingPage({ orders, onRefreshOrders }: ShippingPageProps) {
           />
         </ShippingModalShell>
       )}
+
+      {/* ==================== 내 택배사 양식 파일 자동 매칭 모달 ==================== */}
+      <CustomCourierTemplateModal
+        isOpen={customTemplateOpen}
+        mode={subTab === 'customers' ? 'customers' : 'orders'}
+        targetIds={customTemplateTargetIds}
+        groupSameBuyer={groupSameBuyer}
+        onClose={() => setCustomTemplateOpen(false)}
+      />
     </div>
   );
 }
