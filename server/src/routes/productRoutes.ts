@@ -1061,6 +1061,49 @@ productRouter.post('/bulk-delete', requireAuth, async (req: AuthenticatedRequest
 });
 
 /**
+ * R2/외부 스토리지가 빈 값이나 `application/octet-stream` 등 비-이미지 MIME으로 응답해도
+ * 저장된 메타 MIME(`im.mimeType`) → URL 확장자(`.png`/`.webp`/`.jpg`) 순으로 안전 폴백해
+ * ZIP 엔트리 확장자와 `image-proxy` 응답 헤더가 깨지지 않도록 정규화합니다.
+ */
+function extractValidImageMime(raw?: string): string {
+  const cleaned = String(raw || '').split(';')[0].trim().toLowerCase();
+  if (!/^image\/[a-z0-9.+-]+$/.test(cleaned)) return '';
+  if (cleaned === 'image/jpg') return 'image/jpeg';
+  return cleaned;
+}
+
+function extractImageMimeFromUrl(imageUrl?: string): string {
+  const cleanPath = String(imageUrl || '').trim().split(/[?#]/)[0].toLowerCase();
+  if (cleanPath.endsWith('.png')) return 'image/png';
+  if (cleanPath.endsWith('.webp')) return 'image/webp';
+  if (cleanPath.endsWith('.jpg') || cleanPath.endsWith('.jpeg')) return 'image/jpeg';
+  return '';
+}
+
+export function resolveImageMimeAndExt(
+  fetchedMime?: string,
+  storedMime?: string,
+  imageUrl?: string
+): { mimeType: string; ext: '.png' | '.webp' | '.jpg' } {
+  const candidate =
+    extractValidImageMime(fetchedMime) ||
+    extractValidImageMime(storedMime) ||
+    extractImageMimeFromUrl(imageUrl) ||
+    'image/jpeg';
+
+  if (candidate.includes('png')) {
+    return { mimeType: 'image/png', ext: '.png' };
+  }
+  if (candidate.includes('webp')) {
+    return { mimeType: 'image/webp', ext: '.webp' };
+  }
+  if (candidate.includes('jpeg')) {
+    return { mimeType: 'image/jpeg', ext: '.jpg' };
+  }
+  return { mimeType: candidate, ext: '.jpg' };
+}
+
+/**
  * 당근마켓 등 수동 업로드 시 브라우저 다중 파일 다운로드 차단을 0%로 해결하기 위한
  * 서버 무손실(PKZIP 2.0 STORE) 단일 ZIP 다운로드 API
  * - `?reverse=1` 전달 시 마지막 이미지부터 역순 + `01_`, `02_` 순번 접두어로 묶어
@@ -1090,10 +1133,12 @@ productRouter.get('/:id/images-zip', requireAuth, async (req: AuthenticatedReque
         try {
           const { buffer, mimeType } = await readImageBufferFromUrl(im.url);
           if (!buffer || buffer.length === 0) return null;
+          const resolved = resolveImageMimeAndExt(mimeType, im.mimeType, im.url);
           return {
             origIdx,
             buffer,
-            mimeType: mimeType || im.mimeType || 'image/jpeg',
+            mimeType: resolved.mimeType,
+            ext: resolved.ext,
           };
         } catch (err: any) {
           console.warn(
@@ -1106,7 +1151,8 @@ productRouter.get('/:id/images-zip', requireAuth, async (req: AuthenticatedReque
     );
 
     const validItems = loaded.filter(
-      (item): item is { origIdx: number; buffer: Buffer; mimeType: string } => item !== null
+      (item): item is { origIdx: number; buffer: Buffer; mimeType: string; ext: '.png' | '.webp' | '.jpg' } =>
+        item !== null
     );
     if (validItems.length === 0) {
       res.status(502).json({
@@ -1129,15 +1175,9 @@ productRouter.get('/:id/images-zip', requireAuth, async (req: AuthenticatedReque
       rawCode.replace(/[^a-zA-Z0-9_-]/g, '').replace(/^[-_]+|[-_]+$/g, '') || fallbackCode;
 
     const zipEntries = validItems.map((item, seq) => {
-      const lowerMime = String(item.mimeType || '').toLowerCase();
-      const ext = lowerMime.includes('png')
-        ? '.png'
-        : lowerMime.includes('webp')
-          ? '.webp'
-          : '.jpg';
       const origNum = String(item.origIdx + 1).padStart(2, '0');
       const mainSuffix = item.origIdx === 0 ? '_main' : '';
-      const baseName = `gujefit_${safeCode}_${origNum}${mainSuffix}${ext}`;
+      const baseName = `gujefit_${safeCode}_${origNum}${mainSuffix}${item.ext}`;
       const name = reverse ? `${String(seq + 1).padStart(2, '0')}_${baseName}` : baseName;
       return { name, data: item.buffer };
     });
@@ -1150,6 +1190,13 @@ productRouter.get('/:id/images-zip', requireAuth, async (req: AuthenticatedReque
     res.setHeader(
       'Content-Disposition',
       `attachment; filename="gujefit_${asciiSafeCode}_${zipEntries.length}photos.zip"; filename*=UTF-8''${encodeURIComponent(utf8FileName)}`
+    );
+    // 일부 외부 이미지가 스킵되었을 때 브라우저 fetch에서 부분 누락을 즉시 감지할 수 있도록 장수 헤더 노출
+    res.setHeader('X-Gujefit-Zip-Count', String(zipEntries.length));
+    res.setHeader('X-Gujefit-Zip-Total', String(product.images.length));
+    res.setHeader(
+      'Access-Control-Expose-Headers',
+      'Content-Disposition, X-Gujefit-Zip-Count, X-Gujefit-Zip-Total'
     );
     res.setHeader('Cache-Control', 'no-store');
     res.send(zipBuf);
@@ -1173,20 +1220,16 @@ productRouter.get('/:id/image-proxy/:imgIdx', requireAuth, async (req: Authentic
       res.status(404).end();
       return;
     }
-    const { buffer, mimeType } = await readImageBufferFromUrl(product.images[idx].url);
-    res.setHeader('Content-Type', mimeType);
+    const targetImage = product.images[idx];
+    const { buffer, mimeType } = await readImageBufferFromUrl(targetImage.url);
+    const resolved = resolveImageMimeAndExt(mimeType, targetImage.mimeType, targetImage.url);
+    res.setHeader('Content-Type', resolved.mimeType);
     if (String(req.query.download || '') === '1') {
       // 모바일/PC 브라우저에서 즉시 파일로 저장할 수 있도록 안전한 파일명으로 Content-Disposition 지정
       const safeCode =
         (product.productCode || '').trim().replace(/[^a-zA-Z0-9_-]/g, '') ||
         String(product.seqNum || product.id);
-      const lowerMime = String(mimeType || '').toLowerCase();
-      const ext = lowerMime.includes('png')
-        ? '.png'
-        : lowerMime.includes('webp')
-          ? '.webp'
-          : '.jpg';
-      const fname = `gujefit_${safeCode}_${String(idx + 1).padStart(2, '0')}${ext}`;
+      const fname = `gujefit_${safeCode}_${String(idx + 1).padStart(2, '0')}${resolved.ext}`;
       res.setHeader('Content-Disposition', `attachment; filename="${fname}"`);
     }
     res.setHeader('Cache-Control', 'private, max-age=3600');

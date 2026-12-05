@@ -8,6 +8,7 @@ import { createServerApp } from '../server/src/index.js';
 import { dbStore } from '../server/src/db/store.js';
 import { issueAuthToken } from '../server/src/middleware/authMiddleware.js';
 import { autoCollectGeneratedModelFit } from '../server/src/routes/fittingRoutes.js';
+import { resolveImageMimeAndExt } from '../server/src/routes/productRoutes.js';
 import { buildFormattedProductFields } from '../server/src/services/ai/productAiService.js';
 import { selectBestBaseModelForGarment } from '../server/src/services/ai/serverlessVtonService.js';
 import { buildUncompressedZip, crc32 } from '../server/src/services/image/zipStore.js';
@@ -223,9 +224,9 @@ async function main() {
     await verifyFolderProductCodeRules(baseUrl, token, sampleBuf.toString('base64'));
     console.log('   ✅ 폴더별 일련번호 · 구분자/자릿수 · 중복 건너뛰기 · 재발급/유지 이동 · 순환 차단 · 삭제 보정 통과');
 
-    console.log('🔍 [3++/6] 무손실 단일 ZIP 다운로드(정순/역순/404) 및 사용자 선택 condition 우선 보존 검증...');
+    console.log('🔍 [3++/6] 무손실 단일 ZIP 다운로드(정순/역순/장수헤더/401/404) · MIME 폴백 및 사용자 선택 condition 우선 보존 검증...');
     await verifyConditionAndLosslessZipIntegrity(baseUrl, token, productId);
-    console.log('   ✅ PKZIP 2.0 STORE 무손실 바이트 일치(정순/역순) · 404 차단 · condition 우선 보존 통과');
+    console.log('   ✅ PKZIP 2.0 STORE 무손실 바이트 일치(정순/역순) · 장수 헤더 · MIME 폴백 · 401/404 차단 · condition 우선 보존 통과');
 
     console.log('🔍 [4/6] 번개장터 · 스마트스토어 · 카페24 엑셀(.xlsx) 및 맞춤 템플릿 매핑 검증...');
     for (const target of ['bunjang', 'naver_smartstore', 'cafe24'] as const) {
@@ -2776,27 +2777,64 @@ async function verifyConditionAndLosslessZipIntegrity(
   assert.ok(unitEntries[1].name.endsWith('_2.jpg'), `중복 파일명 _2 회피 실패: ${unitEntries[1].name}`);
   assert.ok(unitEntries[2].name.endsWith('_3.jpg'), `중복 파일명 _3 회피 실패: ${unitEntries[2].name}`);
 
-  // 2) 무손실 ZIP API 통합 검증 (정순 / 역순 / 404)
-  const [origFirstRes, origLastRes, fwdZipRes, revZipRes, missingZipRes] = await Promise.all([
-    fetch(`${baseUrl}/api/products/${productId}/image-proxy/0`, {
-      headers: { Authorization: `Bearer ${token}` },
-    }),
-    fetch(`${baseUrl}/api/products/${productId}/image-proxy/4`, {
-      headers: { Authorization: `Bearer ${token}` },
-    }),
-    fetch(`${baseUrl}/api/products/${productId}/images-zip`, {
-      headers: { Authorization: `Bearer ${token}` },
-    }),
-    fetch(`${baseUrl}/api/products/${productId}/images-zip?reverse=1`, {
-      headers: { Authorization: `Bearer ${token}` },
-    }),
-    fetch(`${baseUrl}/api/products/99999999/images-zip`, {
-      headers: { Authorization: `Bearer ${token}` },
-    }),
-  ]);
+  // 1-2) 비-이미지 MIME(application/octet-stream 등) 폴백 정규화 단위 검증
+  assert.deepEqual(
+    resolveImageMimeAndExt('application/octet-stream', 'image/png', 'https://img.gujefit.com/a.jpg'),
+    { mimeType: 'image/png', ext: '.png' },
+    'octet-stream 응답 시 저장된 im.mimeType 폴백 실패'
+  );
+  assert.deepEqual(
+    resolveImageMimeAndExt(
+      'application/octet-stream',
+      'application/octet-stream',
+      'https://img.gujefit.com/a.webp?v=2'
+    ),
+    { mimeType: 'image/webp', ext: '.webp' },
+    '비-이미지 메타 MIME 시 URL .webp 확장자 폴백 실패'
+  );
+  assert.deepEqual(
+    resolveImageMimeAndExt('', undefined, 'https://img.gujefit.com/a.PNG#hash'),
+    { mimeType: 'image/png', ext: '.png' },
+    '빈 MIME 시 URL .PNG 대문자 확장자 폴백 실패'
+  );
+  assert.deepEqual(
+    resolveImageMimeAndExt('image/jpg; charset=binary', '', 'https://img.gujefit.com/no-ext'),
+    { mimeType: 'image/jpeg', ext: '.jpg' },
+    'image/jpg 파라미터 포함 MIME 정규화 실패'
+  );
+  assert.deepEqual(
+    resolveImageMimeAndExt('', '', 'https://img.gujefit.com/no-ext'),
+    { mimeType: 'image/jpeg', ext: '.jpg' },
+    'MIME·확장자 모두 없을 때 기본 image/jpeg 폴백 실패'
+  );
+
+  // 2) 무손실 ZIP API 통합 검증 (정순 / 역순 / 장수 헤더 / 404 / 무인증 401)
+  const [origFirstRes, origLastRes, fwdZipRes, revZipRes, missingZipRes, unauthZipRes] =
+    await Promise.all([
+      fetch(`${baseUrl}/api/products/${productId}/image-proxy/0`, {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      fetch(`${baseUrl}/api/products/${productId}/image-proxy/4`, {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      fetch(`${baseUrl}/api/products/${productId}/images-zip`, {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      fetch(`${baseUrl}/api/products/${productId}/images-zip?reverse=1`, {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      fetch(`${baseUrl}/api/products/99999999/images-zip`, {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      fetch(`${baseUrl}/api/products/${productId}/images-zip`),
+    ]);
 
   assert.equal(origFirstRes.status, 200, 'image-proxy/0 조회 실패');
   assert.equal(origLastRes.status, 200, 'image-proxy/4 조회 실패');
+  assert.ok(
+    String(origFirstRes.headers.get('content-type') || '').startsWith('image/'),
+    `image-proxy/0 Content-Type 오류: ${origFirstRes.headers.get('content-type')}`
+  );
   const origFirstBuf = Buffer.from(await origFirstRes.arrayBuffer());
   const origLastBuf = Buffer.from(await origLastRes.arrayBuffer());
   assert.ok(origFirstBuf.length > 0 && origLastBuf.length > 0, '원본 이미지 버퍼가 비어 있습니다.');
@@ -2809,6 +2847,25 @@ async function verifyConditionAndLosslessZipIntegrity(
   assert.ok(
     String(fwdZipRes.headers.get('cache-control') || '').includes('no-store'),
     `정순 Cache-Control no-store 누락: ${fwdZipRes.headers.get('cache-control')}`
+  );
+  assert.equal(
+    fwdZipRes.headers.get('x-gujefit-zip-count'),
+    '5',
+    `정순 X-Gujefit-Zip-Count 헤더 불일치: ${fwdZipRes.headers.get('x-gujefit-zip-count')}`
+  );
+  assert.equal(
+    fwdZipRes.headers.get('x-gujefit-zip-total'),
+    '5',
+    `정순 X-Gujefit-Zip-Total 헤더 불일치: ${fwdZipRes.headers.get('x-gujefit-zip-total')}`
+  );
+  const fwdExposedHeaders = String(
+    fwdZipRes.headers.get('access-control-expose-headers') || ''
+  ).toLowerCase();
+  assert.ok(
+    fwdExposedHeaders.includes('content-disposition') &&
+      fwdExposedHeaders.includes('x-gujefit-zip-count') &&
+      fwdExposedHeaders.includes('x-gujefit-zip-total'),
+    `정순 Access-Control-Expose-Headers 누락: ${fwdExposedHeaders}`
   );
   const fwdDisposition = String(fwdZipRes.headers.get('content-disposition') || '');
   assert.ok(
@@ -2832,6 +2889,25 @@ async function verifyConditionAndLosslessZipIntegrity(
     String(revZipRes.headers.get('content-type') || '').includes('application/zip'),
     `역순 Content-Type 오류: ${revZipRes.headers.get('content-type')}`
   );
+  assert.equal(
+    revZipRes.headers.get('x-gujefit-zip-count'),
+    '5',
+    `역순 X-Gujefit-Zip-Count 헤더 불일치: ${revZipRes.headers.get('x-gujefit-zip-count')}`
+  );
+  assert.equal(
+    revZipRes.headers.get('x-gujefit-zip-total'),
+    '5',
+    `역순 X-Gujefit-Zip-Total 헤더 불일치: ${revZipRes.headers.get('x-gujefit-zip-total')}`
+  );
+  const revExposedHeaders = String(
+    revZipRes.headers.get('access-control-expose-headers') || ''
+  ).toLowerCase();
+  assert.ok(
+    revExposedHeaders.includes('content-disposition') &&
+      revExposedHeaders.includes('x-gujefit-zip-count') &&
+      revExposedHeaders.includes('x-gujefit-zip-total'),
+    `역순 Access-Control-Expose-Headers 누락: ${revExposedHeaders}`
+  );
   const revZipBuf = Buffer.from(await revZipRes.arrayBuffer());
   const revEntries = parseUncompressedZip(revZipBuf);
   assert.equal(revEntries.length, 5, `역순 ZIP 엔트리 개수 불일치: ${revEntries.length}`);
@@ -2854,6 +2930,13 @@ async function verifyConditionAndLosslessZipIntegrity(
 
   assert.equal(missingZipRes.status, 404, '존재하지 않는 상품(99999999) ZIP 요청이 404가 아닙니다.');
   await missingZipRes.text();
+
+  assert.equal(
+    unauthZipRes.status,
+    401,
+    'Authorization 헤더와 ?token= 없는 images-zip 요청이 HTTP 401로 차단되지 않았습니다.'
+  );
+  await unauthZipRes.text();
 
   // 3) 사용자 선택 condition 우선 보존 검증 (AI가 Market_Description_KR에 삽입한 상태값 덮어쓰기/중복 차단)
   const formatted = buildFormattedProductFields(
