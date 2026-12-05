@@ -639,11 +639,11 @@ export function MobileApp({
                         <button
                           type="button"
                           onClick={() => setQuickUploadItem(p)}
-                          title="사진 저장 · 텍스트 복사"
-                          className="flex-1 min-w-0 min-h-10 py-2 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-1 whitespace-nowrap transition cursor-pointer"
+                          title="당근 사진 저장 · 실측 복사"
+                          className="flex-1 min-w-0 min-h-10 py-2 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
                         >
-                          <Download className="w-3.5 h-3.5 shrink-0" />
-                          <span className="truncate">저장·복사</span>
+                          <MarketLogo market="daangn" size="2xs" />
+                          <span className="truncate">당근 저장</span>
                         </button>
                         <button
                           type="button"
@@ -708,7 +708,11 @@ export function MobileApp({
       </nav>
 
       <UniversalQuickUploadModal
-        product={quickUploadItem}
+        product={
+          quickUploadItem
+            ? products.find((p) => p.id === quickUploadItem.id) || quickUploadItem
+            : null
+        }
         onClose={() => setQuickUploadItem(null)}
       />
       <AiFittingModal

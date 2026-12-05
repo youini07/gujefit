@@ -33,6 +33,7 @@ import {
 import { buildNormalizedMarketPayload } from '../shared/autoUploadPayload.js';
 import {
   computeSafeGujeroDiscountedPrice,
+  formatDaangnMeasurementText,
   parseSafeKrwInteger,
 } from '../shared/priceUtils.js';
 import {
@@ -56,14 +57,52 @@ import {
  * 구제핏 (GUJEFIT) 전 계층 비즈니스 로직 & REST API 통합 자체 검증 스위트
  */
 async function main() {
-  console.log('🔍 [1/6] 가격 및 할인율 무결성(Financial Integrity) 단위 검증...');
+  console.log('🔍 [1/6] 가격 및 할인율 무결성(Financial Integrity) · 당근 실측 포맷 단위 검증...');
   assert.equal(parseSafeKrwInteger('35000.00'), 35000, '소수점 100배 폭등 방지 실패');
   assert.equal(parseSafeKrwInteger('35,000원'), 35000);
   // 19,900원 @ 1% 할인 시 반올림으로 20,000원이 되어 원가를 초과 역전하면 안 됨 -> 19,000원이어야 함
   const gujero19900 = computeSafeGujeroDiscountedPrice(19900, 1);
   assert.ok(gujero19900 <= 19900 && gujero19900 === 19000, `원가 역전 방지 실패: ${gujero19900}`);
   assert.equal(computeSafeGujeroDiscountedPrice(45000, 10), 41000);
-  console.log('   ✅ 가격 파싱 및 구제로 원가 역전 방지 검증 통과');
+
+  // 당근 업로드 전용 실측(cm + inch) · 제품번호/관리코드 통합 복사 포맷 회귀 검증
+  assert.equal(
+    formatDaangnMeasurementText('60,70', 25, 'Test001'),
+    '실측사이즈\n\n가슴둘레(허리)\u3000\u300060cm (23.6")\n총장\u3000\u3000\u3000\u3000\u3000\u3000\u2004\u200470cm (27.6")\n25, Test001',
+    '당근 실측 2항목(관리코드 포함) 포맷 불일치'
+  );
+  const daangnNoCodeLines = formatDaangnMeasurementText('60,70', 25, '').split('\n');
+  const daangnNoCodeLastLine = daangnNoCodeLines[daangnNoCodeLines.length - 1];
+  assert.equal(daangnNoCodeLastLine, '25', '관리코드 공란 시 끝줄은 제품번호만 있어야 합니다.');
+  assert.ok(!daangnNoCodeLastLine.includes(','), '관리코드 공란 시 끝줄에 쉼표가 없어야 합니다.');
+
+  const daangnWithUnit = formatDaangnMeasurementText('60cm, 70cm', 4, 'A-1');
+  assert.ok(!daangnWithUnit.includes('cmcm'), 'cm 단위 중복(cmcm) 방지 실패');
+  assert.ok(daangnWithUnit.includes('60cm (23.6")'), '60cm 인치 변환 누락');
+  assert.ok(daangnWithUnit.includes('70cm (27.6")'), '70cm 인치 변환 누락');
+
+  const daangnDecimal = formatDaangnMeasurementText('55.5, 68.5', 10, 'T01');
+  assert.ok(daangnDecimal.includes('55.5cm (21.9")'), '소수점 실측(55.5) 인치 변환 오류');
+  assert.ok(daangnDecimal.includes('68.5cm (27.0")'), '소수점 실측(68.5) 인치 변환 오류');
+
+  assert.equal(
+    formatDaangnMeasurementText('60', 3, ''),
+    '실측사이즈\n\n가슴둘레(허리)\u3000\u300060cm (23.6")\n3',
+    '당근 실측 1항목 포맷 불일치'
+  );
+  assert.equal(
+    formatDaangnMeasurementText('', 7, 'X1'),
+    '7, X1',
+    '당근 실측 공란 포맷 불일치'
+  );
+  const daangnNonNumeric = formatDaangnMeasurementText('FREE, 0', 8, 'Z1');
+  assert.ok(!daangnNonNumeric.includes('NaN'), '비숫자/0 이하 실측 입력에서 NaN 발생');
+  assert.ok(
+    daangnNonNumeric.includes('가슴둘레(허리)\u3000\u3000FREE') &&
+      daangnNonNumeric.includes('총장\u3000\u3000\u3000\u3000\u3000\u3000\u2004\u20040'),
+    '비숫자/0 이하 실측 원본 유지 실패'
+  );
+  console.log('   ✅ 가격 파싱 · 구제로 원가 역전 방지 · 당근 실측 포맷 검증 통과');
 
   console.log('🔍 [2/6] 통합 웹 백엔드 서버 기동 및 회원가입·무료크레딧·QR토큰 검증...');
   const app = await createServerApp();

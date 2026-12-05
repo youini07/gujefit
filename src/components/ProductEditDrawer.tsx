@@ -4,7 +4,6 @@ import {
   ArrowUp,
   ChevronDown,
   ChevronUp,
-  Download,
   Eye,
   Layers,
   RefreshCw,
@@ -19,6 +18,7 @@ import { apiFetch, apiFetchBlob } from '../lib/api';
 import { removeBackgroundInBrowser } from '../lib/imageTools';
 import { getChannelPlacementPreview, STANDARD_CATEGORIES } from '../../shared/categories';
 import type { ProductImageItem, ProductItem, TargetGroup } from '../../shared/types';
+import { MarketLogo } from './MarketLogo';
 import { ProductPriceResearchBox } from './ProductPriceResearchBox';
 import { isProductRegisteredOnChannel, WORKSPACE_CHANNELS } from './WorkspaceChannelBar';
 import { useToast } from './ToastContext';
@@ -351,10 +351,11 @@ export function ProductEditDrawer({
               <button
                 type="button"
                 onClick={() => onOpenQuickSave(form)}
+                title="당근 사진 저장 · 실측 복사"
                 className="min-h-10 sm:min-h-0 sm:h-9 px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5 text-slate-600 shrink-0" />
-                <span>사진저장 · 복사</span>
+                <MarketLogo market="daangn" size="2xs" />
+                <span>당근 저장</span>
               </button>
             )}
             <button

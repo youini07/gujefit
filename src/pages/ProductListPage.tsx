@@ -40,12 +40,13 @@ interface ProductListPageProps {
   onOpenUploadModal: (mode?: 'checklist' | 'sample') => void;
   onEditProduct: (product: ProductItem) => void;
   onFittingProduct: (product: ProductItem) => void;
+  onQuickShareDaangn?: (product: ProductItem) => void;
   onNavigateSettings: () => void;
 }
 
 export function ProductListPage({
   products, viewMode, onChangeViewMode, onRefresh,
-  onOpenUploadModal, onEditProduct, onFittingProduct, onNavigateSettings,
+  onOpenUploadModal, onEditProduct, onFittingProduct, onQuickShareDaangn, onNavigateSettings,
 }: ProductListPageProps) {
   const toast = useToast();
   const [statusFilter, setStatusFilter] = useState<'onsale' | 'sold' | 'all'>('onsale');
@@ -760,6 +761,7 @@ export function ProductListPage({
           onRunChannelAction={handleSingleChannelAction}
           onRequestMarkSold={handleRequestMarkSold}
           onRestoreOnSale={(p) => void handleStatusChange(p, 'onsale')}
+          onQuickShareDaangn={onQuickShareDaangn}
         />
       )}
 

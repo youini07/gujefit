@@ -381,6 +381,7 @@ function RootController() {
                   }}
                   onEditProduct={(p) => setEditingProduct(p)}
                   onFittingProduct={(p) => setFittingProduct(p)}
+                  onQuickShareDaangn={(p) => setQuickSaveProduct(p)}
                   onNavigateSettings={() => {
                     setSettingsTab('helper');
                     setSettingsTabTick((n) => n + 1);

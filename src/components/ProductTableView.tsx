@@ -15,6 +15,7 @@ import {
   WORKSPACE_CHANNELS,
   type WorkspaceChannelKey,
 } from './WorkspaceChannelBar';
+import { MarketLogo } from './MarketLogo';
 import { useToast } from './ToastContext';
 
 interface CodeDraftEntry {
@@ -44,6 +45,7 @@ interface ProductTableViewProps {
   ) => Promise<void>;
   onRequestMarkSold: (product: ProductItem) => void;
   onRestoreOnSale: (product: ProductItem) => Promise<void> | void;
+  onQuickShareDaangn?: (product: ProductItem) => void;
 }
 
 function formatProductLabel(p: ProductItem): string {
@@ -78,6 +80,7 @@ export function ProductTableView({
   onRunChannelAction,
   onRequestMarkSold,
   onRestoreOnSale,
+  onQuickShareDaangn,
 }: ProductTableViewProps) {
   const toast = useToast();
   // 서버 값(source)을 함께 보관해 주기적 폴링 중 입력 유실을 막고, 상세 드로어에서 수정된 최신 값은 자동 반영합니다.
@@ -260,8 +263,8 @@ export function ProductTableView({
                       {buildMobileMetaSummary(p)}
                     </div>
 
-                    <div className="flex items-center gap-1.5">
-                      <div className="w-[88px] h-[26px] shrink-0 rounded-md border border-slate-300 bg-white inline-flex items-center overflow-hidden focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-600/15 transition">
+                    <div className="flex items-center gap-1">
+                      <div className="w-[82px] h-[26px] shrink-0 rounded-md border border-slate-300 bg-white inline-flex items-center overflow-hidden focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-600/15 transition">
                         <span
                           title={`시스템 고유 코드 #${p.seqNum}`}
                           className="h-full px-1.5 text-[10px] font-mono font-extrabold bg-slate-100 border-r border-slate-200 text-slate-600 inline-flex items-center shrink-0 tabular-nums"
@@ -278,11 +281,11 @@ export function ProductTableView({
                             if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
                           }}
                           placeholder="품번"
-                          className="h-full w-full min-w-0 px-1.5 bg-white text-[11px] font-mono font-bold text-slate-800 placeholder:text-slate-400 placeholder:font-sans placeholder:font-normal focus:outline-none"
+                          className="h-full w-full min-w-0 px-1 bg-white text-[11px] font-mono font-bold text-slate-800 placeholder:text-slate-400 placeholder:font-sans placeholder:font-normal focus:outline-none"
                         />
                       </div>
 
-                      <div className="flex-1 min-w-0 max-w-[106px] h-[26px] relative">
+                      <div className="flex-1 min-w-[72px] max-w-[96px] h-[26px] relative">
                         <input
                           type="text"
                           inputMode="numeric"
@@ -294,7 +297,7 @@ export function ProductTableView({
                             if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
                           }}
                           placeholder="가격"
-                          className="w-full h-full px-2 pr-5 rounded-md border border-slate-300 bg-white text-xs font-extrabold text-slate-900 tabular-nums text-right placeholder:text-slate-400 placeholder:font-normal placeholder:text-left focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
+                          className="w-full h-full px-1.5 pr-4.5 rounded-md border border-slate-300 bg-white text-xs font-extrabold text-slate-900 tabular-nums text-right placeholder:text-slate-400 placeholder:font-normal placeholder:text-left focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 transition"
                         />
                         <span
                           aria-hidden="true"
@@ -303,6 +306,19 @@ export function ProductTableView({
                           원
                         </span>
                       </div>
+
+                      {onQuickShareDaangn && (
+                        <button
+                          type="button"
+                          onClick={() => onQuickShareDaangn(p)}
+                          aria-label={`#${p.seqNum} 당근 사진 저장 및 실측 복사`}
+                          title="당근 사진 저장 · 실측 복사"
+                          className="ml-auto h-[26px] px-1.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 active:scale-[0.98] text-slate-800 text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
+                        >
+                          <MarketLogo market="daangn" size="2xs" />
+                          <span>당근</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
