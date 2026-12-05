@@ -1,3 +1,4 @@
+import { Jimp, ResizeStrategy } from 'jimp';
 import { dbStore } from '../../db/store.js';
 import { readImageBufferFromUrl, uploadBase64Image } from '../../storage/storageService.js';
 import {
@@ -28,6 +29,72 @@ export interface PreloadedOriginalImage {
   buffer: Buffer;
   mimeType: string;
   base64: string;
+}
+
+// Gemini inlineData 요청 20MB 한도 보호 가드 (14MB base64 ≈ 10.5MB 바이너리)
+const GEMINI_MAX_TOTAL_BASE64_CHARS = 14_000_000;
+const GEMINI_FALLBACK_MAX_SIDE = 1280;
+const GEMINI_FALLBACK_JPEG_QUALITY = 84;
+
+/**
+ * 왜 AI 분석용 사본만 별도 축소하는가:
+ * - R2 및 디테일컷·누끼에 쓰이는 2048px JPEG(0.92) 고화질 원본은 절대 손상시키지 않고,
+ * - 최대 8장 합산 base64 길이가 14MB를 초과하는 초대형 요청에 한해서만 Gemini 전송 사본을
+ *   긴 변 1280px / JPEG 84로 축소해 API 20MB 페이로드 초과 오류를 예방합니다.
+ * - 14MB 이하 일반 요청은 디코딩 없이 즉시 통과(0ms 오버헤드)하며, 개별 축소 실패 시 원본 사본을 유지합니다.
+ */
+async function prepareImagesForGeminiAnalysis(
+  sourceImages: PreloadedOriginalImage[]
+): Promise<Array<{ mimeType: string; base64: string }>> {
+  const totalBase64Length = sourceImages.reduce((sum, img) => sum + img.base64.length, 0);
+  if (totalBase64Length <= GEMINI_MAX_TOTAL_BASE64_CHARS) {
+    return sourceImages.map((img) => ({
+      mimeType: img.mimeType,
+      base64: img.base64,
+    }));
+  }
+
+  const resized = await Promise.all(
+    sourceImages.map(async (img, idx) => {
+      try {
+        const jimpImg = await Jimp.read(img.buffer);
+        const origW = Number(jimpImg.bitmap?.width) || 0;
+        const origH = Number(jimpImg.bitmap?.height) || 0;
+        if (origW > GEMINI_FALLBACK_MAX_SIDE || origH > GEMINI_FALLBACK_MAX_SIDE) {
+          const ratio = Math.min(
+            GEMINI_FALLBACK_MAX_SIDE / origW,
+            GEMINI_FALLBACK_MAX_SIDE / origH
+          );
+          const nextW = Math.max(1, Math.round(origW * ratio));
+          const nextH = Math.max(1, Math.round(origH * ratio));
+          jimpImg.resize({ w: nextW, h: nextH, mode: ResizeStrategy.BICUBIC });
+        }
+        const jpegBuf = await jimpImg.getBuffer('image/jpeg', {
+          quality: GEMINI_FALLBACK_JPEG_QUALITY,
+        });
+        const nextBase64 = jpegBuf.toString('base64');
+        // 재인코딩 결과가 오히려 크다면 원본 사본을 그대로 전달
+        if (nextBase64.length >= img.base64.length) {
+          return { mimeType: img.mimeType, base64: img.base64 };
+        }
+        return { mimeType: 'image/jpeg', base64: nextBase64 };
+      } catch (err) {
+        console.warn(
+          `[AnalysisQueue] Gemini 분석 사본 축소 실패(#${idx + 1}) — 원본 사본으로 폴백:`,
+          err
+        );
+        return { mimeType: img.mimeType, base64: img.base64 };
+      }
+    })
+  );
+
+  const afterLength = resized.reduce((sum, img) => sum + img.base64.length, 0);
+  console.log(
+    `[AnalysisQueue] Gemini 20MB 한도 보호: AI 분석 사본만 축소 (${sourceImages.length}장, ${(
+      totalBase64Length / 1_000_000
+    ).toFixed(2)}MB → ${(afterLength / 1_000_000).toFixed(2)}MB base64)`
+  );
+  return resized;
 }
 
 export interface AnalysisTaskParams {
@@ -133,18 +200,18 @@ async function runSingleAnalysisTask(params: AnalysisTaskParams): Promise<void> 
 
     // Step 1: 3중 병렬 파이프라인 동시 착수 (A: Gemini 분석, B: 8부위 디테일컷 4장, C: GPU 누끼)
     const aiStartedAt = Date.now();
-    const aiPromise = analyzeProductOnServer({
-      images: originalBuffers.slice(0, 8).map((b) => ({
-        mimeType: b.mimeType,
-        base64: b.base64,
-      })),
-      defectInfo: product.defect,
-      customPrompt: user.customAnalysisPrompt,
-      customCodeRule: user.customCodeRule,
-      customFooterText: user.marketFooterText,
-      userId: user.id,
-      username: user.username,
-    }).finally(() => {
+    const aiPromise = (async () => {
+      const aiImages = await prepareImagesForGeminiAnalysis(originalBuffers.slice(0, 8));
+      return analyzeProductOnServer({
+        images: aiImages,
+        defectInfo: product.defect,
+        customPrompt: user.customAnalysisPrompt,
+        customCodeRule: user.customCodeRule,
+        customFooterText: user.marketFooterText,
+        userId: user.id,
+        username: user.username,
+      });
+    })().finally(() => {
       aiMs = Date.now() - aiStartedAt;
     });
 

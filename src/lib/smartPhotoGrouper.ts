@@ -242,7 +242,8 @@ export async function analyzeFilesForBulkUpload(
         const pathParts = relPath.split(/[\\/]/).filter(Boolean);
         const folderName = pathParts.length >= 2 ? pathParts[pathParts.length - 2] : '';
 
-        const compressed = await compressImageFileToDataUrl(file, 1280, 0.84);
+        // PC 대량 업로드 원본도 단건·모바일과 동일한 2048px JPEG 0.92 고화질로 보존
+        const compressed = await compressImageFileToDataUrl(file, 2048, 0.92);
         const sig = await extractVisualSignature(compressed.dataUrl);
 
         const lowerName = file.name.toLowerCase();

@@ -1,10 +1,10 @@
 /**
  * [src/lib/imageTools.ts]
- * 1) 스마트폰(아이폰 HEIC 포함)·PC 대용량 원본 사진을 1280px 고속 압축(~200KB)하여 업로드 속도를 극대화하는 유틸
+ * 1) 스마트폰(아이폰 HEIC 포함)·PC 대용량 원본 사진을 최대 2048px 고화질 JPEG(0.92)로 압축해 선명도와 업로드 속도를 균형 있게 유지하는 유틸
  * 2) 드래그 앤 드롭 시 파일 및 하위 폴더까지 빠짐없이 추출하는 재귀 스캐너
- * 3) 2단 지능형 배경 제거(누끼) 엔진:
- *    - 1순위: Google Cloud Run L4 GPU `birefnet-general` (다림질 SMOOTH + 명암 1.15x + 920×1240 꽉 찬 배치)
- *    - 2순위: 브라우저 무과금 `@imgly/background-removal` (`isnet` FP32 + 알파 경계 디프린지 + 명암 1.15x + 920×1240)
+ * 3) 2단 지능형 배경 제거(누끼) 엔진 (전처리 최대 1600px JPEG 0.92):
+ *    - 1순위: Google Cloud Run L4 GPU `birefnet-general` (다림질 SMOOTH + 명암 1.15x + 꽉 찬 스튜디오 배치)
+ *    - 2순위: 브라우저 무과금 `@imgly/background-removal` (`isnet` FP32 + 알파 경계 디프린지 + 명암 1.15x + 1200×1600 내 1150×1550 배치)
  * 4) 카카오(다음) 우편번호 검색 팝업 호출 유틸
  */
 
@@ -31,15 +31,16 @@ async function normalizeBlobIfHeic(file: File): Promise<Blob> {
   const converted = await heic2any({
     blob: file,
     toType: 'image/jpeg',
-    quality: 0.88,
+    // HEIC → JPEG 2중 압축 손실을 최소화하기 위해 1차 변환 품질을 0.95로 유지
+    quality: 0.95,
   });
   return Array.isArray(converted) ? converted[0] : converted;
 }
 
 export async function compressImageFileToDataUrl(
   file: File,
-  maxSide = 1280,
-  quality = 0.84
+  maxSide = 2048,
+  quality = 0.92
 ): Promise<{ dataUrl: string; base64: string; mimeType: string }> {
   const sourceBlob = await normalizeBlobIfHeic(file);
 
@@ -62,6 +63,9 @@ export async function compressImageFileToDataUrl(
         if (!ctx) throw new Error('Canvas 컨텍스트 생성 실패');
         ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(0, 0, w, h);
+        // 축소 시 계단·뭉개짐(aliasing) 현상을 억제하기 위해 고품질 보간 명시
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(bitmap, 0, 0, w, h);
         const dataUrl = canvas.toDataURL('image/jpeg', quality);
         const base64 = dataUrl.replace(/^data:image\/jpeg;base64,/, '');
@@ -99,6 +103,9 @@ export async function compressImageFileToDataUrl(
         }
         ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(0, 0, w, h);
+        // 폴백 경로에서도 동일한 고품질 리사이즈 보간 적용
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(img, 0, 0, w, h);
         const dataUrl = canvas.toDataURL('image/jpeg', quality);
         const base64 = dataUrl.replace(/^data:image\/jpeg;base64,/, '');
@@ -170,14 +177,14 @@ export async function extractFilesFromDataTransfer(dt: DataTransfer): Promise<Fi
 }
 
 /**
- * 누끼 처리 전 공통 경량 전처리:
- * - Blob/File(HEIC 포함) 또는 URL/dataUrl을 EXIF 회전 보정 후 최대 1280px JPEG(~150KB)로 변환합니다.
- * - GPU 워커 전송 속도를 극대화하고, 브라우저 폴백(@imgly)에서도 모바일 초고해상도 사진의 OOM을 예방합니다.
+ * 누끼 처리 전 공통 고화질 전처리:
+ * - Blob/File(HEIC 포함) 또는 URL/dataUrl을 EXIF 회전 보정 후 최대 1600px JPEG(0.92)로 변환합니다.
+ * - 세밀한 외곽선(니트·지퍼·라벨) 해상도를 살리면서, GPU 워커 전송 속도 및 모바일 OOM 예방을 균형 있게 유지합니다.
  */
 async function prepareImageForNukki(
   imageSource: string | Blob,
-  maxSide = 1280,
-  quality = 0.88
+  maxSide = 1600,
+  quality = 0.92
 ): Promise<{ base64: string; dataUrl: string; blob: Blob } | null> {
   try {
     let sourceBlob: Blob | null = null;
@@ -337,7 +344,7 @@ async function tryServerGpuNukki(
 /**
  * 2순위 — 보강된 브라우저 무과금 누끼 (`@imgly/background-removal` + `isnet` FP32)
  * - 알파 경계 정제(Alpha Edge Cleanup & Defringe)로 반투명 외곽의 어두운 배경 번짐을 억제합니다.
- * - 밴드어드민 동일 명암 강화(1.15x) + 960×1280 캔버스 내 920×1240(96% 꽉 채움) 정중앙 배치 + JPEG 0.95로 출력합니다.
+ * - 명암 강화(1.15x) + 1200×1600(3:4) 캔버스 내 1150×1550(약 96% 꽉 채움) 정중앙 배치 + JPEG 0.95로 출력합니다.
  */
 async function removeBackgroundWithBrowserFallback(
   inputSource: string | Blob,
@@ -384,8 +391,8 @@ async function removeBackgroundWithBrowserFallback(
     const origData = new Uint8ClampedArray(data);
 
     const outCanvas = document.createElement('canvas');
-    const canvasW = 960;
-    const canvasH = 1280;
+    const canvasW = 1200;
+    const canvasH = 1600;
     outCanvas.width = canvasW;
     outCanvas.height = canvasH;
     const outCtx = outCanvas.getContext('2d');
@@ -496,9 +503,9 @@ async function removeBackgroundWithBrowserFallback(
     const sx = maxX > minX ? minX : 0;
     const sy = maxY > minY ? minY : 0;
 
-    // 2) 밴드어드민 동일 960×1280 캔버스 내 920×1240 (96% 꽉 채움) 정중앙 배치
-    const maxTargetW = 920;
-    const maxTargetH = 1240;
+    // 2) 1200×1600(3:4) 캔버스 내 1150×1550 (기존 920/960·1240/1280 ≈ 96% 꽉 채움 비율 유지) 정중앙 배치
+    const maxTargetW = 1150;
+    const maxTargetH = 1550;
     const scale = Math.min(maxTargetW / cropW, maxTargetH / cropH);
     const drawW = Math.max(1, Math.round(cropW * scale));
     const drawH = Math.max(1, Math.round(cropH * scale));
@@ -523,10 +530,10 @@ async function removeBackgroundWithBrowserFallback(
 }
 
 /**
- * 왜 2단 지능형 누끼 파이프라인(L4 GPU birefnet-general → 브라우저 isnet 폴백)과 960×1280(920×1240 꽉 채움) 배치를 쓰는가:
- * - 1순위 Cloud Run L4 GPU `birefnet-general`로 밴드어드민과 100% 동일한 최상급 다림질·명암·선명도 누끼를 1~2초 만에 생성합니다.
+ * 왜 2단 지능형 누끼 파이프라인(L4 GPU birefnet-general → 브라우저 isnet 폴백)과 1200×1600(1150×1550 꽉 채움) 배치를 쓰는가:
+ * - 1순위 Cloud Run L4 GPU `birefnet-general`에 최대 1600px JPEG(0.92) 입력을 전달해 최상급 다림질·명암·선명도 누끼를 1~2초 만에 생성합니다.
  * - GPU 워커 미연동·장애·오프라인 환경에서도 절대 실패하지 않고 2순위 보강된 브라우저 엔진으로 매끄럽게 폴백합니다.
- * - 960×1280(3:4) 캔버스 안에 920×1240(96% 채움) 정중앙 배치해 번개장터·스마트스토어·후르츠·구제로 어디서나 의류가 크고 또렷하게 보입니다.
+ * - 브라우저 폴백은 1200×1600(3:4) 캔버스 안에 1150×1550(약 96% 채움) 정중앙 배치해 번개장터·스마트스토어·후르츠·구제로 어디서나 의류가 크고 선명하게 보입니다.
  */
 export async function removeBackgroundInBrowser(
   imageSource: string | Blob,
@@ -542,7 +549,7 @@ export async function removeBackgroundInBrowser(
     }
   }
 
-  // 2순위: 보강된 브라우저 무과금 엔진 (`isnet` FP32 + 알파 경계 디프린지 + 명암 1.15x + 920×1240)
+  // 2순위: 보강된 브라우저 무과금 엔진 (`isnet` FP32 + 알파 경계 디프린지 + 명암 1.15x + 1200×1600 내 1150×1550)
   return removeBackgroundWithBrowserFallback(prepared?.blob ?? imageSource, bgColorHex);
 }
 

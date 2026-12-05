@@ -295,7 +295,7 @@ export async function generateDetailCutsForCloudProduct(params: {
       canvas.composite(topSlice, 0, 0);
       canvas.composite(botSlice, 0, SLICE_HEIGHT + DIVIDER_HEIGHT);
 
-      const jpegBuf = await canvas.getBuffer('image/jpeg', { quality: 92 });
+      const jpegBuf = await canvas.getBuffer('image/jpeg', { quality: 94 });
       const uploaded = await uploadImageBuffer({
         username: params.product.username,
         folderKey: params.product.productCode.trim() || `seq_${params.product.seqNum}`,

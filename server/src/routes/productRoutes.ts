@@ -25,6 +25,7 @@ import {
   runServerlessNukkiOnServer,
 } from '../services/ai/serverlessNukkiService.js';
 import { generateDetailCutsForCloudProduct } from '../services/image/detailCutService.js';
+import { buildUncompressedZip } from '../services/image/zipStore.js';
 import {
   deleteProductsFromGujero,
   syncProductChangeToGujero,
@@ -1056,6 +1057,107 @@ productRouter.post('/bulk-delete', requireAuth, async (req: AuthenticatedRequest
     res.json({ success: true, deletedCount });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || '일괄 삭제 실패' });
+  }
+});
+
+/**
+ * 당근마켓 등 수동 업로드 시 브라우저 다중 파일 다운로드 차단을 0%로 해결하기 위한
+ * 서버 무손실(PKZIP 2.0 STORE) 단일 ZIP 다운로드 API
+ * - `?reverse=1` 전달 시 마지막 이미지부터 역순 + `01_`, `02_` 순번 접두어로 묶어
+ *   스마트폰 갤러리 역순 임포트에서도 대표컷(1번)이 맨 앞에 오도록 순서를 보장합니다.
+ */
+productRouter.get('/:id/images-zip', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const productId = Number(req.params.id);
+    if (!Number.isInteger(productId) || productId <= 0) {
+      res.status(404).json({ success: false, error: '상품을 찾을 수 없습니다.' });
+      return;
+    }
+
+    const product = await dbStore.getProductById(req.authUser!.userId, productId);
+    if (!product || !Array.isArray(product.images) || product.images.length === 0) {
+      res.status(404).json({ success: false, error: '다운로드할 상품 이미지를 찾을 수 없습니다.' });
+      return;
+    }
+
+    const reverse = String(req.query.reverse || '') === '1';
+    const indexed = product.images.map((im, origIdx) => ({ im, origIdx }));
+    const ordered = reverse ? [...indexed].reverse() : indexed;
+
+    // 일부 외부 이미지가 일시 실패해도 나머지 정상 이미지는 빠짐없이 내려받을 수 있도록 안전 스킵
+    const loaded = await Promise.all(
+      ordered.map(async ({ im, origIdx }) => {
+        try {
+          const { buffer, mimeType } = await readImageBufferFromUrl(im.url);
+          if (!buffer || buffer.length === 0) return null;
+          return {
+            origIdx,
+            buffer,
+            mimeType: mimeType || im.mimeType || 'image/jpeg',
+          };
+        } catch (err: any) {
+          console.warn(
+            `[ImagesZip] 이미지 로드 스킵 (productId=${productId}, idx=${origIdx}):`,
+            err?.message || '알 수 없는 오류'
+          );
+          return null;
+        }
+      })
+    );
+
+    const validItems = loaded.filter(
+      (item): item is { origIdx: number; buffer: Buffer; mimeType: string } => item !== null
+    );
+    if (validItems.length === 0) {
+      res.status(502).json({
+        success: false,
+        error: '상품 이미지를 불러오지 못해 ZIP 파일을 생성할 수 없습니다.',
+      });
+      return;
+    }
+
+    const fallbackCode = String(product.seqNum || product.id);
+    const rawCode = (product.productCode || '').trim() || fallbackCode;
+    const safeCode =
+      rawCode
+        .replace(/[\x00-\x1f\x7f]/g, '')
+        .replace(/[/\\:*?"<>|]/g, '_')
+        .replace(/\.{2,}/g, '_')
+        .replace(/\s+/g, '_')
+        .replace(/^_+|_+$/g, '') || fallbackCode;
+    const asciiSafeCode =
+      rawCode.replace(/[^a-zA-Z0-9_-]/g, '').replace(/^[-_]+|[-_]+$/g, '') || fallbackCode;
+
+    const zipEntries = validItems.map((item, seq) => {
+      const lowerMime = String(item.mimeType || '').toLowerCase();
+      const ext = lowerMime.includes('png')
+        ? '.png'
+        : lowerMime.includes('webp')
+          ? '.webp'
+          : '.jpg';
+      const origNum = String(item.origIdx + 1).padStart(2, '0');
+      const mainSuffix = item.origIdx === 0 ? '_main' : '';
+      const baseName = `gujefit_${safeCode}_${origNum}${mainSuffix}${ext}`;
+      const name = reverse ? `${String(seq + 1).padStart(2, '0')}_${baseName}` : baseName;
+      return { name, data: item.buffer };
+    });
+
+    const zipBuf = buildUncompressedZip(zipEntries);
+    const utf8FileName = `gujefit_${safeCode}_${zipEntries.length}photos.zip`;
+
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Length', String(zipBuf.length));
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="gujefit_${asciiSafeCode}_${zipEntries.length}photos.zip"; filename*=UTF-8''${encodeURIComponent(utf8FileName)}`
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(zipBuf);
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      error: err?.message || 'ZIP 파일 생성 중 오류가 발생했습니다.',
+    });
   }
 });
 

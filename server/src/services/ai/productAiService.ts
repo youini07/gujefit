@@ -486,14 +486,16 @@ export function formatOpenMarketDescriptionServer(params: {
 
   while (lines.length > 0 && lines[0] === '') lines.shift();
 
-  let conditionLine = '';
+  let aiConditionLine = '';
   while (lines.length > 0 && /^제품상태\s*:/.test(lines[0])) {
     const candidate = lines.shift() || '';
-    if (!conditionLine) conditionLine = candidate;
+    if (!aiConditionLine) aiConditionLine = candidate;
   }
-  if (!conditionLine) {
-    conditionLine = `제품상태 : ${String(params.condition || '').trim() || '사용감 적음'}`;
-  }
+  // 사용자가 모바일/PC에서 고른 제품상태가 있으면 AI가 첫 줄에 임의 작성한 헤더보다 항상 우선합니다.
+  const explicitCondition = String(params.condition || '').trim();
+  const conditionLine = explicitCondition
+    ? `제품상태 : ${explicitCondition}`
+    : aiConditionLine || '제품상태 : 사용감 적음';
 
   while (lines.length > 0 && lines[0] === '') lines.shift();
   while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();

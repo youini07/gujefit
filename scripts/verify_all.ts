@@ -8,7 +8,9 @@ import { createServerApp } from '../server/src/index.js';
 import { dbStore } from '../server/src/db/store.js';
 import { issueAuthToken } from '../server/src/middleware/authMiddleware.js';
 import { autoCollectGeneratedModelFit } from '../server/src/routes/fittingRoutes.js';
+import { buildFormattedProductFields } from '../server/src/services/ai/productAiService.js';
 import { selectBestBaseModelForGarment } from '../server/src/services/ai/serverlessVtonService.js';
+import { buildUncompressedZip, crc32 } from '../server/src/services/image/zipStore.js';
 import { buildGujeroCandidateMasterCodes } from '../server/src/services/platforms/gujeroService.js';
 import {
   buildNaverClientSecretSign,
@@ -181,6 +183,10 @@ async function main() {
     console.log('🔍 [3+/6] 커스텀 폴더 · 폴더 기반 자동 관리품번(발급·건너뛰기·이동·삭제) 검증...');
     await verifyFolderProductCodeRules(baseUrl, token, sampleBuf.toString('base64'));
     console.log('   ✅ 폴더별 일련번호 · 구분자/자릿수 · 중복 건너뛰기 · 재발급/유지 이동 · 순환 차단 · 삭제 보정 통과');
+
+    console.log('🔍 [3++/6] 무손실 단일 ZIP 다운로드(정순/역순/404) 및 사용자 선택 condition 우선 보존 검증...');
+    await verifyConditionAndLosslessZipIntegrity(baseUrl, token, productId);
+    console.log('   ✅ PKZIP 2.0 STORE 무손실 바이트 일치(정순/역순) · 404 차단 · condition 우선 보존 통과');
 
     console.log('🔍 [4/6] 번개장터 · 스마트스토어 · 카페24 엑셀(.xlsx) 및 맞춤 템플릿 매핑 검증...');
     for (const target of ['bunjang', 'naver_smartstore', 'cafe24'] as const) {
@@ -2618,4 +2624,225 @@ async function verifyOrderCancelRefundFlow(
   });
   assert.equal(dupCancelRes.status, 400, '이미 취소된 주문의 중복 취소 요청이 400 차단되지 않았습니다.');
   await dupCancelRes.text();
+}
+
+/**
+ * 무손실 단일 ZIP 다운로드 API(`GET /api/products/:id/images-zip`) 및
+ * 사용자 선택 `condition` 우선 보존 회귀 검증
+ */
+async function verifyConditionAndLosslessZipIntegrity(
+  baseUrl: string,
+  token: string,
+  productId: number
+): Promise<void> {
+  // PKZIP 2.0 STORE 버퍼 파서: Local Header / Central Directory / EOCD / CRC-32 정합성을 전수 확인합니다.
+  const parseUncompressedZip = (zipBuf: Buffer): Array<{ name: string; data: Buffer }> => {
+    assert.ok(zipBuf.length >= 22, `ZIP 버퍼 크기가 너무 작습니다: ${zipBuf.length}`);
+    assert.equal(
+      zipBuf.readUInt32LE(0),
+      0x04034b50,
+      'ZIP 첫 4바이트 시그니처(PK\\x03\\x04)가 일치하지 않습니다.'
+    );
+
+    const minEocdPos = Math.max(0, zipBuf.length - 22 - 0xffff);
+    let eocdPos = -1;
+    for (let pos = zipBuf.length - 22; pos >= minEocdPos; pos--) {
+      if (zipBuf.readUInt32LE(pos) === 0x06054b50) {
+        eocdPos = pos;
+        break;
+      }
+    }
+    assert.ok(eocdPos >= 0, 'ZIP EOCD(0x06054b50) 레코드를 찾을 수 없습니다.');
+
+    const diskEntries = zipBuf.readUInt16LE(eocdPos + 8);
+    const totalEntries = zipBuf.readUInt16LE(eocdPos + 10);
+    const centralDirSize = zipBuf.readUInt32LE(eocdPos + 12);
+    const centralDirOffset = zipBuf.readUInt32LE(eocdPos + 16);
+    assert.equal(diskEntries, totalEntries, 'EOCD 디스크/전체 엔트리 개수가 불일치합니다.');
+    assert.equal(
+      centralDirOffset + centralDirSize,
+      eocdPos,
+      'Central Directory 끝 오프셋이 EOCD 시작 위치와 일치하지 않습니다.'
+    );
+
+    const entries: Array<{ name: string; data: Buffer; crc: number; offset: number }> = [];
+    let offset = 0;
+    for (let i = 0; i < totalEntries; i++) {
+      assert.equal(
+        zipBuf.readUInt32LE(offset),
+        0x04034b50,
+        `Local File Header #${i} 시그니처 불일치`
+      );
+      assert.equal(zipBuf.readUInt16LE(offset + 4), 20, 'version needed는 20(PKZIP 2.0)이어야 합니다.');
+      assert.equal(
+        zipBuf.readUInt16LE(offset + 6) & 0x0800,
+        0x0800,
+        'UTF-8 파일명 플래그(0x0800)가 누락되었습니다.'
+      );
+      assert.equal(
+        zipBuf.readUInt16LE(offset + 8),
+        0,
+        '압축 방식은 무손실 STORE(0)여야 합니다.'
+      );
+      const entryCrc = zipBuf.readUInt32LE(offset + 14);
+      const compSize = zipBuf.readUInt32LE(offset + 18);
+      const uncompSize = zipBuf.readUInt32LE(offset + 22);
+      assert.equal(compSize, uncompSize, 'STORE 방식에서 압축/원본 크기가 일치해야 합니다.');
+      const nameLen = zipBuf.readUInt16LE(offset + 26);
+      const extraLen = zipBuf.readUInt16LE(offset + 28);
+      const name = zipBuf.subarray(offset + 30, offset + 30 + nameLen).toString('utf8');
+      const dataStart = offset + 30 + nameLen + extraLen;
+      const data = zipBuf.subarray(dataStart, dataStart + uncompSize);
+      assert.equal(crc32(data), entryCrc, `엔트리(${name}) CRC-32 체크섬 불일치`);
+      entries.push({ name, data, crc: entryCrc, offset });
+      offset = dataStart + uncompSize;
+    }
+    assert.equal(offset, centralDirOffset, 'Local 데이터 종료 오프셋이 Central Directory 시작과 불일치합니다.');
+
+    let cdPos = centralDirOffset;
+    for (let i = 0; i < totalEntries; i++) {
+      assert.equal(
+        zipBuf.readUInt32LE(cdPos),
+        0x02014b50,
+        `Central Directory Header #${i} 시그니처 불일치`
+      );
+      assert.equal(zipBuf.readUInt16LE(cdPos + 4), 20, 'version made by는 20이어야 합니다.');
+      assert.equal(zipBuf.readUInt16LE(cdPos + 6), 20, 'CD version needed는 20이어야 합니다.');
+      assert.equal(zipBuf.readUInt32LE(cdPos + 16), entries[i].crc, `CD #${i} CRC-32 불일치`);
+      assert.equal(zipBuf.readUInt32LE(cdPos + 42), entries[i].offset, `CD #${i} local offset 불일치`);
+      const cdNameLen = zipBuf.readUInt16LE(cdPos + 28);
+      const cdExtraLen = zipBuf.readUInt16LE(cdPos + 30);
+      const cdCommentLen = zipBuf.readUInt16LE(cdPos + 32);
+      const cdName = zipBuf.subarray(cdPos + 46, cdPos + 46 + cdNameLen).toString('utf8');
+      assert.equal(cdName, entries[i].name, `CD #${i} 파일명 불일치`);
+      cdPos += 46 + cdNameLen + cdExtraLen + cdCommentLen;
+    }
+    assert.equal(cdPos, eocdPos, 'Central Directory 파싱 종료 위치가 EOCD와 불일치합니다.');
+
+    return entries.map(({ name, data }) => ({ name, data }));
+  };
+
+  // 1) zipStore 단위 검증: 표준 IEEE 802.3 CRC-32 벡터 · 경로 순회 정제 · 중복 파일명 회피(_2, _3)
+  assert.equal(crc32(Buffer.from('123456789', 'ascii')), 0xcbf43926, 'CRC-32 표준 테스트 벡터 불일치');
+  const unitZip = buildUncompressedZip([
+    { name: '../../evil\\path\x00test.jpg', data: Buffer.from('a') },
+    { name: '../../evil\\path\x00test.jpg', data: Buffer.from('b') },
+    { name: '../../evil\\path\x00test.jpg', data: Buffer.from('c') },
+  ]);
+  const unitEntries = parseUncompressedZip(unitZip);
+  assert.equal(unitEntries.length, 3);
+  for (const e of unitEntries) {
+    assert.ok(!e.name.includes('/') && !e.name.includes('\\') && !e.name.includes('..') && !e.name.includes('\x00'));
+  }
+  assert.ok(unitEntries[1].name.endsWith('_2.jpg'), `중복 파일명 _2 회피 실패: ${unitEntries[1].name}`);
+  assert.ok(unitEntries[2].name.endsWith('_3.jpg'), `중복 파일명 _3 회피 실패: ${unitEntries[2].name}`);
+
+  // 2) 무손실 ZIP API 통합 검증 (정순 / 역순 / 404)
+  const [origFirstRes, origLastRes, fwdZipRes, revZipRes, missingZipRes] = await Promise.all([
+    fetch(`${baseUrl}/api/products/${productId}/image-proxy/0`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+    fetch(`${baseUrl}/api/products/${productId}/image-proxy/4`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+    fetch(`${baseUrl}/api/products/${productId}/images-zip`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+    fetch(`${baseUrl}/api/products/${productId}/images-zip?reverse=1`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+    fetch(`${baseUrl}/api/products/99999999/images-zip`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+  ]);
+
+  assert.equal(origFirstRes.status, 200, 'image-proxy/0 조회 실패');
+  assert.equal(origLastRes.status, 200, 'image-proxy/4 조회 실패');
+  const origFirstBuf = Buffer.from(await origFirstRes.arrayBuffer());
+  const origLastBuf = Buffer.from(await origLastRes.arrayBuffer());
+  assert.ok(origFirstBuf.length > 0 && origLastBuf.length > 0, '원본 이미지 버퍼가 비어 있습니다.');
+
+  assert.equal(fwdZipRes.status, 200, '정순 images-zip 응답이 HTTP 200이 아닙니다.');
+  assert.ok(
+    String(fwdZipRes.headers.get('content-type') || '').includes('application/zip'),
+    `정순 Content-Type 오류: ${fwdZipRes.headers.get('content-type')}`
+  );
+  assert.ok(
+    String(fwdZipRes.headers.get('cache-control') || '').includes('no-store'),
+    `정순 Cache-Control no-store 누락: ${fwdZipRes.headers.get('cache-control')}`
+  );
+  const fwdDisposition = String(fwdZipRes.headers.get('content-disposition') || '');
+  assert.ok(
+    fwdDisposition.startsWith('attachment;') && fwdDisposition.includes("filename*=UTF-8''"),
+    `정순 Content-Disposition 형식 오류: ${fwdDisposition}`
+  );
+  const fwdZipBuf = Buffer.from(await fwdZipRes.arrayBuffer());
+  const fwdEntries = parseUncompressedZip(fwdZipBuf);
+  assert.equal(fwdEntries.length, 5, `정순 ZIP 엔트리 개수 불일치: ${fwdEntries.length}`);
+  assert.ok(
+    fwdEntries[0].name.includes('_01_main.'),
+    `정순 ZIP 첫 파일명 _01_main 누락: ${fwdEntries[0].name}`
+  );
+  assert.ok(
+    fwdEntries[0].data.equals(origFirstBuf),
+    '정순 ZIP 첫 엔트리 바이트가 image-proxy/0 원본과 100% 일치하지 않습니다.'
+  );
+
+  assert.equal(revZipRes.status, 200, '역순 images-zip?reverse=1 응답이 HTTP 200이 아닙니다.');
+  assert.ok(
+    String(revZipRes.headers.get('content-type') || '').includes('application/zip'),
+    `역순 Content-Type 오류: ${revZipRes.headers.get('content-type')}`
+  );
+  const revZipBuf = Buffer.from(await revZipRes.arrayBuffer());
+  const revEntries = parseUncompressedZip(revZipBuf);
+  assert.equal(revEntries.length, 5, `역순 ZIP 엔트리 개수 불일치: ${revEntries.length}`);
+  assert.ok(
+    revEntries[0].name.startsWith('01_gujefit_') && revEntries[0].name.includes('_05.'),
+    `역순 ZIP 첫 파일명 규칙 불일치: ${revEntries[0].name}`
+  );
+  assert.ok(
+    revEntries[4].name.startsWith('05_gujefit_') && revEntries[4].name.includes('_01_main.'),
+    `역순 ZIP 마지막 파일명(대표컷) 규칙 불일치: ${revEntries[4].name}`
+  );
+  assert.ok(
+    revEntries[0].data.equals(origLastBuf),
+    '역순 ZIP 첫 엔트리 바이트가 image-proxy/4 원본과 100% 일치하지 않습니다.'
+  );
+  assert.ok(
+    revEntries[4].data.equals(origFirstBuf),
+    '역순 ZIP 마지막 엔트리 바이트가 image-proxy/0 원본과 100% 일치하지 않습니다.'
+  );
+
+  assert.equal(missingZipRes.status, 404, '존재하지 않는 상품(99999999) ZIP 요청이 404가 아닙니다.');
+  await missingZipRes.text();
+
+  // 3) 사용자 선택 condition 우선 보존 검증 (AI가 Market_Description_KR에 삽입한 상태값 덮어쓰기/중복 차단)
+  const formatted = buildFormattedProductFields(
+    {
+      Name: '폴로 랄프로렌 코튼 자켓 105',
+      Market_Description_KR: '제품상태 : 사용감 적음\n\n깔끔한 컨디션',
+    },
+    {
+      condition: '새상품',
+    },
+    {}
+  );
+  assert.ok(
+    formatted.marketDescription.includes('제품상태 : 새상품'),
+    `사용자 선택 제품상태(새상품)가 유지되지 않았습니다: ${formatted.marketDescription}`
+  );
+  assert.ok(
+    !formatted.marketDescription.includes('사용감 적음'),
+    `AI의 제품상태(사용감 적음)가 중복/덮어쓰기되었습니다: ${formatted.marketDescription}`
+  );
+  const conditionLabelCount = (formatted.marketDescription.match(/제품상태\s*:/g) || []).length;
+  assert.equal(
+    conditionLabelCount,
+    1,
+    `제품상태 라벨이 중복 출력되었습니다(${conditionLabelCount}회): ${formatted.marketDescription}`
+  );
+  assert.ok(
+    formatted.marketDescription.includes('깔끔한 컨디션'),
+    `본문 설명이 유실되었습니다: ${formatted.marketDescription}`
+  );
 }
